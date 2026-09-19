@@ -1,0 +1,107 @@
+{
+  "electronics": {
+    "display_name": "Electronics",
+    "icon": "⚡",
+    "queries": ["electronics deals India", "gadgets sale", "tech discount"]
+  },
+  "smartphones": {
+    "display_name": "Smartphones",
+    "icon": "📱",
+    "queries": ["iPhone 15 deal", "Samsung Galaxy S25 discount", "OnePlus 12 sale", "Xiaomi 14 deal"]
+  },
+  "laptops": {
+    "display_name": "Laptops",
+    "icon": "💻",
+    "queries": ["gaming laptop RTX 4050 deal", "laptop under 50000", "MacBook discount", "Dell laptop sale"]
+  },
+  "computers": {
+    "display_name": "Computers & Desktops",
+    "icon": "🖥️",
+    "queries": ["desktop computer deal", "gaming PC deal", "mini PC discount"]
+  },
+  "pc_components": {
+    "display_name": "PC Components",
+    "icon": "🔧",
+    "queries": ["RAM deal", "SSD discount", "GPU deal", "motherboard sale", "processor deal"]
+  },
+  "tvs": {
+    "display_name": "TVs",
+    "icon": "📺",
+    "queries": ["4K TV deal", "OLED TV discount", "Samsung TV sale", "Sony Bravia deal"]
+  },
+  "audio": {
+    "display_name": "Audio & Headphones",
+    "icon": "🎧",
+    "queries": ["wireless headphones deal", "Sony WH1000XM5 discount", "JBL speaker sale", "AirPods deal"]
+  },
+  "cameras": {
+    "display_name": "Cameras",
+    "icon": "📷",
+    "queries": ["DSLR camera deal", "mirrorless camera discount", "GoPro sale", "camera lens deal"]
+  },
+  "home_appliances": {
+    "display_name": "Home Appliances",
+    "icon": "🏠",
+    "queries": ["washing machine deal", "refrigerator discount", "air conditioner sale", "microwave deal"]
+  },
+  "kitchen": {
+    "display_name": "Kitchen Products",
+    "icon": "🍳",
+    "queries": ["mixer grinder deal", "air fryer discount", "pressure cooker sale", "induction cooktop deal"]
+  },
+  "furniture": {
+    "display_name": "Home & Furniture",
+    "icon": "🛋️",
+    "queries": ["sofa deal", "bed frame discount", "office chair sale", "study table deal"]
+  },
+  "fashion": {
+    "display_name": "Fashion & Clothing",
+    "icon": "👗",
+    "queries": ["t-shirt deal", "jeans discount", "jacket sale", "formal shirt deal"]
+  },
+  "shoes": {
+    "display_name": "Shoes & Footwear",
+    "icon": "👟",
+    "queries": ["Nike shoes deal", "Adidas sneakers discount", "running shoes sale", "formal shoes deal"]
+  },
+  "beauty": {
+    "display_name": "Beauty & Personal Care",
+    "icon": "💄",
+    "queries": ["skincare deal", "hair dryer discount", "perfume sale", "face wash deal"]
+  },
+  "grocery": {
+    "display_name": "Grocery & Food",
+    "icon": "🛒",
+    "queries": ["grocery deals", "health supplements discount", "protein powder sale"]
+  },
+  "baby": {
+    "display_name": "Baby Products",
+    "icon": "👶",
+    "queries": ["baby products deal", "diaper discount", "baby monitor sale", "stroller deal"]
+  },
+  "fitness": {
+    "display_name": "Fitness & Sports",
+    "icon": "🏋️",
+    "queries": ["fitness equipment deal", "treadmill discount", "yoga mat sale", "dumbbell deal"]
+  },
+  "gaming": {
+    "display_name": "Gaming",
+    "icon": "🎮",
+    "queries": ["PlayStation 5 deal", "Xbox discount", "gaming monitor sale", "gaming chair deal", "Nintendo Switch discount"]
+  },
+  "accessories": {
+    "display_name": "Accessories & Peripherals",
+    "icon": "🖱️",
+    "queries": ["mechanical keyboard deal", "gaming mouse discount", "phone case sale", "smartwatch deal"]
+  },
+  "automotive": {
+    "display_name": "Automotive Accessories",
+    "icon": "🚗",
+    "queries": ["car accessories deal", "dash cam discount", "car charger sale", "tyre deal"]
+  },
+  "books": {
+    "display_name": "Books & Education",
+    "icon": "📚",
+    "queries": ["book deal", "Kindle ebook discount", "textbook sale", "competitive exam books deal"]
+  }
+}

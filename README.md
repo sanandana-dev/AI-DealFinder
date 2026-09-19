@@ -1,0 +1,359 @@
+# DealFinder — a search engine for genuinely-verified deals
+
+Search in plain language ("gaming laptop RTX 4050 under 60000") and get back
+products matched *exactly* across stores, priced honestly, and scored on
+whether the deal is actually good — not just cheap.
+
+## Read this first: what's real here and what's simulated
+
+This build runs entirely locally with **zero paid dependencies**, which was
+a hard requirement. It was also built in a sandboxed environment with no
+network access to real shopping sites (Amazon, Flipkart, Croma, etc.) — only
+to package registries. So:
+
+- **Everything in `app/` is real, working code**: the query parser, the
+  attribute normalizer, the variant-matching engine, the fake-discount
+  detector, the confidence/deal-scoring engine, the FastAPI service, the
+  SQLite persistence layer, and the frontend. All of it is unit- and
+  integration-tested (27 tests, see `backend/tests/`).
+- **The store adapters (`app/adapters/mock_store.py`) return fixture data**
+  from a small synthetic catalog (`app/adapters/mock_catalog.py`), not a
+  live crawl. Store names ("TechBazaar", "ClickMart", "ShopNova") are
+  intentionally fictional so this is never mistaken for real scraped prices.
+- The **adapter interface (`app/adapters/base.py`) is the seam**: a real
+  adapter for an actual store just needs to implement `async def
+  search(query, max_results) -> ScrapeResult` using httpx/BeautifulSoup (or
+  Playwright as a last resort for JS-rendered pages) and return the same
+  `RawOffer` shape. Nothing else in the pipeline — normalization, matching,
+  scoring, the API, the frontend — needs to change.
+
+If you deploy this somewhere with open network access, swapping in real
+adapters is the only remaining step to make it a live product.
+
+## Why it's built this way (mapping back to the requirements)
+
+| Requirement | Where it lives |
+|---|---|
+| Understand natural-language queries | `app/query_parser.py` — regex/keyword based, deterministic and auditable (no LLM call needed, though one could be layered on top for messier queries) |
+| Never confuse variants (128GB ≠ 256GB, RTX 4050 ≠ RTX 4060) | `app/normalize.py` (canonicalizes attributes) + `app/matching.py` (`specs_conflict()` is a hard veto before any fuzzy match runs) |
+| Deterministic-first matching, fuzzy as fallback | `app/matching.py::match_score()` — GTIN match → exact attribute agreement → RapidFuzz token-sort → reject |
+| Real price vs list price vs genuine discount | `app/scoring.py::detect_fake_discount()` |
+| Price history / typical price / recent low | `app/pricing.py::compute_history_stats()`, persisted via `app/db.py` |
+| Confidence, never faked certainty | `app/scoring.py::compute_confidence()` — freshness × extraction method × match quality × source status; verdicts are capped when history is missing (see `compute_deal_score`) |
+| Best deal ≠ cheapest | `app/orchestrator.py::_pick_best_offer()` ranks by (in-stock, confidence, deal score) before price |
+| Store comparison table | `GET /api/v1/products/{variant_key}/offers` |
+| Freshness shown, not hidden | every offer carries `checked_at`; the frontend renders "checked N minutes ago" |
+| ₹0 to build/run | SQLite, FastAPI, RapidFuzz, plain HTML/JS — no paid service anywhere |
+
+## Project layout
+
+```
+backend/
+  app/
+    main.py            FastAPI app + routes
+    orchestrator.py     the actual SEARCH -> COMPARE -> VERIFY -> RANK pipeline
+    query_parser.py      natural-language -> structured intent
+    normalize.py         attribute canonicalization rules
+    matching.py           variant clustering with strict guardrails
+    pricing.py             price history statistics
+    scoring.py               fake-discount detection, confidence, deal score
+    db.py                     SQLite persistence (history + search cache)
+    models.py                  shared Pydantic contracts for the whole pipeline
+    adapters/
+      base.py                   the contract every store adapter must satisfy
+      mock_store.py               demo adapter (swap this for a real one)
+      mock_catalog.py               synthetic fixture data + seeded price history
+  tests/                            27 tests covering guardrails, scoring, and the full API
+frontend/
+  index.html                         the search UI (vanilla HTML/CSS/JS, no build step)
+```
+
+## Running it
+
+```bash
+cd backend
+pip install -r requirements.txt
+python -m uvicorn app.main:app --reload --port 8000
+```
+
+Then open `http://localhost:8000/` — the frontend is served by the same
+process. Try the example queries on the page, or hit the API directly:
+
+```bash
+curl "http://localhost:8000/api/v1/search?q=iPhone%2016%20128GB"
+curl "http://localhost:8000/api/v1/search?q=gaming%20laptop%20RTX%204050%20under%2060000"
+```
+
+Run the test suite:
+
+```bash
+cd backend
+python -m pytest tests/ -v
+```
+
+## What the demo catalog demonstrates
+
+The fixture data was deliberately built to exercise every accuracy claim in
+the spec, not just show happy-path results:
+
+- **iPhone 16 128GB vs 256GB** — sold at 3 and 2 stores respectively, same
+  brand/model text, only the storage differs. They must never merge (and a
+  test asserts this).
+- **RTX 4050 vs RTX 4060 laptop** — same brand and near-identical title,
+  different GPU. Must never merge.
+- **SoundMax H200 headphones** — advertised as "55% off MRP", but the
+  current price is actually *above* its recent 30-day average → the
+  fake-discount detector flags it, matching the spec's worked example
+  almost exactly.
+- **Samsung 55" TV** — a "new" listing with no established price history →
+  the system reports `INSUFFICIENT_DATA` rather than inventing a verdict.
+
+## Honest limitations of this MVP
+
+- Query understanding is rule-based, not ML. It handles the query shapes in
+  the spec well but will miss more exotic phrasing. The `ParsedIntent`
+  contract is designed so a local LLM (e.g. Ollama) could be added as an
+  optional second pass without changing anything downstream.
+- The variant matcher's fuzzy-match fallback (RapidFuzz token-sort) is
+  simple string similarity; a production system would add a semantic
+  embedding fallback (sentence-transformers) for borderline cases, exactly
+  as sketched in `matching.py`'s comments — that fallback is stubbed but not
+  implemented here.
+- The in-memory `_last_results_index` in `main.py` (backing the
+  `/products/{id}` detail endpoints) only remembers the *last* search per
+  process — fine for a single-user local demo, not for concurrent users.
+  A real deployment persists `products`/`offers` tables directly instead.
+- No rate limiting, retries, circuit breakers, or proxy rotation are
+  implemented for the (currently mock) adapters — needed before pointing
+  this at real stores at any volume.
+
+## Telegram bot, real scrapers, and automated deal discovery
+
+The project now includes an automated deal discovery engine backed by real scraper
+adapters, scheduled interval-based scanning, honest discount verification, affiliate link
+generation, and Telegram alert broadcasts.
+
+### What's new
+
+```
+backend/app/
+  config.py                     settings loaded from .env (pydantic-settings)
+  db.py                          deals, scheduler_runs, seen_deals, price_history, search_cache
+  models.py                      DealRecord, SchedulerStatus, VerifiedDiscount, ScoredOffer contracts
+  adapters/scrapers/
+    base_scraper.py               single honest fetch, UA rotation, jittered delay, TTL cache
+    price_utils.py                 price/discount string parsing
+    amazon_in.py                     real amazon.in search scraper
+    flipkart.py                       real flipkart.com search scraper
+    deal_feed.py                       DesiDime RSS deal-feed adapter
+    ddg_fallback.py                     DuckDuckGo web-search fallback (no API key)
+  bot/
+    formatting.py                 format_alert_card (Displayed vs Verified discounts), format_deal_card
+    keyboards.py                    inline "View Deal" buttons
+    handlers.py                       /start, /help, /search, /subscribe, free-text search
+    main.py                             bot entrypoint (`python -m app.bot.main`)
+  services/
+    affiliate.py                  Amazon Associates ?tag= generator & Flipkart stub
+    broadcast.py                  alert-threshold filtering, meaningful price drop dedup
+    scheduler.py                    APScheduler interval deal scan (IntervalTrigger), structured run logging
+```
+
+### Core Architecture Highlights
+
+1. **Interval-Based Recurring Scans**:
+   Configured via `DEAL_SCAN_INTERVAL_MINUTES` (default: 20 minutes). Uses APScheduler's
+   `IntervalTrigger` with `max_instances=1` and `coalesce=True` to guarantee that slow scans
+   never overlap.
+
+2. **Displayed vs. Verified Discount**:
+   Retailers frequently inflate MRPs to show misleading 70-90% discounts. DealFinder
+   separates:
+   - **Displayed Discount**: Advertised % drop relative to MRP on the storefront.
+   - **Verified Discount**: Measured strictly against historical benchmarks (the previous 90-day
+     low when available, or 30-day average price). Returns `None` ("Not enough data yet") when
+     historical observations are insufficient, rather than inventing false certainty.
+
+3. **Discount Tier Classification**:
+   Deals are categorized into distinct discovery buckets: `65-69`, `70-79`, `80-89`,
+   `90-94`, `95-98`, and `99+`%.
+
+4. **Smarter Duplicate Prevention (`deals` Table)**:
+   Deal identity is tracked per `(variant_key, store_id)`. Subsequent scans update the
+   product price and timestamp, but **do not re-alert** Telegram subscribers unless there
+   is a meaningful price drop (configurable via `DEDUP_PRICE_CHANGE_THRESHOLD_PCT`, default 3.0%).
+
+5. **Affiliate Link Engine (`services/affiliate.py`)**:
+   Generates affiliate links strictly using documented store mechanisms (e.g. Amazon
+   Associates `?tag=` parameter). If no credentials are configured, or for stores without a
+   verified program integration (e.g. Flipkart), the system cleanly falls back to the direct
+   product URL with `has_affiliate_link=False`—never fabricating fake or broken links.
+
+6. **Scheduler Status & Monitoring (`GET /api/v1/scheduler/status`)**:
+   Every scan cycle records structured metrics to SQLite (`scheduler_runs` table). The API
+   reports scan cadence, last run status, stores checked/successful/failed/rate-limited,
+   deals found, qualified deals, and telegram messages sent. The frontend includes a live
+   status pill polling this endpoint.
+
+## Architecture & Autonomous Deal Engine
+
+DealFinder is a production-grade autonomous e-commerce deal discovery engine that continuously monitors major Indian storefronts (Amazon.in, Flipkart, Croma, Reliance Digital, Tata CLiQ, Snapdeal) and community deal feeds.
+
+### Core Pipeline:
+`DISCOVER → FETCH → NORMALIZE → DEDUPLICATE → VALIDATE → PRICE_HISTORY → DISCOUNT_CALC → FAKE_DISCOUNT_DETECT → DEAL_SCORE_V2 → STORE → PUBLISH → TELEGRAM`
+
+### Key Highlights:
+1. **10-Minute Proactive Category Sweep**:
+   - Sweeps 20+ distinct categories from `category_matrix.json` (smartphones, laptops, electronics, gaming, kitchen, fitness, etc.) using query rotation.
+   - Semaphore-controlled concurrency (`MAX_CONCURRENT_ADAPTER_REQUESTS=4`) to prevent local rate limiting.
+
+2. **Store Circuit Breakers (`services/circuit_breaker.py`)**:
+   - Tracks consecutive adapter failures in SQLite (`source_health` table).
+   - If an adapter fails 3 consecutive times, it is placed in `OPEN` (paused) state for a 5-minute cooldown.
+   - Automatically transitions to `HALF_OPEN` and tests recovery once cooldown expires.
+
+3. **Multi-Store Adapters (`adapters/scrapers/`)**:
+   - `AmazonInAdapter`: Real CSS scraper with canonical `/dp/{ASIN}` URL normalization.
+   - `FlipkartAdapter`: Heuristic-based container parser with stable link fragment extraction.
+   - `CromaAdapter`: Pure parse function for Croma search cards and price elements.
+   - `RelianceDigitalAdapter`: Pure parse function for Reliance Digital product cards and pricing.
+   - `TataCliqAdapter`: JSON-LD schema.org structured data extraction with CSS fallback.
+   - `SnapdealAdapter`: CSS selector parser for Snapdeal deals and ratings.
+   - `DealFeedAdapter`: DesiDime RSS/HTML feed scraper.
+   - `DuckDuckGoFallbackAdapter`: Zero-cost last-resort web fallback.
+
+4. **Scoring v2 & Price Prediction**:
+   - `compute_deal_score_v2()`: Combines price competitiveness (30%), 90d historical position (20%), availability (15%), match confidence (10%), freshness (10%), price drop velocity (10%), and seller reliability (5%).
+   - `predict_price_direction()`: Linear regression over 30-day observations returning `BUY_NOW`, `WAIT`, `AVOID`, or `INSUFFICIENT_DATA` with mandatory statistical disclaimer.
+
+5. **Persistent Catalog Schema**:
+   - `products`: Survives restarts with canonical title, brand, category, specs, and image.
+   - `offers`: Per-store offers with prices, availability, and affiliate links.
+   - `deals`: Scored deals with discount tiers and alert statuses.
+   - `source_health`: Circuit breaker states and failure counters.
+   - `categories`: Registry with deal counters.
+
+---
+
+## Environment Variables Reference
+
+| Variable | Type | Default | Description |
+|---|---|---|---|
+| `TELEGRAM_BOT_TOKEN` | str | `""` | Telegram Bot API token from @BotFather |
+| `TELEGRAM_CHAT_IDS` | str | `""` | Comma-separated chat/channel IDs for broadcasts |
+| `DEAL_SCAN_INTERVAL_MINUTES` | int | `10` | Frequency of automated category sweeps |
+| `CATEGORY_MATRIX_PATH` | str | `app/category_matrix.json` | Path to JSON category registry |
+| `QUERIES_PER_CATEGORY_PER_CYCLE` | int | `1` | Rotated queries per category cycle |
+| `MAX_CONCURRENT_ADAPTER_REQUESTS` | int | `4` | Concurrency semaphore limit |
+| `CIRCUIT_BREAKER_FAILURE_THRESHOLD` | int | `3` | Consecutive failures before store is paused |
+| `CIRCUIT_BREAKER_COOLDOWN_MINUTES` | int | `5` | Minutes to pause failing store |
+| `MIN_DISCOUNT_PCT_FOR_ALERT` | float | `30.0` | Minimum discount % required for Telegram alerts |
+| `MIN_DEAL_SCORE_FOR_ALERT` | float | `80.0` | Minimum deal score (0-100) required for Telegram alerts |
+| `DEDUP_PRICE_CHANGE_THRESHOLD_PCT` | float | `3.0` | Price drop % to re-alert existing deal |
+| `CROMA_ENABLED` | bool | `true` | Enable Croma scraper adapter |
+| `RELIANCE_DIGITAL_ENABLED` | bool | `true` | Enable Reliance Digital scraper adapter |
+| `TATACLIQ_ENABLED` | bool | `true` | Enable Tata CLiQ scraper adapter |
+| `SNAPDEAL_ENABLED` | bool | `true` | Enable Snapdeal scraper adapter |
+| `AMAZON_ASSOCIATE_TAG` | str | `""` | Amazon Associates tag for ?tag= affiliate links |
+| `ADMIN_API_KEY` | str | `""` | Optional key to protect /admin endpoints |
+
+---
+
+## Setup & Running
+
+```bash
+cd backend
+python -m venv .venv
+# On Windows:
+.venv\Scripts\activate
+# On macOS/Linux:
+source .venv/bin/activate
+
+pip install -r requirements.txt
+cp .env.example .env
+# Edit .env with your Telegram bot token or store credentials
+```
+
+### Starting the Application:
+
+**Process 1: FastAPI Web Service & SPA Frontend**
+```bash
+python -m uvicorn app.main:app --reload --port 8000
+```
+Open `http://localhost:8000/` in your browser to access the modern dark-mode DealFinder SPA.
+
+**Process 2: Telegram Bot & Proactive 10-Minute Scheduler**
+```bash
+python -m app.bot.main
+```
+The bot and scheduler run concurrently on the asyncio event loop. Every 10 minutes, the scheduler sweeps the category matrix, persists offers to SQLite, and alerts subscribers on Telegram.
+
+---
+
+## API Reference
+
+### Deals Browsing
+- `GET /api/v1/deals` — Paginated live deals (`page`, `per_page`, `category`, `min_discount`, `min_score`, `sort_by`, `verified_only`)
+- `GET /api/v1/deals/{deal_id}` — Single deal detail
+- `GET /api/v1/deals/trending` — Top deals by score
+- `GET /api/v1/deals/latest` — Chronological feed of recent deals
+- `GET /api/v1/deals/big-discounts?min_discount=50` — Deals with 50%+ verified discounts
+- `GET /api/v1/deals/ending-soon` — Deals nearing expiration
+
+### Categories
+- `GET /api/v1/categories` — List all 20+ categories with icons and deal counts
+- `GET /api/v1/categories/{slug}/deals` — Deals filtered by category slug
+
+### Products & Offers
+- `GET /api/v1/products/{product_id}` — Persistent product record
+- `GET /api/v1/products/{product_id}/history` — Price observations, 30d/90d stats & price prediction
+- `GET /api/v1/products/{product_id}/offers` — Cross-store price comparison table
+
+### Admin & Health
+- `GET /api/v1/admin/dashboard` — Aggregated catalog, deal tier, and health stats
+- `GET /api/v1/admin/source-health` — Circuit breaker status per store
+- `GET /api/v1/admin/deals-today` — Deal tier breakdown for today
+- `GET /api/v1/scheduler/status` — Cadence, last run, and execution statistics
+- `GET /api/v1/health` — Service health check
+
+---
+
+## How to Add a New Store Adapter
+
+1. Create `backend/app/adapters/scrapers/your_store.py`.
+2. Inherit from `BaseStoreAdapter`:
+   ```python
+   class YourStoreAdapter(BaseStoreAdapter):
+       store_id = "your_store"
+       store_name = "Your Store"
+   ```
+3. Implement `parse_your_store_search_html(html: str) -> List[RawOffer]` as a pure function.
+4. Implement `async def search(self, query: str, max_results: int = 5) -> ScrapeResult`:
+   Use `await base_scraper.fetch_html(...)` to ensure polite delays, curl_cffi TLS impersonation, and caching.
+5. Register the adapter in `backend/app/orchestrator.py::real_adapters()`.
+6. Add unit test with HTML snippet in `backend/tests/test_new_adapters.py`.
+
+---
+
+## How to Add a New Category
+
+1. Open `backend/app/category_matrix.json`.
+2. Add a new key with `display_name`, `icon`, and list of `queries`:
+   ```json
+   "smart_watches": {
+     "display_name": "Smart Watches",
+     "icon": "⌚",
+     "queries": ["Apple Watch deal", "Galaxy Watch discount", "smartwatch sale"]
+   }
+   ```
+3. The scheduler will pick it up on the next cycle, seed the category registry, and rotate the queries automatically.
+
+---
+
+## Running Tests
+
+```bash
+cd backend
+python -m pytest tests/ -m "not live" -v
+```
+All 86 offline unit and integration tests run without network access and complete in ~5 seconds.
+

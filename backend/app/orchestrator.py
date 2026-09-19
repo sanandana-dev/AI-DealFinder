@@ -1,0 +1,427 @@
+"""
+The actual SEARCH -> COMPARE -> VERIFY -> RANK -> BEST DEAL pipeline.
+
+Design intent: every stage is isolated so one store failing, one offer
+having bad data, or one variant having no history never breaks the rest of
+the response. Ranking always puts correctness ahead of raw price, per the
+product spec: exact relevance > correct variant > reliable price >
+availability > deal quality > freshness.
+"""
+from __future__ import annotations
+
+import asyncio
+import hashlib
+import json
+from datetime import datetime, timedelta, timezone
+from typing import List, Optional
+
+from . import db
+from .adapters.base import BaseStoreAdapter
+from .matching import canonical_title, group_offers_into_variants
+from .normalize import is_valid_product_url
+from .models import (
+    NormalizedOffer,
+    ParsedIntent,
+    PricePoint,
+    ScoredOffer,
+    SearchResponse,
+    StoreStatus,
+    UnifiedProductItem,
+    UnifiedProductOffer,
+    VariantResult,
+)
+from .normalize import normalize_offer_specs
+from .pricing import compute_history_stats
+from .query_parser import parse_query
+from .scoring import compute_confidence, compute_deal_score, detect_fake_discount
+
+CACHE_TTL = timedelta(hours=2)
+
+
+def real_adapters() -> List[BaseStoreAdapter]:
+    """The adapter set used by the Telegram bot / production search: real
+    scrapers plus the community deal feed. Import is local to avoid a hard
+    dependency on bs4/feedparser/duckduckgo_search for anyone only using
+    the mock-catalog demo build."""
+    from .adapters.scrapers.amazon_in import AmazonInAdapter
+    from .adapters.scrapers.deal_feed import DealFeedAdapter
+    from .adapters.scrapers.flipkart import FlipkartAdapter
+    from .adapters.scrapers.croma import CromaAdapter
+    from .adapters.scrapers.reliance_digital import RelianceDigitalAdapter
+    from .adapters.scrapers.tatacliq import TataCliqAdapter
+    from .adapters.scrapers.snapdeal import SnapdealAdapter
+    from .config import settings
+
+    adapters = [AmazonInAdapter(), FlipkartAdapter(), DealFeedAdapter()]
+    if settings.croma_enabled:
+        adapters.append(CromaAdapter())
+    if settings.reliance_digital_enabled:
+        adapters.append(RelianceDigitalAdapter())
+    if settings.tatacliq_enabled:
+        adapters.append(TataCliqAdapter())
+    if settings.snapdeal_enabled:
+        adapters.append(SnapdealAdapter())
+    return adapters
+
+
+async def run_search_with_fallback(query: str, use_cache: bool = True) -> SearchResponse:
+    """Runs the real adapters; if literally nothing came back (all stores
+    blocked/empty), retries once with the free DuckDuckGo web-search
+    fallback added in, per the product's zero-cost fallback requirement.
+    Bot handlers should call this instead of run_search directly."""
+    from .adapters.scrapers.ddg_fallback import DuckDuckGoFallbackAdapter
+
+    response = await run_search(query, real_adapters(), use_cache=use_cache)
+    if response.total_matches == 0:
+        fallback_resp = await run_search(query, [DuckDuckGoFallbackAdapter()], use_cache=False)
+        if fallback_resp.total_matches > 0:
+            response = fallback_resp
+            response.warnings.append("No direct catalog matches — showing free web-search results instead.")
+        elif fallback_resp.warnings:
+            response.warnings.extend(fallback_resp.warnings)
+    return response
+
+
+def _cache_key(query: str) -> str:
+    return hashlib.sha256(query.strip().lower().encode()).hexdigest()
+
+
+async def run_search(
+    query: str, adapters: List[BaseStoreAdapter], use_cache: bool = True
+) -> SearchResponse:
+    intent = parse_query(query)
+
+    cache_key = _cache_key(query)
+    if use_cache:
+        cached = db.cache_get(cache_key, CACHE_TTL)
+        if cached:
+            cached_resp = SearchResponse.model_validate_json(cached)
+            if not cached_resp.products and cached_resp.results:
+                cached_resp.products = _build_unified_products(cached_resp.results)
+                all_prices = [p.price for p in cached_resp.products]
+                cached_resp.best_price = min(all_prices) if all_prices else None
+                all_stores = {so.store_id for p in cached_resp.products for so in p.all_store_offers}
+                cached_resp.stores_compared = len(all_stores) if all_stores else cached_resp.sources_successful
+            return cached_resp
+
+    async def _safe_adapter_search(a: BaseStoreAdapter) -> ScrapeResult:
+        try:
+            return await asyncio.wait_for(a.search(query), timeout=5.0)
+        except asyncio.TimeoutError:
+            logger.warning("[SCRAPER] %s timed out after 5s for query '%s' — isolated", a.store_name, query)
+            return ScrapeResult(store_id=a.store_id, store_name=a.store_name, status=StoreStatus.RATE_LIMITED, offers=[])
+        except Exception as exc:
+            logger.warning("[SCRAPER] %s failed for query '%s': %s — isolated", a.store_name, query, exc)
+            return ScrapeResult(store_id=a.store_id, store_name=a.store_name, status=StoreStatus.PARSER_ERROR, offers=[])
+
+    scrape_results = await asyncio.gather(*(_safe_adapter_search(a) for a in adapters))
+
+    STORE_NAMES = {
+        "amazon_in": "Amazon",
+        "flipkart": "Flipkart",
+        "desidime_feed": "DesiDime",
+        "duckduckgo": "Web search",
+    }
+
+    sources_checked = len(adapters)
+    sources_successful = sum(1 for r in scrape_results if r.status == StoreStatus.SUCCESS)
+    source_errors = [
+        f"{STORE_NAMES.get(r.store_id, r.store_id)}: " + ("temporarily busy" if r.status in (StoreStatus.BLOCKED, StoreStatus.CAPTCHA) else "unavailable")
+        for r in scrape_results
+        if r.status not in (StoreStatus.SUCCESS, StoreStatus.NO_RESULTS)
+    ]
+
+    normalized_offers: List[NormalizedOffer] = []
+    for result in scrape_results:
+        for raw in result.offers:
+            specs = normalize_offer_specs(raw, hint_brand=intent.brand)
+            price = raw.raw_price or 0.0
+            final_price = price + (raw.shipping_cost or 0.0)
+            normalized_offers.append(
+                NormalizedOffer(
+                    offer_id=f"{raw.store_id}:{raw.url}",
+                    store_id=raw.store_id,
+                    store_name=raw.store_name,
+                    url=raw.url,
+                    source_title=raw.source_title,
+                    price=price,
+                    mrp=raw.mrp,
+                    currency=raw.currency,
+                    shipping_cost=raw.shipping_cost,
+                    final_price=final_price,
+                    availability=raw.availability,
+                    seller_name=raw.seller_name,
+                    seller_rating=raw.seller_rating,
+                    specs=specs,
+                    gtin_ean=raw.gtin_ean,
+                    sku=raw.sku,
+                    image_url=raw.image_url,
+                    extraction_method=raw.extraction_method,
+                    checked_at=raw.checked_at,
+                )
+            )
+
+    # Discard any offer whose URL is fake, mock, or otherwise not reachable, or price is not positive
+    normalized_offers = [
+        o for o in normalized_offers
+        if is_valid_product_url(o.url) and o.final_price > 0
+    ]
+
+    normalized_offers = _apply_intent_filters(normalized_offers, intent)
+
+    groups = group_offers_into_variants(normalized_offers)
+
+    variant_results: List[VariantResult] = []
+    for group in groups:
+        variant_key = group[0].specs.variant_key()
+        history_points = _history_points_for_group(variant_key, group)
+        history_stats = compute_history_stats(history_points)
+
+        scored_offers: List[ScoredOffer] = []
+        for offer in group:
+            db.record_price_observation(variant_key, offer.store_id, offer.final_price, offer.mrp, offer.checked_at)
+            confidence = compute_confidence(offer)
+            fake_flag = detect_fake_discount(offer.final_price, offer.mrp, history_stats)
+            score, verdict, explanation = compute_deal_score(offer, history_stats, confidence)
+            scored_offers.append(
+                ScoredOffer(
+                    offer=offer,
+                    history=history_stats,
+                    fake_discount=fake_flag,
+                    confidence=confidence,
+                    deal_score=score,
+                    verdict=verdict,
+                    explanation=explanation,
+                )
+            )
+
+        best = _pick_best_offer(scored_offers)
+        variant_results.append(
+            VariantResult(
+                variant_key=variant_key,
+                canonical_title=canonical_title(group[0].specs, group[0].source_title),
+                specs=group[0].specs,
+                image_url=next((o.offer.image_url for o in scored_offers if o.offer.image_url), None),
+                best_offer=best,
+                all_offers=sorted(scored_offers, key=lambda so: so.offer.final_price),
+                total_offers=len(scored_offers),
+                sources_checked=sources_checked,
+            )
+        )
+
+    variant_results.sort(key=lambda v: v.best_offer.deal_score, reverse=True)
+
+    # Persist products and offers to the catalog
+    for vr in variant_results:
+        try:
+            prod_id = db.upsert_product(
+                variant_key=vr.variant_key,
+                canonical_title=vr.canonical_title,
+                brand=vr.specs.brand,
+                category=vr.category or intent.category,
+                specs_dict=vr.specs.model_dump(),
+                image_url=vr.image_url,
+            )
+            for so in vr.all_offers:
+                db.upsert_offer(
+                    product_id=prod_id,
+                    store_id=so.offer.store_id,
+                    store_name=so.offer.store_name,
+                    url=so.offer.url,
+                    current_price=so.offer.final_price,
+                    mrp=so.offer.mrp,
+                    availability=so.offer.availability.value if hasattr(so.offer.availability, "value") else str(so.offer.availability),
+                    seller_name=so.offer.seller_name,
+                    seller_rating=so.offer.seller_rating,
+                    extraction_method=so.offer.extraction_method.value if hasattr(so.offer.extraction_method, "value") else str(so.offer.extraction_method),
+                    affiliate_url=so.offer.affiliate_url,
+                    has_affiliate_link=bool(so.offer.affiliate_url),
+                )
+        except Exception:
+            pass
+
+    # Background Stale-While-Revalidate: if this search found 0 results due to store errors,
+    # serve the previously cached results if available
+    if len(variant_results) == 0 and sources_successful < sources_checked:
+        stale_json = db.cache_get_stale(cache_key)
+        if stale_json:
+            try:
+                stale_resp = SearchResponse.model_validate_json(stale_json)
+                if stale_resp.total_matches > 0:
+                    stale_resp.warnings = [
+                        "Stores are temporarily slow — showing previously verified deals from cache."
+                    ]
+                    return stale_resp
+            except Exception:
+                pass
+
+    unified_products = _build_unified_products(variant_results)
+    all_prices = [p.price for p in unified_products] + [
+        so.price for p in unified_products for so in p.all_store_offers
+    ]
+    best_price_overall = min(all_prices) if all_prices else None
+    all_stores = {so.store_id for p in unified_products for so in p.all_store_offers}
+
+    status_str = "success" if variant_results else ("partial" if sources_successful > 0 else "no_results")
+
+    response = SearchResponse(
+        query=query,
+        status=status_str,
+        search_time_ms=0,
+        stores_compared=len(all_stores) if all_stores else sources_successful,
+        best_price=best_price_overall,
+        products=unified_products,
+        parsed_intent=intent,
+        sources_checked=sources_checked,
+        sources_successful=sources_successful,
+        source_errors=source_errors,
+        total_matches=len(variant_results),
+        results=variant_results,
+        warnings=_build_warnings(intent, variant_results, sources_successful, sources_checked, scrape_results),
+    )
+
+    if len(variant_results) > 0:
+        db.cache_set(cache_key, response.model_dump_json())
+    return response
+
+
+def _build_unified_products(variant_results: List[VariantResult]) -> List[UnifiedProductItem]:
+    items: List[UnifiedProductItem] = []
+    for vr in variant_results:
+        best = vr.best_offer
+        best_o = best.offer
+        all_store_offers: List[UnifiedProductOffer] = []
+        for so in vr.all_offers:
+            o = so.offer
+            disc = round(((o.mrp - o.final_price) / o.mrp) * 100, 2) if (o.mrp and o.mrp > o.final_price) else None
+            all_store_offers.append(
+                UnifiedProductOffer(
+                    store=o.store_name,
+                    store_id=o.store_id,
+                    price=o.final_price,
+                    mrp=o.mrp,
+                    discount_percent=disc,
+                    store_url=o.url,
+                    affiliate_url=getattr(o, "affiliate_url", None),
+                    availability=o.availability.value if hasattr(o.availability, "value") else str(o.availability),
+                    seller_name=o.seller_name,
+                    seller_rating=o.seller_rating,
+                    last_checked=o.checked_at.isoformat() if hasattr(o.checked_at, "isoformat") else str(o.checked_at),
+                )
+            )
+
+        best_disc = round(((best_o.mrp - best_o.final_price) / best_o.mrp) * 100, 2) if (best_o.mrp and best_o.mrp > best_o.final_price) else None
+        stores_count = len({o.store_id for o in all_store_offers})
+        min_p = min((o.price for o in all_store_offers), default=best_o.final_price)
+
+        items.append(
+            UnifiedProductItem(
+                title=vr.canonical_title,
+                brand=vr.specs.brand,
+                model=vr.specs.model,
+                variant_key=vr.variant_key,
+                image_url=vr.image_url or getattr(best_o, "image_url", None),
+                price=best_o.final_price,
+                mrp=best_o.mrp,
+                discount_percent=best_disc,
+                currency=best_o.currency or "INR",
+                store=best_o.store_name,
+                store_url=best_o.url,
+                availability=best_o.availability.value if hasattr(best_o.availability, "value") else str(best_o.availability),
+                rating=best_o.seller_rating,
+                reviews=None,
+                deal_score=round(best.deal_score, 1),
+                price_confidence=round(best.confidence.overall, 2),
+                last_checked=best_o.checked_at.isoformat() if hasattr(best_o.checked_at, "isoformat") else str(best_o.checked_at),
+                source=best_o.store_id,
+                stores_compared=stores_count,
+                best_price=min_p,
+                all_store_offers=all_store_offers,
+            )
+        )
+    return items
+
+
+def _apply_intent_filters(offers: List[NormalizedOffer], intent: ParsedIntent) -> List[NormalizedOffer]:
+    """Hard filters from the parsed query. Deliberately conservative: only
+    filter on a field when we're confident we extracted it correctly, and
+    only drop an offer when it CLEARLY violates a stated constraint."""
+    out = []
+    for o in offers:
+        if intent.max_price and o.final_price > intent.max_price * 1.02:
+            continue
+        if intent.min_price and o.final_price < intent.min_price * 0.98:
+            continue
+        if intent.brand and o.specs.brand and o.specs.brand.lower() != intent.brand.lower():
+            continue
+        for field, required_value in intent.required_specs.items():
+            actual = getattr(o.specs, field, None)
+            if actual and actual.lower() != required_value.lower():
+                continue  # only informational spec constraints get soft-applied via ranking below
+        out.append(o)
+    return out
+
+
+def _history_points_for_group(variant_key: str, group: List[NormalizedOffer]) -> List[PricePoint]:
+    points: List[PricePoint] = []
+
+    # Real observations persisted from previous searches — this accumulates
+    # over time as users search for the same product, giving increasingly
+    # accurate historical context without any synthetic/mock data.
+    for row in db.get_history(variant_key):
+        points.append(
+            PricePoint(price=row["price"], mrp=row["mrp"], observed_at=datetime.fromisoformat(row["observed_at"]))
+        )
+
+    return points
+
+
+def _pick_best_offer(scored_offers: List[ScoredOffer]) -> ScoredOffer:
+    """Best != cheapest. We rank by (validity signals, then deal score),
+    exactly per the product spec: a cheaper-but-unverified/out-of-stock
+    offer must not beat a slightly pricier, verified, in-stock one."""
+
+    def sort_key(so: ScoredOffer):
+        from .models import Availability
+
+        in_stock = 1 if so.offer.availability == Availability.IN_STOCK else 0
+        return (in_stock, so.confidence.overall >= 0.6, so.deal_score, so.confidence.overall)
+
+    return sorted(scored_offers, key=sort_key, reverse=True)[0]
+
+
+def _build_warnings(
+    intent: ParsedIntent,
+    results: List[VariantResult],
+    sources_successful: int,
+    sources_checked: int,
+    scrape_results: Optional[List[ScrapeResult]] = None,
+) -> List[str]:
+    warnings = []
+    STORE_NAMES = {
+        "amazon_in": "Amazon",
+        "flipkart": "Flipkart",
+        "croma": "Croma",
+        "reliance_digital": "Reliance Digital",
+        "tatacliq": "Tata CLiQ",
+        "snapdeal": "Snapdeal",
+        "desidime_feed": "DesiDime",
+        "duckduckgo": "Web search",
+    }
+    if scrape_results:
+        failed = [r for r in scrape_results if r.status not in (StoreStatus.SUCCESS, StoreStatus.NO_RESULTS)]
+        succeeded = [r for r in scrape_results if r.status == StoreStatus.SUCCESS and len(r.offers) > 0]
+        if failed and succeeded:
+            f_names = " & ".join(dict.fromkeys(STORE_NAMES.get(r.store_id, r.store_id) for r in failed))
+            s_names = " & ".join(dict.fromkeys(STORE_NAMES.get(r.store_id, r.store_id) for r in succeeded))
+            warnings.append(f"{f_names} temporarily slow or unavailable — showing verified deals from {s_names}.")
+        elif failed and not succeeded and not results:
+            warnings.append("Stores are temporarily busy. Please try again in a few moments.")
+    elif sources_successful < sources_checked:
+        warnings.append(
+            f"Only {sources_successful}/{sources_checked} stores returned results this time; some deals may be missing."
+        )
+
+    if not results and not warnings:
+        warnings.append("No confidently-matched products found for this query. Try broadening your search.")
+    return warnings

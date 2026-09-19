@@ -1,0 +1,379 @@
+"""
+Core data contracts for the deal search engine.
+
+Every stage of the pipeline (adapters -> normalizer -> matcher -> scorer -> API)
+speaks these types, so a store adapter written against real HTTP endpoints can
+be dropped in without touching anything downstream.
+"""
+from __future__ import annotations
+
+from datetime import datetime, timezone
+from enum import Enum
+from typing import Any, Dict, List, Optional
+
+from pydantic import BaseModel, Field
+
+
+def utcnow() -> datetime:
+    return datetime.now(timezone.utc)
+
+
+class StoreStatus(str, Enum):
+    SUCCESS = "SUCCESS"
+    BLOCKED = "BLOCKED"
+    RATE_LIMITED = "RATE_LIMITED"
+    CAPTCHA = "CAPTCHA"
+    PARSER_ERROR = "PARSER_ERROR"
+    NO_RESULTS = "NO_RESULTS"
+
+
+class Availability(str, Enum):
+    IN_STOCK = "in_stock"
+    OUT_OF_STOCK = "out_of_stock"
+    PREORDER = "preorder"
+    UNKNOWN = "unknown"
+
+
+class ExtractionMethod(str, Enum):
+    """How confident we are in *how* a field was pulled off the page.
+
+    This literally determines part of the confidence score later, so a real
+    adapter must report this honestly rather than always claiming the best tier.
+    """
+    STRUCTURED_DATA = "structured_data"      # JSON-LD / schema.org, microdata
+    CSS_SELECTOR = "css_selector"             # stable selector, regex-verified
+    FALLBACK_TEXT = "fallback_text"           # best-effort text scraping
+
+
+class RawOffer(BaseModel):
+    """What a store adapter hands back. Nothing here is assumed true yet —
+    the normalizer and matcher are responsible for turning this into
+    something the scoring engine can trust."""
+
+    store_id: str
+    store_name: str
+    source_title: str
+    url: str
+
+    raw_price: Optional[float] = None
+    mrp: Optional[float] = None
+    currency: str = "INR"
+    shipping_cost: float = 0.0
+
+    availability: Availability = Availability.UNKNOWN
+    seller_name: Optional[str] = None
+    seller_rating: Optional[float] = None
+
+    brand: Optional[str] = None
+    model: Optional[str] = None
+    sku: Optional[str] = None
+    gtin_ean: Optional[str] = None
+    image_url: Optional[str] = None
+
+    # Freeform attributes as scraped, pre-normalization (e.g. "128 GB", "16gb ram")
+    raw_specs: Dict[str, str] = Field(default_factory=dict)
+
+    extraction_method: ExtractionMethod = ExtractionMethod.FALLBACK_TEXT
+    checked_at: datetime = Field(default_factory=utcnow)
+
+
+class ScrapeResult(BaseModel):
+    store_id: str
+    status: StoreStatus
+    offers: List[RawOffer] = Field(default_factory=list)
+    error_message: Optional[str] = None
+    response_time_ms: int = 0
+
+
+class NormalizedSpecs(BaseModel):
+    """Attributes normalized into a canonical form. Two offers must agree on
+    every field here (when both are known) before they're allowed to merge."""
+
+    brand: Optional[str] = None
+    model: Optional[str] = None
+    storage: Optional[str] = None       # "128GB"
+    ram: Optional[str] = None           # "16GB"
+    color: Optional[str] = None         # normalized color family
+    color_raw: Optional[str] = None     # original marketing name, e.g. "Midnight"
+    screen_size: Optional[str] = None   # '15.6"'
+    gpu: Optional[str] = None           # "RTX 4050"
+    cpu: Optional[str] = None
+
+    def variant_key(self) -> str:
+        parts = [
+            (self.brand or "").lower().strip(),
+            (self.model or "").lower().strip(),
+            (self.storage or "none").lower().strip(),
+            (self.ram or "none").lower().strip(),
+            (self.color or "none").lower().strip(),
+            (self.gpu or "none").lower().strip(),
+        ]
+        return "|".join(parts)
+
+
+class NormalizedOffer(BaseModel):
+    offer_id: str
+    store_id: str
+    store_name: str
+    url: str
+    source_title: str
+
+    price: float
+    mrp: Optional[float] = None
+    currency: str = "INR"
+    shipping_cost: float = 0.0
+    final_price: float
+
+    availability: Availability
+    seller_name: Optional[str] = None
+    seller_rating: Optional[float] = None
+
+    specs: NormalizedSpecs
+    gtin_ean: Optional[str] = None
+    sku: Optional[str] = None
+    image_url: Optional[str] = None
+
+    extraction_method: ExtractionMethod
+    match_confidence: float = 0.0
+    match_method: str = "unmatched"
+
+    checked_at: datetime
+
+
+class PricePoint(BaseModel):
+    price: float
+    mrp: Optional[float] = None
+    observed_at: datetime
+
+
+class HistoryStats(BaseModel):
+    days_of_data: int
+    avg_30d: Optional[float] = None
+    avg_90d: Optional[float] = None
+    low_90d: Optional[float] = None
+    high_90d: Optional[float] = None
+    trend: str = "insufficient_data"   # "rising", "falling", "flat", "insufficient_data"
+
+
+class FakeDiscountFlag(BaseModel):
+    is_fake_discount: bool
+    advertised_discount_pct: float
+    real_discount_vs_30d_pct: Optional[float]
+    warning_message: Optional[str] = None
+
+
+class ConfidenceBreakdown(BaseModel):
+    freshness_weight: float
+    extraction_weight: float
+    match_weight: float
+    source_status_weight: float
+    overall: float
+
+
+class DealVerdict(str, Enum):
+    EXCELLENT_DEAL = "EXCELLENT_DEAL"
+    GOOD_DEAL = "GOOD_DEAL"
+    FAIR_PRICE = "FAIR_PRICE"
+    NOT_A_GREAT_DEAL = "NOT_A_GREAT_DEAL"
+    INSUFFICIENT_DATA = "INSUFFICIENT_DATA"
+
+
+class ScoredOffer(BaseModel):
+    offer: NormalizedOffer
+    history: HistoryStats
+    fake_discount: FakeDiscountFlag
+    confidence: ConfidenceBreakdown
+    deal_score: float
+    verdict: DealVerdict
+    explanation: str
+
+
+class VariantResult(BaseModel):
+    variant_key: str
+    canonical_title: str
+    specs: NormalizedSpecs
+    image_url: Optional[str] = None
+    category: Optional[str] = None
+
+    best_offer: ScoredOffer
+    all_offers: List[ScoredOffer]
+
+    total_offers: int
+    sources_checked: int
+
+
+class ParsedIntent(BaseModel):
+    model_config = {"protected_namespaces": ()}
+
+    raw_query: str
+    brand: Optional[str] = None
+    model_terms: List[str] = Field(default_factory=list)
+    category: Optional[str] = None
+    max_price: Optional[float] = None
+    min_price: Optional[float] = None
+    required_specs: Dict[str, str] = Field(default_factory=dict)  # storage/ram/gpu/screen
+    keywords: List[str] = Field(default_factory=list)
+
+
+class UnifiedProductOffer(BaseModel):
+    store: str
+    store_id: str
+    price: float
+    mrp: Optional[float] = None
+    discount_percent: Optional[float] = None
+    store_url: str
+    affiliate_url: Optional[str] = None
+    availability: str = "in_stock"
+    seller_name: Optional[str] = None
+    seller_rating: Optional[float] = None
+    last_checked: str
+
+
+class UnifiedProductItem(BaseModel):
+    title: str
+    brand: Optional[str] = None
+    model: Optional[str] = None
+    variant_key: Optional[str] = None
+    image_url: Optional[str] = None
+    price: float
+    mrp: Optional[float] = None
+    discount_percent: Optional[float] = None
+    currency: str = "INR"
+    store: str
+    store_url: str
+    availability: str = "in_stock"
+    rating: Optional[float] = None
+    reviews: Optional[int] = None
+    deal_score: float = 0.0
+    price_confidence: float = 0.0
+    last_checked: str
+    source: str
+    stores_compared: int = 1
+    best_price: float
+    all_store_offers: List[UnifiedProductOffer] = Field(default_factory=list)
+
+
+class SearchResponse(BaseModel):
+    query: str
+    status: str = "success"
+    search_time_ms: int = 0
+    stores_compared: int = 0
+    best_price: Optional[float] = None
+    products: List[UnifiedProductItem] = Field(default_factory=list)
+    parsed_intent: ParsedIntent
+    sources_checked: int
+    sources_successful: int
+    source_errors: List[str] = Field(default_factory=list)
+    total_matches: int
+    results: List[VariantResult]
+    warnings: List[str] = Field(default_factory=list)
+
+
+class VerifiedDiscount(BaseModel):
+    displayed_discount_pct: Optional[float] = None
+    verified_discount_pct: Optional[float] = None
+    basis: str
+    discount_tier: Optional[str] = None
+
+
+class DealRecord(BaseModel):
+    id: Optional[int] = None
+    variant_key: str
+    product_title: str
+    brand: Optional[str] = None
+    store_id: str
+    store_name: str
+    url: str
+    affiliate_url: Optional[str] = None
+    has_affiliate_link: bool = False
+    current_price: float
+    mrp: Optional[float] = None
+    displayed_discount_pct: Optional[float] = None
+    verified_discount_pct: Optional[float] = None
+    deal_score: float
+    confidence: float
+    discount_tier: Optional[str] = None
+    availability: str
+    is_suspicious_discount: bool = False
+    source: str
+    first_seen_at: datetime = Field(default_factory=utcnow)
+    last_seen_at: datetime = Field(default_factory=utcnow)
+    telegram_sent: bool = False
+    telegram_sent_at: Optional[datetime] = None
+
+
+class SchedulerStatus(BaseModel):
+    enabled: bool
+    interval_minutes: int
+    last_run: Optional[str] = None
+    next_run: Optional[str] = None
+    last_run_status: str = "never_run"  # "success" | "partial" | "failed" | "never_run"
+    stores_checked: int = 0
+    stores_successful: int = 0
+    stores_failed: int = 0
+    stores_rate_limited: int = 0
+    deals_found: int = 0
+    qualified_deals: int = 0
+    telegram_sent: int = 0
+
+
+class PricePrediction(BaseModel):
+    direction: str  # "buy_now" | "wait" | "avoid" | "insufficient_data"
+    confidence: float
+    reasoning: str
+    disclaimer: str = "This is a statistical estimate, not a guaranteed future price."
+
+
+class CategoryInfo(BaseModel):
+    slug: str
+    display_name: str
+    icon: str
+    deal_count: int = 0
+    last_updated: Optional[datetime] = None
+
+
+class DealListItem(BaseModel):
+    deal_id: int
+    product_title: str
+    brand: Optional[str] = None
+    category: Optional[str] = None
+    store_name: str
+    url: str
+    affiliate_url: Optional[str] = None
+    current_price: float
+    mrp: Optional[float] = None
+    displayed_discount_pct: Optional[float] = None
+    verified_discount_pct: Optional[float] = None
+    deal_score: float
+    discount_tier: Optional[str] = None
+    availability: str
+    is_suspicious_discount: bool
+    image_url: Optional[str] = None
+    last_seen_at: datetime
+
+
+class AdminDashboard(BaseModel):
+    total_products: int
+    total_offers: int
+    deals_today: int
+    deals_60pct_plus: int
+    deals_70pct_plus: int
+    deals_80pct_plus: int
+    deals_90pct_plus: int
+    active_stores: int
+    paused_stores: int
+    last_scan_at: Optional[str] = None
+    next_scan_at: Optional[str] = None
+    telegram_sent_today: int
+    price_observations_today: int
+    rejected_fake_discounts: int
+
+
+class SourceHealthStatus(BaseModel):
+    store_id: str
+    store_name: Optional[str] = None
+    is_paused: bool = False
+    consecutive_failures: int = 0
+    last_success_at: Optional[str] = None
+    last_failure_at: Optional[str] = None
+

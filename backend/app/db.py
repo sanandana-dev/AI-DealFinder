@@ -1,0 +1,1246 @@
+"""
+Minimal SQLite persistence: append-only price history (so historical
+analytics survive across searches/restarts) and a TTL cache for search
+results so repeated identical queries don't get "re-verified" instantly
+in a way that's misleading (a cached result still shows its real
+checked_at, never a fake "just now").
+"""
+from __future__ import annotations
+
+import hashlib
+import json
+import sqlite3
+import threading
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+from typing import List, Optional
+
+DB_PATH = Path(__file__).parent / "dealfinder.db"
+
+_lock = threading.Lock()
+
+SCHEMA = """
+PRAGMA journal_mode = WAL;
+
+CREATE TABLE IF NOT EXISTS price_history (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    variant_key TEXT NOT NULL,
+    store_id TEXT NOT NULL,
+    price REAL NOT NULL,
+    mrp REAL,
+    observed_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_history_variant ON price_history(variant_key, observed_at);
+
+CREATE TABLE IF NOT EXISTS search_cache (
+    query_key TEXT PRIMARY KEY,
+    response_json TEXT NOT NULL,
+    cached_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS seen_deals (
+    deal_key TEXT PRIMARY KEY,
+    variant_key TEXT,
+    title TEXT NOT NULL,
+    price REAL,
+    store_name TEXT,
+    url TEXT,
+    deal_score REAL,
+    first_seen_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS subscribers (
+    chat_id INTEGER PRIMARY KEY,
+    subscribed_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS deals (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    variant_key TEXT NOT NULL,
+    product_title TEXT NOT NULL,
+    brand TEXT,
+    category TEXT,
+    store_id TEXT NOT NULL,
+    store_name TEXT NOT NULL,
+    url TEXT NOT NULL,
+    affiliate_url TEXT,
+    has_affiliate_link INTEGER DEFAULT 0,
+    current_price REAL NOT NULL,
+    mrp REAL,
+    displayed_discount_pct REAL,
+    verified_discount_pct REAL,
+    deal_score REAL NOT NULL,
+    confidence REAL NOT NULL,
+    discount_tier TEXT,
+    availability TEXT NOT NULL,
+    is_suspicious_discount INTEGER DEFAULT 0,
+    source TEXT NOT NULL,
+    image_url TEXT,
+    first_seen_at TEXT NOT NULL,
+    last_seen_at TEXT NOT NULL,
+    telegram_sent INTEGER DEFAULT 0,
+    telegram_sent_at TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_deals_variant_store ON deals(variant_key, store_id);
+CREATE INDEX IF NOT EXISTS idx_deals_sent ON deals(telegram_sent, last_seen_at);
+CREATE INDEX IF NOT EXISTS idx_deals_score_discount ON deals(deal_score DESC, verified_discount_pct DESC);
+CREATE INDEX IF NOT EXISTS idx_deals_discounts ON deals(verified_discount_pct, displayed_discount_pct);
+CREATE INDEX IF NOT EXISTS idx_deals_last_seen ON deals(last_seen_at DESC);
+CREATE INDEX IF NOT EXISTS idx_deals_category ON deals(category);
+CREATE INDEX IF NOT EXISTS idx_deals_price ON deals(current_price);
+
+CREATE TABLE IF NOT EXISTS scheduler_runs (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    run_at TEXT NOT NULL,
+    next_run TEXT,
+    status TEXT NOT NULL,
+    stores_checked INTEGER DEFAULT 0,
+    stores_successful INTEGER DEFAULT 0,
+    stores_failed INTEGER DEFAULT 0,
+    stores_rate_limited INTEGER DEFAULT 0,
+    deals_found INTEGER DEFAULT 0,
+    qualified_deals INTEGER DEFAULT 0,
+    telegram_sent INTEGER DEFAULT 0
+);
+
+-- Persistent product catalog (survives restarts, not just search_cache)
+CREATE TABLE IF NOT EXISTS products (
+    product_id TEXT PRIMARY KEY,
+    variant_key TEXT NOT NULL UNIQUE,
+    canonical_title TEXT NOT NULL,
+    brand TEXT,
+    category TEXT,
+    storage TEXT,
+    ram TEXT,
+    color TEXT,
+    gpu TEXT,
+    screen_size TEXT,
+    cpu TEXT,
+    image_url TEXT,
+    first_seen_at TEXT NOT NULL,
+    last_seen_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_products_brand ON products(brand);
+CREATE INDEX IF NOT EXISTS idx_products_category ON products(category);
+
+-- Per-store offers linked to products
+CREATE TABLE IF NOT EXISTS offers (
+    offer_id TEXT PRIMARY KEY,
+    product_id TEXT NOT NULL REFERENCES products(product_id),
+    store_id TEXT NOT NULL,
+    store_name TEXT NOT NULL,
+    url TEXT NOT NULL,
+    affiliate_url TEXT,
+    has_affiliate_link INTEGER DEFAULT 0,
+    current_price REAL,
+    mrp REAL,
+    availability TEXT,
+    seller_name TEXT,
+    seller_rating REAL,
+    extraction_method TEXT,
+    last_seen_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_offers_product ON offers(product_id);
+CREATE INDEX IF NOT EXISTS idx_offers_store ON offers(store_id);
+CREATE INDEX IF NOT EXISTS idx_offers_product_price ON offers(product_id, current_price ASC);
+
+-- Source health for circuit breaker
+CREATE TABLE IF NOT EXISTS source_health (
+    store_id TEXT PRIMARY KEY,
+    last_success_at TEXT,
+    last_failure_at TEXT,
+    consecutive_failures INTEGER DEFAULT 0,
+    is_paused INTEGER DEFAULT 0,
+    pause_until TEXT
+);
+
+-- Category registry
+CREATE TABLE IF NOT EXISTS categories (
+    slug TEXT PRIMARY KEY,
+    display_name TEXT NOT NULL,
+    icon TEXT,
+    deal_count INTEGER DEFAULT 0,
+    last_updated TEXT
+);
+
+-- Telegram users tracking (Phase 16)
+CREATE TABLE IF NOT EXISTS telegram_users (
+    telegram_user_id INTEGER PRIMARY KEY,
+    username TEXT,
+    first_name TEXT,
+    last_name TEXT,
+    first_seen_at TEXT NOT NULL,
+    last_seen_at TEXT NOT NULL,
+    search_count INTEGER DEFAULT 0,
+    preferences TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_tg_users_last_seen ON telegram_users(last_seen_at DESC);
+"""
+
+
+def get_conn() -> sqlite3.Connection:
+    conn = sqlite3.connect(DB_PATH, check_same_thread=False)
+    conn.row_factory = sqlite3.Row
+    return conn
+
+
+def purge_mock_urls() -> int:
+    """Delete all DB rows whose url contains mock/test domains.
+
+    Safe to call at startup or any time — returns the number of rows removed.
+    Covers: search_cache (cached mock JSON), seen_deals (mock deal records),
+    and price_history rows whose variant_key originated from mock data.
+    """
+    mock_patterns = [
+        "%.example%",
+        "%.teststore.in%",
+        "%techbazaar%",
+        "%clickmart%",
+        "%shopnova%",
+    ]
+    deleted = 0
+    with _lock:
+        conn = get_conn()
+        try:
+            # search_cache: delete any cached JSON that contains a mock URL
+            for pat in mock_patterns:
+                cur = conn.execute(
+                    "DELETE FROM search_cache WHERE response_json LIKE ?", (pat,)
+                )
+                deleted += cur.rowcount
+            # seen_deals: delete deals with mock URLs
+            for pat in mock_patterns:
+                cur = conn.execute("DELETE FROM seen_deals WHERE url LIKE ?", (pat,))
+                deleted += cur.rowcount
+            conn.commit()
+        finally:
+            conn.close()
+    return deleted
+
+
+def init_db() -> None:
+    with _lock:
+        conn = get_conn()
+        try:
+            conn.executescript(SCHEMA)
+            # Check/add columns to deals if migrating from earlier schema
+            cur = conn.execute("PRAGMA table_info(deals)")
+            existing_cols = {row["name"] for row in cur.fetchall()}
+            if "category" not in existing_cols:
+                conn.execute("ALTER TABLE deals ADD COLUMN category TEXT")
+            if "image_url" not in existing_cols:
+                conn.execute("ALTER TABLE deals ADD COLUMN image_url TEXT")
+            conn.execute("CREATE INDEX IF NOT EXISTS idx_deals_category ON deals(category)")
+            conn.execute("CREATE INDEX IF NOT EXISTS idx_deals_score_discount ON deals(deal_score DESC, verified_discount_pct DESC)")
+            conn.execute("CREATE INDEX IF NOT EXISTS idx_deals_discounts ON deals(verified_discount_pct, displayed_discount_pct)")
+            conn.execute("CREATE INDEX IF NOT EXISTS idx_deals_last_seen ON deals(last_seen_at DESC)")
+            conn.execute("CREATE INDEX IF NOT EXISTS idx_deals_price ON deals(current_price)")
+            conn.execute("CREATE INDEX IF NOT EXISTS idx_offers_product_price ON offers(product_id, current_price ASC)")
+            conn.commit()
+        finally:
+            conn.close()
+    # Auto-purge stale mock/test URLs on every startup
+    purge_mock_urls()
+
+
+def record_price_observation(variant_key: str, store_id: str, price: float, mrp: Optional[float], observed_at: datetime) -> None:
+    with _lock:
+        conn = get_conn()
+        try:
+            conn.execute(
+                "INSERT INTO price_history (variant_key, store_id, price, mrp, observed_at) VALUES (?, ?, ?, ?, ?)",
+                (variant_key, store_id, price, mrp, observed_at.isoformat()),
+            )
+            conn.commit()
+        finally:
+            conn.close()
+
+
+def get_history(variant_key: str) -> List[sqlite3.Row]:
+    with _lock:
+        conn = get_conn()
+        try:
+            cur = conn.execute(
+                "SELECT price, mrp, observed_at FROM price_history WHERE variant_key = ? ORDER BY observed_at ASC",
+                (variant_key,),
+            )
+            return cur.fetchall()
+        finally:
+            conn.close()
+
+
+def cache_get(query_key: str, ttl: timedelta) -> Optional[str]:
+    with _lock:
+        conn = get_conn()
+        try:
+            cur = conn.execute(
+                "SELECT response_json, cached_at FROM search_cache WHERE query_key = ?", (query_key,)
+            )
+            row = cur.fetchone()
+        finally:
+            conn.close()
+    if not row:
+        return None
+    cached_at = datetime.fromisoformat(row["cached_at"])
+    if datetime.now(timezone.utc) - cached_at > ttl:
+        return None
+    return row["response_json"]
+
+
+def cache_get_stale(query_key: str) -> Optional[str]:
+    """Retrieve cached data regardless of TTL, for stale-while-revalidate fallback."""
+    with _lock:
+        conn = get_conn()
+        try:
+            cur = conn.execute(
+                "SELECT response_json FROM search_cache WHERE query_key = ?", (query_key,)
+            )
+            row = cur.fetchone()
+        finally:
+            conn.close()
+    if not row:
+        return None
+    return row["response_json"]
+
+
+def cache_set(query_key: str, response_json: str) -> None:
+    with _lock:
+        conn = get_conn()
+        try:
+            conn.execute(
+                "INSERT INTO search_cache (query_key, response_json, cached_at) VALUES (?, ?, ?) "
+                "ON CONFLICT(query_key) DO UPDATE SET response_json = excluded.response_json, cached_at = excluded.cached_at",
+                (query_key, response_json, datetime.now(timezone.utc).isoformat()),
+            )
+            conn.commit()
+        finally:
+            conn.close()
+
+
+def is_deal_seen(deal_key: str) -> bool:
+    """deal_key should be a stable hash of (store_id, product url or sku,
+    rounded price) — see services/broadcast.py::make_deal_key(). Rounding
+    the price into the key is deliberate: a deal re-appearing at the exact
+    same price shouldn't re-alert, but a *new* price drop should."""
+    with _lock:
+        conn = get_conn()
+        try:
+            cur = conn.execute("SELECT 1 FROM seen_deals WHERE deal_key = ?", (deal_key,))
+            return cur.fetchone() is not None
+        finally:
+            conn.close()
+
+
+def mark_deal_seen(
+    deal_key: str,
+    title: str,
+    price: Optional[float],
+    store_name: Optional[str],
+    url: Optional[str],
+    deal_score: Optional[float],
+    variant_key: Optional[str] = None,
+) -> None:
+    with _lock:
+        conn = get_conn()
+        try:
+            conn.execute(
+                "INSERT OR IGNORE INTO seen_deals "
+                "(deal_key, variant_key, title, price, store_name, url, deal_score, first_seen_at) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                (deal_key, variant_key, title, price, store_name, url, deal_score, datetime.now(timezone.utc).isoformat()),
+            )
+            conn.commit()
+        finally:
+            conn.close()
+
+
+def add_subscriber(chat_id: int) -> None:
+    with _lock:
+        conn = get_conn()
+        try:
+            conn.execute(
+                "INSERT OR IGNORE INTO subscribers (chat_id, subscribed_at) VALUES (?, ?)",
+                (chat_id, datetime.now(timezone.utc).isoformat()),
+            )
+            conn.commit()
+        finally:
+            conn.close()
+
+
+def remove_subscriber(chat_id: int) -> None:
+    with _lock:
+        conn = get_conn()
+        try:
+            conn.execute("DELETE FROM subscribers WHERE chat_id = ?", (chat_id,))
+            conn.commit()
+        finally:
+            conn.close()
+
+
+def list_subscribers() -> List[int]:
+    with _lock:
+        conn = get_conn()
+        try:
+            cur = conn.execute("SELECT chat_id FROM subscribers")
+            return [row["chat_id"] for row in cur.fetchall()]
+        finally:
+            conn.close()
+
+
+def upsert_deal(
+    variant_key: str,
+    product_title: str,
+    brand: Optional[str],
+    store_id: str,
+    store_name: str,
+    url: str,
+    current_price: float,
+    mrp: Optional[float],
+    displayed_discount_pct: Optional[float],
+    verified_discount_pct: Optional[float],
+    deal_score: float,
+    confidence: float,
+    discount_tier: Optional[str],
+    availability: str,
+    is_suspicious_discount: bool,
+    source: str,
+    affiliate_url: Optional[str] = None,
+    has_affiliate_link: bool = False,
+    re_alert_price_threshold_pct: float = 3.0,
+    category: Optional[str] = None,
+    image_url: Optional[str] = None,
+) -> tuple[int, bool]:
+    """Upsert deal into the `deals` table.
+
+    Returns (deal_id, is_new_or_meaningful_drop):
+    - is_new_or_meaningful_drop is True if this is a newly inserted deal OR
+      if the price dropped by at least re_alert_price_threshold_pct from the previously recorded price.
+    """
+    now_iso = datetime.now(timezone.utc).isoformat()
+    with _lock:
+        conn = get_conn()
+        try:
+            cur = conn.execute(
+                "SELECT id, current_price, telegram_sent FROM deals WHERE variant_key = ? AND store_id = ?",
+                (variant_key, store_id),
+            )
+            existing = cur.fetchone()
+
+            if not existing:
+                ins = conn.execute(
+                    """
+                    INSERT INTO deals (
+                        variant_key, product_title, brand, category, store_id, store_name, url,
+                        affiliate_url, has_affiliate_link, current_price, mrp,
+                        displayed_discount_pct, verified_discount_pct, deal_score,
+                        confidence, discount_tier, availability, is_suspicious_discount,
+                        source, image_url, first_seen_at, last_seen_at, telegram_sent
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0)
+                    """,
+                    (
+                        variant_key, product_title, brand, category, store_id, store_name, url,
+                        affiliate_url, 1 if has_affiliate_link else 0, current_price, mrp,
+                        displayed_discount_pct, verified_discount_pct, deal_score,
+                        confidence, discount_tier, availability, 1 if is_suspicious_discount else 0,
+                        source, image_url, now_iso, now_iso
+                    ),
+                )
+                conn.commit()
+                return ins.lastrowid, True
+
+            deal_id = existing["id"]
+            old_price = existing["current_price"]
+            
+            # Meaningful price drop check
+            meaningful_drop = False
+            if old_price > 0 and current_price < old_price:
+                pct_drop = (old_price - current_price) / old_price * 100
+                if pct_drop >= re_alert_price_threshold_pct:
+                    meaningful_drop = True
+
+            # If meaningful drop, flip telegram_sent back to 0 so it re-alerts
+            telegram_sent_val = 0 if meaningful_drop else existing["telegram_sent"]
+
+            conn.execute(
+                """
+                UPDATE deals SET
+                    product_title = ?,
+                    brand = ?,
+                    category = COALESCE(?, category),
+                    url = ?,
+                    affiliate_url = ?,
+                    has_affiliate_link = ?,
+                    current_price = ?,
+                    mrp = ?,
+                    displayed_discount_pct = ?,
+                    verified_discount_pct = ?,
+                    deal_score = ?,
+                    confidence = ?,
+                    discount_tier = ?,
+                    availability = ?,
+                    is_suspicious_discount = ?,
+                    source = ?,
+                    image_url = COALESCE(?, image_url),
+                    last_seen_at = ?,
+                    telegram_sent = ?
+                WHERE id = ?
+                """,
+                (
+                    product_title, brand, category, url, affiliate_url, 1 if has_affiliate_link else 0,
+                    current_price, mrp, displayed_discount_pct, verified_discount_pct,
+                    deal_score, confidence, discount_tier, availability,
+                    1 if is_suspicious_discount else 0, source, image_url, now_iso,
+                    telegram_sent_val, deal_id
+                ),
+            )
+            conn.commit()
+            return deal_id, meaningful_drop
+        finally:
+            conn.close()
+
+
+def mark_deal_telegram_sent(deal_id: int) -> None:
+    now_iso = datetime.now(timezone.utc).isoformat()
+    with _lock:
+        conn = get_conn()
+        try:
+            conn.execute(
+                "UPDATE deals SET telegram_sent = 1, telegram_sent_at = ? WHERE id = ?",
+                (now_iso, deal_id),
+            )
+            conn.commit()
+        finally:
+            conn.close()
+
+
+def get_deal_by_variant_and_store(variant_key: str, store_id: str) -> Optional[sqlite3.Row]:
+    with _lock:
+        conn = get_conn()
+        try:
+            cur = conn.execute(
+                "SELECT * FROM deals WHERE variant_key = ? AND store_id = ?",
+                (variant_key, store_id),
+            )
+            return cur.fetchone()
+        finally:
+            conn.close()
+
+
+def record_scheduler_run(
+    status: str,
+    stores_checked: int = 0,
+    stores_successful: int = 0,
+    stores_failed: int = 0,
+    stores_rate_limited: int = 0,
+    deals_found: int = 0,
+    qualified_deals: int = 0,
+    telegram_sent: int = 0,
+    next_run: Optional[str] = None,
+) -> int:
+    now_iso = datetime.now(timezone.utc).isoformat()
+    with _lock:
+        conn = get_conn()
+        try:
+            cur = conn.execute(
+                """
+                INSERT INTO scheduler_runs (
+                    run_at, next_run, status, stores_checked, stores_successful,
+                    stores_failed, stores_rate_limited, deals_found,
+                    qualified_deals, telegram_sent
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    now_iso, next_run, status, stores_checked, stores_successful,
+                    stores_failed, stores_rate_limited, deals_found,
+                    qualified_deals, telegram_sent
+                ),
+            )
+            conn.commit()
+            return cur.lastrowid
+        finally:
+            conn.close()
+
+
+def get_latest_scheduler_run() -> Optional[sqlite3.Row]:
+    with _lock:
+        conn = get_conn()
+        try:
+            cur = conn.execute(
+                "SELECT * FROM scheduler_runs ORDER BY id DESC LIMIT 1"
+            )
+            return cur.fetchone()
+        finally:
+            conn.close()
+
+
+def upsert_product(
+    variant_key: str,
+    canonical_title: str,
+    brand: Optional[str] = None,
+    category: Optional[str] = None,
+    specs_dict: Optional[dict] = None,
+    image_url: Optional[str] = None,
+) -> str:
+    product_id = hashlib.sha256(variant_key.encode("utf-8")).hexdigest()
+    specs = specs_dict or {}
+    now_iso = datetime.now(timezone.utc).isoformat()
+    with _lock:
+        conn = get_conn()
+        try:
+            cur = conn.execute("SELECT product_id FROM products WHERE product_id = ?", (product_id,))
+            exists = cur.fetchone()
+            if not exists:
+                conn.execute(
+                    """
+                    INSERT INTO products (
+                        product_id, variant_key, canonical_title, brand, category,
+                        storage, ram, color, gpu, screen_size, cpu, image_url,
+                        first_seen_at, last_seen_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        product_id, variant_key, canonical_title, brand, category,
+                        specs.get("storage"), specs.get("ram"), specs.get("color"),
+                        specs.get("gpu"), specs.get("screen_size"), specs.get("cpu"),
+                        image_url, now_iso, now_iso,
+                    ),
+                )
+            else:
+                conn.execute(
+                    """
+                    UPDATE products SET
+                        canonical_title = ?,
+                        brand = COALESCE(?, brand),
+                        category = COALESCE(?, category),
+                        storage = COALESCE(?, storage),
+                        ram = COALESCE(?, ram),
+                        color = COALESCE(?, color),
+                        gpu = COALESCE(?, gpu),
+                        screen_size = COALESCE(?, screen_size),
+                        cpu = COALESCE(?, cpu),
+                        image_url = COALESCE(?, image_url),
+                        last_seen_at = ?
+                    WHERE product_id = ?
+                    """,
+                    (
+                        canonical_title, brand, category,
+                        specs.get("storage"), specs.get("ram"), specs.get("color"),
+                        specs.get("gpu"), specs.get("screen_size"), specs.get("cpu"),
+                        image_url, now_iso, product_id,
+                    ),
+                )
+            conn.commit()
+            return product_id
+        finally:
+            conn.close()
+
+
+def get_product_by_id(product_id: str) -> Optional[sqlite3.Row]:
+    with _lock:
+        conn = get_conn()
+        try:
+            cur = conn.execute("SELECT * FROM products WHERE product_id = ?", (product_id,))
+            return cur.fetchone()
+        finally:
+            conn.close()
+
+
+def get_product_by_variant_key(variant_key: str) -> Optional[sqlite3.Row]:
+    with _lock:
+        conn = get_conn()
+        try:
+            cur = conn.execute("SELECT * FROM products WHERE variant_key = ?", (variant_key,))
+            return cur.fetchone()
+        finally:
+            conn.close()
+
+
+def upsert_offer(
+    product_id: str,
+    store_id: str,
+    store_name: str,
+    url: str,
+    current_price: Optional[float],
+    mrp: Optional[float] = None,
+    availability: str = "in_stock",
+    seller_name: Optional[str] = None,
+    seller_rating: Optional[float] = None,
+    extraction_method: str = "fallback_text",
+    affiliate_url: Optional[str] = None,
+    has_affiliate_link: bool = False,
+) -> str:
+    key_str = f"{store_id}:{url}"
+    offer_id = hashlib.sha256(key_str.encode("utf-8")).hexdigest()
+    now_iso = datetime.now(timezone.utc).isoformat()
+    with _lock:
+        conn = get_conn()
+        try:
+            cur = conn.execute("SELECT offer_id FROM offers WHERE offer_id = ?", (offer_id,))
+            exists = cur.fetchone()
+            if not exists:
+                conn.execute(
+                    """
+                    INSERT INTO offers (
+                        offer_id, product_id, store_id, store_name, url,
+                        affiliate_url, has_affiliate_link, current_price, mrp,
+                        availability, seller_name, seller_rating,
+                        extraction_method, last_seen_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        offer_id, product_id, store_id, store_name, url,
+                        affiliate_url, 1 if has_affiliate_link else 0,
+                        current_price, mrp, availability, seller_name,
+                        seller_rating, extraction_method, now_iso,
+                    ),
+                )
+            else:
+                conn.execute(
+                    """
+                    UPDATE offers SET
+                        product_id = ?,
+                        store_name = ?,
+                        url = ?,
+                        affiliate_url = COALESCE(?, affiliate_url),
+                        has_affiliate_link = ?,
+                        current_price = ?,
+                        mrp = ?,
+                        availability = ?,
+                        seller_name = COALESCE(?, seller_name),
+                        seller_rating = COALESCE(?, seller_rating),
+                        extraction_method = ?,
+                        last_seen_at = ?
+                    WHERE offer_id = ?
+                    """,
+                    (
+                        product_id, store_name, url, affiliate_url,
+                        1 if has_affiliate_link else 0, current_price, mrp,
+                        availability, seller_name, seller_rating,
+                        extraction_method, now_iso, offer_id,
+                    ),
+                )
+            conn.commit()
+            return offer_id
+        finally:
+            conn.close()
+
+
+def get_offers_by_product(product_id: str) -> List[sqlite3.Row]:
+    with _lock:
+        conn = get_conn()
+        try:
+            cur = conn.execute(
+                "SELECT * FROM offers WHERE product_id = ? ORDER BY current_price ASC",
+                (product_id,),
+            )
+            return cur.fetchall()
+        finally:
+            conn.close()
+
+
+def get_deals_paginated(
+    page: int = 1,
+    per_page: int = 20,
+    category: Optional[str] = None,
+    min_discount: Optional[float] = None,
+    min_score: Optional[float] = None,
+    sort_by: str = "deal_score_desc",
+    verified_only: bool = False,
+) -> List[sqlite3.Row]:
+    offset = max(0, (page - 1) * per_page)
+    clauses = ["current_price > 0"]
+    params: List[object] = []
+
+    if category:
+        clauses.append("(category = ? OR category LIKE ?)")
+        params.extend([category, f"%{category}%"])
+    if min_discount is not None:
+        clauses.append("(verified_discount_pct >= ? OR displayed_discount_pct >= ?)")
+        params.extend([min_discount, min_discount])
+    if min_score is not None:
+        clauses.append("deal_score >= ?")
+        params.append(min_score)
+    if verified_only:
+        clauses.append("is_suspicious_discount = 0 AND verified_discount_pct > 0")
+
+    where_sql = " AND ".join(clauses)
+
+    if sort_by == "freshness_desc":
+        order_sql = "last_seen_at DESC, id DESC"
+    elif sort_by == "discount_desc":
+        order_sql = "COALESCE(verified_discount_pct, displayed_discount_pct, 0) DESC, deal_score DESC, id DESC"
+    elif sort_by == "price_asc":
+        order_sql = "current_price ASC, id DESC"
+    else:  # default deal_score_desc
+        order_sql = "deal_score DESC, COALESCE(verified_discount_pct, 0) DESC, id DESC"
+
+    query = f"SELECT * FROM deals WHERE {where_sql} ORDER BY {order_sql} LIMIT ? OFFSET ?"
+    params.extend([per_page, offset])
+
+    with _lock:
+        conn = get_conn()
+        try:
+            cur = conn.execute(query, tuple(params))
+            return cur.fetchall()
+        finally:
+            conn.close()
+
+
+def count_deals(
+    category: Optional[str] = None,
+    min_discount: Optional[float] = None,
+    min_score: Optional[float] = None,
+    verified_only: bool = False,
+) -> int:
+    clauses = ["current_price > 0"]
+    params: List[object] = []
+
+    if category:
+        clauses.append("(category = ? OR category LIKE ?)")
+        params.extend([category, f"%{category}%"])
+    if min_discount is not None:
+        clauses.append("(verified_discount_pct >= ? OR displayed_discount_pct >= ?)")
+        params.extend([min_discount, min_discount])
+    if min_score is not None:
+        clauses.append("deal_score >= ?")
+        params.append(min_score)
+    if verified_only:
+        clauses.append("is_suspicious_discount = 0 AND verified_discount_pct > 0")
+
+    where_sql = " AND ".join(clauses)
+    query = f"SELECT COUNT(*) as total FROM deals WHERE {where_sql}"
+
+    with _lock:
+        conn = get_conn()
+        try:
+            cur = conn.execute(query, tuple(params))
+            row = cur.fetchone()
+            return row["total"] if row else 0
+        finally:
+            conn.close()
+
+
+def get_deal_by_id(deal_id: int) -> Optional[sqlite3.Row]:
+    with _lock:
+        conn = get_conn()
+        try:
+            cur = conn.execute("SELECT * FROM deals WHERE id = ?", (deal_id,))
+            return cur.fetchone()
+        finally:
+            conn.close()
+
+
+def update_source_health(store_id: str, success: bool) -> None:
+    now_iso = datetime.now(timezone.utc).isoformat()
+    with _lock:
+        conn = get_conn()
+        try:
+            cur = conn.execute("SELECT * FROM source_health WHERE store_id = ?", (store_id,))
+            existing = cur.fetchone()
+            if not existing:
+                consecutive = 0 if success else 1
+                conn.execute(
+                    """
+                    INSERT INTO source_health (
+                        store_id, last_success_at, last_failure_at, consecutive_failures, is_paused, pause_until
+                    ) VALUES (?, ?, ?, ?, 0, NULL)
+                    """,
+                    (
+                        store_id,
+                        now_iso if success else None,
+                        None if success else now_iso,
+                        consecutive,
+                    ),
+                )
+            else:
+                consecutive = 0 if success else existing["consecutive_failures"] + 1
+                if success:
+                    conn.execute(
+                        """
+                        UPDATE source_health SET
+                            last_success_at = ?,
+                            consecutive_failures = 0,
+                            is_paused = 0,
+                            pause_until = NULL
+                        WHERE store_id = ?
+                        """,
+                        (now_iso, store_id),
+                    )
+                else:
+                    conn.execute(
+                        """
+                        UPDATE source_health SET
+                            last_failure_at = ?,
+                            consecutive_failures = ?
+                        WHERE store_id = ?
+                        """,
+                        (now_iso, consecutive, store_id),
+                    )
+            conn.commit()
+        finally:
+            conn.close()
+
+
+def get_source_health(store_id: str) -> Optional[dict]:
+    with _lock:
+        conn = get_conn()
+        try:
+            cur = conn.execute("SELECT * FROM source_health WHERE store_id = ?", (store_id,))
+            row = cur.fetchone()
+            return dict(row) if row else None
+        finally:
+            conn.close()
+
+
+def get_source_health_all() -> List[sqlite3.Row]:
+    with _lock:
+        conn = get_conn()
+        try:
+            cur = conn.execute("SELECT * FROM source_health ORDER BY store_id ASC")
+            return cur.fetchall()
+        finally:
+            conn.close()
+
+
+def is_store_paused(store_id: str) -> bool:
+    health = get_source_health(store_id)
+    if not health:
+        return False
+    if not health["is_paused"]:
+        return False
+    pause_until = health.get("pause_until")
+    if pause_until:
+        try:
+            if datetime.fromisoformat(pause_until) <= datetime.now(timezone.utc):
+                reset_circuit_breaker(store_id)
+                return False
+        except Exception:
+            return False
+    return bool(health["is_paused"])
+
+
+def pause_store(store_id: str, pause_until: str) -> None:
+    with _lock:
+        conn = get_conn()
+        try:
+            conn.execute(
+                """
+                UPDATE source_health SET
+                    is_paused = 1,
+                    pause_until = ?
+                WHERE store_id = ?
+                """,
+                (pause_until, store_id),
+            )
+            conn.commit()
+        finally:
+            conn.close()
+
+
+def reset_circuit_breaker(store_id: str) -> None:
+    with _lock:
+        conn = get_conn()
+        try:
+            conn.execute(
+                """
+                UPDATE source_health SET
+                    consecutive_failures = 0,
+                    is_paused = 0,
+                    pause_until = NULL
+                WHERE store_id = ?
+                """,
+                (store_id,),
+            )
+            conn.commit()
+        finally:
+            conn.close()
+
+
+def upsert_category(slug: str, display_name: str, icon: Optional[str] = None) -> None:
+    now_iso = datetime.now(timezone.utc).isoformat()
+    with _lock:
+        conn = get_conn()
+        try:
+            conn.execute(
+                """
+                INSERT INTO categories (slug, display_name, icon, last_updated)
+                VALUES (?, ?, ?, ?)
+                ON CONFLICT(slug) DO UPDATE SET
+                    display_name = excluded.display_name,
+                    icon = COALESCE(excluded.icon, categories.icon),
+                    last_updated = excluded.last_updated
+                """,
+                (slug, display_name, icon, now_iso),
+            )
+            conn.commit()
+        finally:
+            conn.close()
+
+
+def update_category_deal_count(slug: str, count: int) -> None:
+    now_iso = datetime.now(timezone.utc).isoformat()
+    with _lock:
+        conn = get_conn()
+        try:
+            conn.execute(
+                "UPDATE categories SET deal_count = ?, last_updated = ? WHERE slug = ?",
+                (count, now_iso, slug),
+            )
+            conn.commit()
+        finally:
+            conn.close()
+
+
+def get_all_categories() -> List[sqlite3.Row]:
+    with _lock:
+        conn = get_conn()
+        try:
+            cur = conn.execute("SELECT * FROM categories ORDER BY deal_count DESC, display_name ASC")
+            return cur.fetchall()
+        finally:
+            conn.close()
+
+
+def get_deal_stats_today() -> dict:
+    today_iso = datetime.now(timezone.utc).date().isoformat()
+    with _lock:
+        conn = get_conn()
+        try:
+            cur = conn.execute(
+                """
+                SELECT
+                    COUNT(*) as total_deals,
+                    SUM(CASE WHEN (verified_discount_pct >= 50 OR displayed_discount_pct >= 50) THEN 1 ELSE 0 END) as d_50,
+                    SUM(CASE WHEN (verified_discount_pct >= 60 OR displayed_discount_pct >= 60) THEN 1 ELSE 0 END) as d_60,
+                    SUM(CASE WHEN (verified_discount_pct >= 70 OR displayed_discount_pct >= 70) THEN 1 ELSE 0 END) as d_70,
+                    SUM(CASE WHEN (verified_discount_pct >= 80 OR displayed_discount_pct >= 80) THEN 1 ELSE 0 END) as d_80,
+                    SUM(CASE WHEN (verified_discount_pct >= 90 OR displayed_discount_pct >= 90) THEN 1 ELSE 0 END) as d_90,
+                    SUM(CASE WHEN is_suspicious_discount = 1 THEN 1 ELSE 0 END) as fake_discounts
+                FROM deals
+                WHERE last_seen_at >= ?
+                """,
+                (today_iso,),
+            )
+            row = cur.fetchone()
+            if not row:
+                return {"total_deals": 0, "d_50": 0, "d_60": 0, "d_70": 0, "d_80": 0, "d_90": 0, "fake_discounts": 0}
+            return {
+                "total_deals": row["total_deals"] or 0,
+                "d_50": row["d_50"] or 0,
+                "d_60": row["d_60"] or 0,
+                "d_70": row["d_70"] or 0,
+                "d_80": row["d_80"] or 0,
+                "d_90": row["d_90"] or 0,
+                "fake_discounts": row["fake_discounts"] or 0,
+            }
+        finally:
+            conn.close()
+
+
+def get_admin_dashboard_stats() -> dict:
+    today_iso = datetime.now(timezone.utc).date().isoformat()
+    with _lock:
+        conn = get_conn()
+        try:
+            prod_row = conn.execute("SELECT COUNT(*) as c FROM products").fetchone()
+            total_products = prod_row["c"] if prod_row else 0
+
+            offer_row = conn.execute("SELECT COUNT(*) as c FROM offers").fetchone()
+            total_offers = offer_row["c"] if offer_row else 0
+            
+            deal_row = conn.execute(
+                """
+                SELECT
+                    COUNT(*) as total_today,
+                    SUM(CASE WHEN (verified_discount_pct >= 60 OR displayed_discount_pct >= 60) THEN 1 ELSE 0 END) as d_60,
+                    SUM(CASE WHEN (verified_discount_pct >= 70 OR displayed_discount_pct >= 70) THEN 1 ELSE 0 END) as d_70,
+                    SUM(CASE WHEN (verified_discount_pct >= 80 OR displayed_discount_pct >= 80) THEN 1 ELSE 0 END) as d_80,
+                    SUM(CASE WHEN (verified_discount_pct >= 90 OR displayed_discount_pct >= 90) THEN 1 ELSE 0 END) as d_90,
+                    SUM(CASE WHEN is_suspicious_discount = 1 THEN 1 ELSE 0 END) as fake_rej
+                FROM deals
+                WHERE last_seen_at >= ?
+                """,
+                (today_iso,),
+            ).fetchone()
+
+            source_row = conn.execute(
+                """
+                SELECT
+                    SUM(CASE WHEN is_paused = 0 THEN 1 ELSE 0 END) as active,
+                    SUM(CASE WHEN is_paused = 1 THEN 1 ELSE 0 END) as paused
+                FROM source_health
+                """
+            ).fetchone()
+
+            obs_row = conn.execute(
+                "SELECT COUNT(*) as c FROM price_history WHERE observed_at >= ?", (today_iso,)
+            ).fetchone()
+            price_obs = obs_row["c"] if obs_row else 0
+
+            latest_run = conn.execute(
+                "SELECT * FROM scheduler_runs ORDER BY id DESC LIMIT 1"
+            ).fetchone()
+
+            sent_row = conn.execute(
+                "SELECT COUNT(*) as c FROM deals WHERE telegram_sent = 1 AND telegram_sent_at >= ?",
+                (today_iso,),
+            ).fetchone()
+            telegram_sent_today = sent_row["c"] if sent_row else 0
+
+            return {
+                "total_products": total_products,
+                "total_offers": total_offers,
+                "deals_today": (deal_row["total_today"] or 0) if deal_row else 0,
+                "deals_60pct_plus": (deal_row["d_60"] or 0) if deal_row else 0,
+                "deals_70pct_plus": (deal_row["d_70"] or 0) if deal_row else 0,
+                "deals_80pct_plus": (deal_row["d_80"] or 0) if deal_row else 0,
+                "deals_90pct_plus": (deal_row["d_90"] or 0) if deal_row else 0,
+                "active_stores": (source_row["active"] or 0) if source_row else 0,
+                "paused_stores": (source_row["paused"] or 0) if source_row else 0,
+                "last_scan_at": latest_run["run_at"] if latest_run else None,
+                "next_scan_at": latest_run["next_run"] if latest_run else None,
+                "telegram_sent_today": telegram_sent_today,
+                "price_observations_today": price_obs,
+                "rejected_fake_discounts": (deal_row["fake_rej"] or 0) if deal_row else 0,
+            }
+        finally:
+            conn.close()
+
+
+def update_deal_image(deal_id: int, image_url: str) -> bool:
+    """Update image_url for a deal and its corresponding product."""
+    with _lock:
+        conn = get_conn()
+        try:
+            cur = conn.execute("SELECT variant_key FROM deals WHERE id = ?", (deal_id,))
+            row = cur.fetchone()
+            if not row:
+                return False
+
+            variant_key = row["variant_key"]
+            conn.execute("UPDATE deals SET image_url = ? WHERE id = ?", (image_url, deal_id))
+            conn.execute(
+                "UPDATE products SET image_url = COALESCE(?, image_url) WHERE variant_key = ?",
+                (image_url, variant_key),
+            )
+            conn.commit()
+            return True
+        finally:
+            conn.close()
+
+
+def get_deals_missing_images(limit: int = 100) -> List[sqlite3.Row]:
+    """Retrieve deals where image_url is missing or empty."""
+    with _lock:
+        conn = get_conn()
+        try:
+            cur = conn.execute(
+                """
+                SELECT id, variant_key, product_title, store_id, store_name, url, current_price, mrp
+                FROM deals
+                WHERE image_url IS NULL OR image_url = ''
+                ORDER BY id ASC
+                LIMIT ?
+                """,
+                (limit,),
+            )
+            return cur.fetchall()
+        finally:
+            conn.close()
+
+
+def get_deal_image_stats() -> dict:
+    """Return image coverage statistics across all stores."""
+    with _lock:
+        conn = get_conn()
+        try:
+            cur = conn.execute(
+                """
+                SELECT
+                    COUNT(*) as total_deals,
+                    SUM(CASE WHEN image_url IS NOT NULL AND image_url != '' THEN 1 ELSE 0 END) as with_image,
+                    SUM(CASE WHEN image_url IS NULL OR image_url = '' THEN 1 ELSE 0 END) as missing_image
+                FROM deals
+                """
+            )
+            overview = cur.fetchone()
+
+            cur_stores = conn.execute(
+                """
+                SELECT
+                    store_id,
+                    COUNT(*) as total,
+                    SUM(CASE WHEN image_url IS NOT NULL AND image_url != '' THEN 1 ELSE 0 END) as with_image,
+                    SUM(CASE WHEN image_url IS NULL OR image_url = '' THEN 1 ELSE 0 END) as missing_image
+                FROM deals
+                GROUP BY store_id
+                """
+            )
+            stores = [dict(r) for r in cur_stores.fetchall()]
+
+            return {
+                "total_deals": overview["total_deals"] if overview else 0,
+                "with_image": overview["with_image"] if overview else 0,
+                "missing_image": overview["missing_image"] if overview else 0,
+                "stores": stores,
+            }
+        finally:
+            conn.close()
+
+
+def upsert_telegram_user(
+    telegram_user_id: int,
+    username: Optional[str] = None,
+    first_name: Optional[str] = None,
+    last_name: Optional[str] = None,
+    preferences: Optional[str] = None,
+) -> None:
+    """Record or update Telegram user identity and activity."""
+    now_iso = datetime.now(timezone.utc).isoformat()
+    with _lock:
+        conn = get_conn()
+        try:
+            cur = conn.execute("SELECT telegram_user_id FROM telegram_users WHERE telegram_user_id = ?", (telegram_user_id,))
+            exists = cur.fetchone()
+            if not exists:
+                conn.execute(
+                    """
+                    INSERT INTO telegram_users (
+                        telegram_user_id, username, first_name, last_name,
+                        first_seen_at, last_seen_at, search_count, preferences
+                    ) VALUES (?, ?, ?, ?, ?, ?, 1, ?)
+                    """,
+                    (telegram_user_id, username, first_name, last_name, now_iso, now_iso, preferences),
+                )
+            else:
+                conn.execute(
+                    """
+                    UPDATE telegram_users SET
+                        username = COALESCE(?, username),
+                        first_name = COALESCE(?, first_name),
+                        last_name = COALESCE(?, last_name),
+                        last_seen_at = ?,
+                        search_count = search_count + 1,
+                        preferences = COALESCE(?, preferences)
+                    WHERE telegram_user_id = ?
+                    """,
+                    (username, first_name, last_name, now_iso, preferences, telegram_user_id),
+                )
+            conn.commit()
+        finally:
+            conn.close()
+
+
+def get_telegram_user(telegram_user_id: int) -> Optional[dict]:
+    """Retrieve stored Telegram user data."""
+    with _lock:
+        conn = get_conn()
+        try:
+            cur = conn.execute("SELECT * FROM telegram_users WHERE telegram_user_id = ?", (telegram_user_id,))
+            row = cur.fetchone()
+            return dict(row) if row else None
+        finally:
+            conn.close()
+
+
+

@@ -1,0 +1,323 @@
+from __future__ import annotations
+
+from datetime import datetime, timedelta, timezone
+from typing import Dict, List, Optional
+
+from pathlib import Path
+
+from fastapi import FastAPI, HTTPException, Query
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.staticfiles import StaticFiles
+
+from . import db
+from .orchestrator import real_adapters, run_search, run_search_with_fallback
+from .services.unified_search import unified_search_service
+from .models import SchedulerStatus, SearchResponse, VariantResult
+from .pricing import compute_history_stats
+
+app = FastAPI(
+    title="DealFinder API",
+    description="Search engine focused on finding genuinely-verified best deals across stores.",
+    version="0.1.0",
+)
+
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=["*"],
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
+
+# Simple in-memory index of the last search's variant results, keyed by
+# variant_key, so the detail endpoints (/products/{id}, /offers, /history)
+# have something to look up in this single-process demo. A production
+# deployment would back this with the `products`/`offers` tables directly.
+_last_results_index: Dict[str, VariantResult] = {}
+
+
+@app.on_event("startup")
+def _startup() -> None:
+    db.init_db()
+
+
+import time
+
+@app.get("/api/v1/search", response_model=SearchResponse)
+async def search(
+    q: str = Query(..., min_length=2, description="Natural language search query"),
+    min_price: Optional[float] = None,
+    max_price: Optional[float] = None,
+    brand: Optional[str] = None,
+    min_deal_score: Optional[float] = None,
+    sort_by: str = Query("deal_score_desc", pattern="^(deal_score_desc|price_asc|freshness_desc)$"),
+):
+    start_time = time.perf_counter()
+    response = await run_search_with_fallback(q)
+    response.search_time_ms = int((time.perf_counter() - start_time) * 1000)
+
+    # Query-param overrides layered on top of NL-parsed intent, applied
+    # post-hoc so caching stays keyed on the raw query text.
+    results = response.results
+    if min_price is not None:
+        results = [r for r in results if r.best_offer.offer.final_price >= min_price]
+    if max_price is not None:
+        results = [r for r in results if r.best_offer.offer.final_price <= max_price]
+    if brand:
+        results = [r for r in results if (r.specs.brand or "").lower() == brand.lower()]
+    if min_deal_score is not None:
+        results = [r for r in results if r.best_offer.deal_score >= min_deal_score]
+
+    if sort_by == "price_asc":
+        results = sorted(results, key=lambda r: r.best_offer.offer.final_price)
+    elif sort_by == "freshness_desc":
+        results = sorted(results, key=lambda r: r.best_offer.offer.checked_at, reverse=True)
+    else:
+        results = sorted(results, key=lambda r: r.best_offer.deal_score, reverse=True)
+
+    response.results = results
+    response.total_matches = len(results)
+
+    if not response.products and results:
+        from .orchestrator import _build_unified_products
+        response.products = _build_unified_products(results)
+
+    # Filter canonical products to align with filtered results
+    filtered_keys = {r.variant_key for r in results}
+    response.products = [p for p in response.products if p.variant_key in filtered_keys]
+    if response.products:
+        response.best_price = min((p.price for p in response.products), default=None)
+        response.stores_compared = len({so.store_id for p in response.products for so in p.all_store_offers})
+
+    for r in results:
+        _last_results_index[r.variant_key] = r
+
+    return response
+
+
+@app.get("/api/v1/products/{variant_key}", response_model=None)
+def get_product(variant_key: str):
+    result = _last_results_index.get(variant_key)
+    if result:
+        return result
+    prod = db.get_product_by_id(variant_key) or db.get_product_by_variant_key(variant_key)
+    if not prod:
+        raise HTTPException(status_code=404, detail="Unknown variant_key, or it wasn't part of a recent search.")
+    return dict(prod)
+
+
+@app.get("/api/v1/products/{variant_key}/offers")
+def get_offers(variant_key: str):
+    result = _last_results_index.get(variant_key)
+    if result:
+        return {"variant_key": variant_key, "offers": result.all_offers}
+    prod = db.get_product_by_id(variant_key) or db.get_product_by_variant_key(variant_key)
+    if prod:
+        offers = db.get_offers_by_product(prod["product_id"])
+        return {"variant_key": variant_key, "offers": [dict(o) for o in offers]}
+    raise HTTPException(status_code=404, detail="Unknown variant_key, or it wasn't part of a recent search.")
+
+
+@app.get("/api/v1/products/{variant_key}/history")
+def get_history(variant_key: str, days: int = 90):
+    prod = db.get_product_by_id(variant_key)
+    actual_key = prod["variant_key"] if prod else variant_key
+
+    rows = db.get_history(actual_key)
+    if not rows:
+        raise HTTPException(status_code=404, detail="No price history recorded for this variant yet.")
+    from .models import PricePoint
+    from .pricing import predict_price_direction
+
+    points = [
+        PricePoint(price=r["price"], mrp=r["mrp"], observed_at=datetime.fromisoformat(r["observed_at"]))
+        for r in rows
+    ]
+    stats = compute_history_stats(points)
+    prediction = predict_price_direction(points)
+    return {
+        "variant_key": actual_key,
+        "stats": stats,
+        "prediction": prediction.model_dump(),
+        "points": [p.model_dump() for p in points[-days:]],
+    }
+
+
+# ==========================================
+# Deals Browsing Endpoints
+# ==========================================
+
+@app.get("/api/v1/deals")
+def list_deals(
+    page: int = Query(1, ge=1),
+    per_page: int = Query(20, ge=1, le=100),
+    category: Optional[str] = None,
+    min_discount: Optional[float] = None,
+    min_score: Optional[float] = None,
+    sort_by: str = Query("deal_score_desc"),
+    verified_only: bool = False,
+):
+    rows = db.get_deals_paginated(page, per_page, category, min_discount, min_score, sort_by, verified_only)
+    total = db.count_deals(category, min_discount, min_score, verified_only)
+    return {
+        "deals": [dict(r) for r in rows],
+        "total": total,
+        "page": page,
+        "per_page": per_page,
+    }
+
+
+@app.get("/api/v1/deals/trending")
+def trending_deals():
+    rows = db.get_deals_paginated(1, 20, sort_by="deal_score_desc")
+    return {"deals": [dict(r) for r in rows]}
+
+
+@app.get("/api/v1/deals/latest")
+def latest_deals():
+    rows = db.get_deals_paginated(1, 20, sort_by="freshness_desc")
+    return {"deals": [dict(r) for r in rows]}
+
+
+@app.get("/api/v1/deals/big-discounts")
+def big_discount_deals(min_discount: float = 50.0):
+    rows = db.get_deals_paginated(1, 50, min_discount=min_discount, sort_by="discount_desc")
+    return {"deals": [dict(r) for r in rows]}
+
+
+@app.get("/api/v1/deals/ending-soon")
+def ending_soon_deals():
+    cutoff = (datetime.now(timezone.utc) - timedelta(hours=6)).isoformat()
+    rows = db.get_deals_paginated(1, 50, sort_by="deal_score_desc")
+    fading = [dict(r) for r in rows if r["last_seen_at"] < cutoff]
+    return {"deals": fading}
+
+
+@app.get("/api/v1/deals/{deal_id}")
+def deal_detail(deal_id: int):
+    row = db.get_deal_by_id(deal_id)
+    if not row:
+        raise HTTPException(status_code=404, detail="Deal not found")
+    return dict(row)
+
+
+# ==========================================
+# Categories Endpoints
+# ==========================================
+
+@app.get("/api/v1/categories")
+def list_categories():
+    rows = db.get_all_categories()
+    if not rows:
+        from .services.category_scanner import load_category_matrix
+        try:
+            matrix = load_category_matrix()
+            for slug, info in matrix.items():
+                db.upsert_category(slug, info.get("display_name", slug), info.get("icon", "🏷️"))
+            rows = db.get_all_categories()
+        except Exception:
+            pass
+    return {"categories": [dict(r) for r in rows]}
+
+
+@app.get("/api/v1/categories/{slug}/deals")
+def category_deals(slug: str, page: int = Query(1, ge=1), per_page: int = Query(20, ge=1, le=100)):
+    rows = db.get_deals_paginated(page, per_page, category=slug)
+    total = db.count_deals(category=slug)
+    return {"category": slug, "deals": [dict(r) for r in rows], "total": total, "page": page, "per_page": per_page}
+
+
+# ==========================================
+# Admin & Health Endpoints
+# ==========================================
+
+@app.get("/api/v1/admin/dashboard")
+def admin_dashboard():
+    return db.get_admin_dashboard_stats()
+
+
+@app.get("/api/v1/admin/source-health")
+async def source_health_all():
+    rows = db.get_source_health_all()
+    return {"sources": [dict(r) for r in rows]}
+
+
+@app.get("/api/v1/admin/deals-today")
+def admin_deals_today():
+    return db.get_deal_stats_today()
+
+
+@app.get("/api/v1/admin/store-health")
+async def store_health():
+    adapters = real_adapters()
+    health = []
+    for a in adapters:
+        result = await a.search("iphone")
+        health.append(
+            {
+                "store_id": a.store_id,
+                "store_name": a.store_name,
+                "status": result.status,
+                "response_time_ms": result.response_time_ms,
+            }
+        )
+    return {"stores": health, "checked_at": datetime.now(timezone.utc).isoformat()}
+
+
+@app.get("/api/v1/admin/purge-mock-data")
+def purge_mock_data():
+    """Manually purge any remaining mock/test URLs from the database.
+
+    This runs automatically at startup; call this endpoint if you want to
+    trigger it on-demand (e.g. after importing old fixture data).
+    """
+    deleted = db.purge_mock_urls()
+    return {
+        "status": "ok",
+        "rows_deleted": deleted,
+        "message": f"Purged {deleted} stale mock/test records from search_cache and seen_deals.",
+    }
+
+
+@app.get("/api/v1/admin/image-stats")
+def admin_image_stats():
+    return db.get_deal_image_stats()
+
+
+@app.post("/api/v1/admin/backfill-images")
+async def admin_backfill_images(batch_size: int = Query(50, ge=1, le=200)):
+    from .services.image_extractor import backfill_deals_images
+    result = await backfill_deals_images(batch_size=batch_size)
+    return result
+
+
+@app.get("/api/v1/scheduler/status", response_model=SchedulerStatus)
+def scheduler_status():
+    from .services.scheduler import get_scheduler_status
+    return get_scheduler_status()
+
+
+@app.get("/api/v1/scheduler/scan-state")
+def scheduler_scan_state():
+    from .services.scheduler import get_scan_state
+    return {"state": get_scan_state()}
+
+
+@app.post("/api/v1/scheduler/trigger-scan")
+async def trigger_scan():
+    import asyncio
+    from .services.scheduler import deal_scan_job, get_scan_state
+    if get_scan_state() == "RUNNING":
+        return {"status": "already_running", "message": "Deal scan is already running in background."}
+    asyncio.create_task(deal_scan_job())
+    return {"status": "started", "message": "Deal scan initiated in background independently."}
+
+
+@app.get("/api/v1/health")
+def health():
+    return {"status": "ok", "live_scrapers": True}
+
+
+_frontend_dir = Path(__file__).resolve().parent.parent.parent / "frontend"
+if _frontend_dir.exists():
+    app.mount("/", StaticFiles(directory=str(_frontend_dir), html=True), name="frontend")
+
