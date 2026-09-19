@@ -96,13 +96,79 @@ async def search(
 
 @app.get("/api/v1/products/{variant_key}", response_model=None)
 def get_product(variant_key: str):
+    from .empirical_scorer import evaluate_empirical_deal_score, PriceObservation
+
     result = _last_results_index.get(variant_key)
     if result:
-        return result
+        res_dict = result.model_dump()
+        best = result.best_offer
+        emp_ev = getattr(best, "evidence", None) or {}
+        emp_sub = getattr(best, "subscores", None) or {}
+        res_dict.update({
+            "dealScore": getattr(best, "empirical_deal_score", None),
+            "recommendation": getattr(best, "recommendation", None) or "INSUFFICIENT_DATA",
+            "confidence": getattr(best, "confidence_level", None) or "NONE",
+            "confidenceScore": getattr(best, "confidence_score", None) or 0.0,
+            "subscores": {
+                "historicalPosition": emp_sub.get("historical_position", 0.0),
+                "crossStoreCompetitiveness": emp_sub.get("cross_store_competitiveness", 0.0),
+                "referencePriceIntegrity": emp_sub.get("reference_price_integrity", 100.0),
+            },
+            "evidence": {
+                "rollingMedian90d": emp_ev.get("rolling_median_90d"),
+                "historicalMin90d": emp_ev.get("historical_min_90d"),
+                "historicalMax90d": emp_ev.get("historical_max_90d"),
+                "q1": emp_ev.get("q1"),
+                "q3": emp_ev.get("q3"),
+                "marketMinPrice": emp_ev.get("market_min_price"),
+                "priceDeltaVsMedianPct": emp_ev.get("price_delta_vs_median_pct"),
+                "observationDays": emp_ev.get("observation_days", 0),
+                "distinctStores": emp_ev.get("distinct_stores", 0),
+            },
+            "summaryRationale": getattr(best, "summary_rationale", None) or best.explanation,
+            "scoreUpdatedAt": datetime.now(timezone.utc).isoformat(),
+        })
+        return res_dict
+
     prod = db.get_product_by_id(variant_key) or db.get_product_by_variant_key(variant_key)
     if not prod:
         raise HTTPException(status_code=404, detail="Unknown variant_key, or it wasn't part of a recent search.")
-    return dict(prod)
+
+    p_dict = dict(prod)
+    actual_key = p_dict.get("variant_key", variant_key)
+    rows = db.get_history(actual_key)
+    obs = [
+        PriceObservation(price=r["price"], mrp=r["mrp"], store_id="history", observed_at=datetime.fromisoformat(r["observed_at"]))
+        for r in rows
+    ]
+    cur_price = p_dict.get("current_price") or (obs[-1].price if obs else 0.0)
+    emp_res = evaluate_empirical_deal_score(current_price=cur_price, advertised_list_price=p_dict.get("mrp"), observations=obs)
+
+    p_dict.update({
+        "dealScore": emp_res.deal_score,
+        "recommendation": emp_res.recommendation.value,
+        "confidence": emp_res.confidence.value,
+        "confidenceScore": emp_res.confidence_score,
+        "subscores": {
+            "historicalPosition": emp_res.subscores.historical_position,
+            "crossStoreCompetitiveness": emp_res.subscores.cross_store_competitiveness,
+            "referencePriceIntegrity": emp_res.subscores.reference_price_integrity,
+        },
+        "evidence": {
+            "rollingMedian90d": emp_res.evidence.rolling_median_90d,
+            "historicalMin90d": emp_res.evidence.historical_min_90d,
+            "historicalMax90d": emp_res.evidence.historical_max_90d,
+            "q1": emp_res.evidence.q1,
+            "q3": emp_res.evidence.q3,
+            "marketMinPrice": emp_res.evidence.market_min_price,
+            "priceDeltaVsMedianPct": emp_res.evidence.price_delta_vs_median_pct,
+            "observationDays": emp_res.evidence.observation_days,
+            "distinctStores": emp_res.evidence.distinct_stores,
+        },
+        "summaryRationale": emp_res.summary_rationale,
+        "scoreUpdatedAt": emp_res.score_updated_at,
+    })
+    return p_dict
 
 
 @app.get("/api/v1/products/{variant_key}/offers")
@@ -127,6 +193,7 @@ def get_history(variant_key: str, days: int = 90):
         raise HTTPException(status_code=404, detail="No price history recorded for this variant yet.")
     from .models import PricePoint
     from .pricing import predict_price_direction
+    from .empirical_scorer import evaluate_empirical_deal_score, PriceObservation
 
     points = [
         PricePoint(price=r["price"], mrp=r["mrp"], observed_at=datetime.fromisoformat(r["observed_at"]))
@@ -134,11 +201,43 @@ def get_history(variant_key: str, days: int = 90):
     ]
     stats = compute_history_stats(points)
     prediction = predict_price_direction(points)
+
+    # Trailing empirical observations
+    obs = [
+        PriceObservation(price=p.price, mrp=p.mrp, store_id="history", observed_at=p.observed_at)
+        for p in points
+    ]
+    cur_p = points[-1].price if points else 0.0
+    cur_mrp = points[-1].mrp if points else None
+    emp_res = evaluate_empirical_deal_score(current_price=cur_p, advertised_list_price=cur_mrp, observations=obs)
+
     return {
         "variant_key": actual_key,
         "stats": stats,
         "prediction": prediction.model_dump(),
         "points": [p.model_dump() for p in points[-days:]],
+        "dealScore": emp_res.deal_score,
+        "recommendation": emp_res.recommendation.value,
+        "confidence": emp_res.confidence.value,
+        "confidenceScore": emp_res.confidence_score,
+        "subscores": {
+            "historicalPosition": emp_res.subscores.historical_position,
+            "crossStoreCompetitiveness": emp_res.subscores.cross_store_competitiveness,
+            "referencePriceIntegrity": emp_res.subscores.reference_price_integrity,
+        },
+        "evidence": {
+            "rollingMedian90d": emp_res.evidence.rolling_median_90d,
+            "historicalMin90d": emp_res.evidence.historical_min_90d,
+            "historicalMax90d": emp_res.evidence.historical_max_90d,
+            "q1": emp_res.evidence.q1,
+            "q3": emp_res.evidence.q3,
+            "marketMinPrice": emp_res.evidence.market_min_price,
+            "priceDeltaVsMedianPct": emp_res.evidence.price_delta_vs_median_pct,
+            "observationDays": emp_res.evidence.observation_days,
+            "distinctStores": emp_res.evidence.distinct_stores,
+        },
+        "summaryRationale": emp_res.summary_rationale,
+        "scoreUpdatedAt": emp_res.score_updated_at,
     }
 
 

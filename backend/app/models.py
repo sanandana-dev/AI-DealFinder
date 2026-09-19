@@ -98,6 +98,7 @@ class NormalizedSpecs(BaseModel):
     screen_size: Optional[str] = None   # '15.6"'
     gpu: Optional[str] = None           # "RTX 4050"
     cpu: Optional[str] = None
+    condition: Optional[str] = None
 
     def variant_key(self) -> str:
         parts = [
@@ -152,6 +153,9 @@ class HistoryStats(BaseModel):
     avg_90d: Optional[float] = None
     low_90d: Optional[float] = None
     high_90d: Optional[float] = None
+    median_90d: Optional[float] = None
+    q1_90d: Optional[float] = None
+    q3_90d: Optional[float] = None
     trend: str = "insufficient_data"   # "rising", "falling", "flat", "insufficient_data"
 
 
@@ -176,6 +180,9 @@ class DealVerdict(str, Enum):
     FAIR_PRICE = "FAIR_PRICE"
     NOT_A_GREAT_DEAL = "NOT_A_GREAT_DEAL"
     INSUFFICIENT_DATA = "INSUFFICIENT_DATA"
+    BUY = "BUY"
+    WAIT = "WAIT"
+    AVOID = "AVOID"
 
 
 class ScoredOffer(BaseModel):
@@ -186,6 +193,13 @@ class ScoredOffer(BaseModel):
     deal_score: float
     verdict: DealVerdict
     explanation: str
+    recommendation: Optional[str] = None
+    confidence_level: Optional[str] = None
+    confidence_score: Optional[float] = None
+    subscores: Optional[Dict[str, Any]] = None
+    evidence: Optional[Dict[str, Any]] = None
+    summary_rationale: Optional[str] = None
+    empirical_deal_score: Optional[int] = None
 
 
 class VariantResult(BaseModel):
@@ -251,6 +265,13 @@ class UnifiedProductItem(BaseModel):
     stores_compared: int = 1
     best_price: float
     all_store_offers: List[UnifiedProductOffer] = Field(default_factory=list)
+    recommendation: Optional[str] = "INSUFFICIENT_DATA"
+    confidence_level: Optional[str] = "NONE"
+    confidence_score: Optional[float] = 0.0
+    subscores: Optional[Dict[str, Any]] = None
+    evidence: Optional[Dict[str, Any]] = None
+    summary_rationale: Optional[str] = None
+    score_updated_at: Optional[str] = None
 
 
 class SearchResponse(BaseModel):
@@ -281,6 +302,7 @@ class DealRecord(BaseModel):
     variant_key: str
     product_title: str
     brand: Optional[str] = None
+    category: Optional[str] = None
     store_id: str
     store_name: str
     url: str
@@ -296,10 +318,23 @@ class DealRecord(BaseModel):
     availability: str
     is_suspicious_discount: bool = False
     source: str
+    image_url: Optional[str] = None
     first_seen_at: datetime = Field(default_factory=utcnow)
     last_seen_at: datetime = Field(default_factory=utcnow)
     telegram_sent: bool = False
     telegram_sent_at: Optional[datetime] = None
+    recommendation: Optional[str] = None
+    confidence_level: Optional[str] = None
+    confidence_score: Optional[float] = None
+    median_90d: Optional[float] = None
+    min_90d: Optional[float] = None
+    max_90d: Optional[float] = None
+    q1_price: Optional[float] = None
+    q3_price: Optional[float] = None
+    historical_position_score: Optional[float] = None
+    cross_store_score: Optional[float] = None
+    reference_price_score: Optional[float] = None
+    score_updated_at: Optional[str] = None
 
 
 class SchedulerStatus(BaseModel):
@@ -350,6 +385,9 @@ class DealListItem(BaseModel):
     is_suspicious_discount: bool
     image_url: Optional[str] = None
     last_seen_at: datetime
+    recommendation: Optional[str] = None
+    confidence_level: Optional[str] = None
+    confidence_score: Optional[float] = None
 
 
 class AdminDashboard(BaseModel):

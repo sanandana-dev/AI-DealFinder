@@ -64,6 +64,9 @@ def persist_scanned_deals(results: list[VariantResult]) -> int:
             tier = discount_tier(disp_pct)
             aff_url, has_aff = get_affiliate_url(offer.store_id, offer.url)
 
+            emp_ev = best.evidence or {}
+            emp_sub = best.subscores or {}
+
             db.upsert_deal(
                 variant_key=r.variant_key,
                 product_title=r.canonical_title,
@@ -86,6 +89,17 @@ def persist_scanned_deals(results: list[VariantResult]) -> int:
                 re_alert_price_threshold_pct=settings.dedup_price_change_threshold_pct,
                 category=r.category,
                 image_url=r.image_url,
+                recommendation=best.recommendation,
+                confidence_level=best.confidence_level,
+                confidence_score=best.confidence_score,
+                median_90d=emp_ev.get("rolling_median_90d"),
+                min_90d=emp_ev.get("historical_min_90d"),
+                max_90d=emp_ev.get("historical_max_90d"),
+                q1_price=emp_ev.get("q1"),
+                q3_price=emp_ev.get("q3"),
+                historical_position_score=emp_sub.get("historical_position"),
+                cross_store_score=emp_sub.get("cross_store_competitiveness"),
+                reference_price_score=emp_sub.get("reference_price_integrity"),
             )
             saved_count += 1
 
@@ -97,6 +111,15 @@ def persist_scanned_deals(results: list[VariantResult]) -> int:
                     category=r.category,
                     specs_dict=r.specs.model_dump(),
                     image_url=r.image_url,
+                    deal_score=best.deal_score,
+                    recommendation=best.recommendation,
+                    confidence_level=best.confidence_level,
+                    confidence_score=best.confidence_score,
+                    median_90d=emp_ev.get("rolling_median_90d"),
+                    min_90d=emp_ev.get("historical_min_90d"),
+                    max_90d=emp_ev.get("historical_max_90d"),
+                    q1_price=emp_ev.get("q1"),
+                    q3_price=emp_ev.get("q3"),
                 )
                 for so in r.all_offers:
                     db.upsert_offer(

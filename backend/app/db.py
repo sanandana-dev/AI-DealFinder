@@ -79,7 +79,19 @@ CREATE TABLE IF NOT EXISTS deals (
     first_seen_at TEXT NOT NULL,
     last_seen_at TEXT NOT NULL,
     telegram_sent INTEGER DEFAULT 0,
-    telegram_sent_at TEXT
+    telegram_sent_at TEXT,
+    recommendation TEXT,
+    confidence_level TEXT,
+    confidence_score REAL,
+    median_90d REAL,
+    min_90d REAL,
+    max_90d REAL,
+    q1_price REAL,
+    q3_price REAL,
+    historical_position_score REAL,
+    cross_store_score REAL,
+    reference_price_score REAL,
+    score_updated_at TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_deals_variant_store ON deals(variant_key, store_id);
 CREATE INDEX IF NOT EXISTS idx_deals_sent ON deals(telegram_sent, last_seen_at);
@@ -118,7 +130,17 @@ CREATE TABLE IF NOT EXISTS products (
     cpu TEXT,
     image_url TEXT,
     first_seen_at TEXT NOT NULL,
-    last_seen_at TEXT NOT NULL
+    last_seen_at TEXT NOT NULL,
+    deal_score REAL,
+    recommendation TEXT,
+    confidence_level TEXT,
+    confidence_score REAL,
+    median_90d REAL,
+    min_90d REAL,
+    max_90d REAL,
+    q1_price REAL,
+    q3_price REAL,
+    score_updated_at TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_products_brand ON products(brand);
 CREATE INDEX IF NOT EXISTS idx_products_category ON products(category);
@@ -226,15 +248,51 @@ def init_db() -> None:
             # Check/add columns to deals if migrating from earlier schema
             cur = conn.execute("PRAGMA table_info(deals)")
             existing_cols = {row["name"] for row in cur.fetchall()}
-            if "category" not in existing_cols:
-                conn.execute("ALTER TABLE deals ADD COLUMN category TEXT")
-            if "image_url" not in existing_cols:
-                conn.execute("ALTER TABLE deals ADD COLUMN image_url TEXT")
+            deal_columns_to_add = [
+                ("category", "TEXT"),
+                ("image_url", "TEXT"),
+                ("recommendation", "TEXT"),
+                ("confidence_level", "TEXT"),
+                ("confidence_score", "REAL"),
+                ("median_90d", "REAL"),
+                ("min_90d", "REAL"),
+                ("max_90d", "REAL"),
+                ("q1_price", "REAL"),
+                ("q3_price", "REAL"),
+                ("historical_position_score", "REAL"),
+                ("cross_store_score", "REAL"),
+                ("reference_price_score", "REAL"),
+                ("score_updated_at", "TEXT"),
+            ]
+            for col_name, col_type in deal_columns_to_add:
+                if col_name not in existing_cols:
+                    conn.execute(f"ALTER TABLE deals ADD COLUMN {col_name} {col_type}")
+
+            # Check/add columns to products
+            cur_prod = conn.execute("PRAGMA table_info(products)")
+            existing_prod_cols = {row["name"] for row in cur_prod.fetchall()}
+            product_columns_to_add = [
+                ("deal_score", "REAL"),
+                ("recommendation", "TEXT"),
+                ("confidence_level", "TEXT"),
+                ("confidence_score", "REAL"),
+                ("median_90d", "REAL"),
+                ("min_90d", "REAL"),
+                ("max_90d", "REAL"),
+                ("q1_price", "REAL"),
+                ("q3_price", "REAL"),
+                ("score_updated_at", "TEXT"),
+            ]
+            for col_name, col_type in product_columns_to_add:
+                if col_name not in existing_prod_cols:
+                    conn.execute(f"ALTER TABLE products ADD COLUMN {col_name} {col_type}")
+
             conn.execute("CREATE INDEX IF NOT EXISTS idx_deals_category ON deals(category)")
             conn.execute("CREATE INDEX IF NOT EXISTS idx_deals_score_discount ON deals(deal_score DESC, verified_discount_pct DESC)")
             conn.execute("CREATE INDEX IF NOT EXISTS idx_deals_discounts ON deals(verified_discount_pct, displayed_discount_pct)")
             conn.execute("CREATE INDEX IF NOT EXISTS idx_deals_last_seen ON deals(last_seen_at DESC)")
             conn.execute("CREATE INDEX IF NOT EXISTS idx_deals_price ON deals(current_price)")
+            conn.execute("CREATE INDEX IF NOT EXISTS idx_deals_recommendation ON deals(recommendation)")
             conn.execute("CREATE INDEX IF NOT EXISTS idx_offers_product_price ON offers(product_id, current_price ASC)")
             conn.commit()
         finally:
@@ -252,6 +310,37 @@ def record_price_observation(variant_key: str, store_id: str, price: float, mrp:
                 (variant_key, store_id, price, mrp, observed_at.isoformat()),
             )
             conn.commit()
+        finally:
+            conn.close()
+
+
+def get_empirical_price_observations(
+    variant_key: str, days: int = 90, now: Optional[datetime] = None
+) -> List[sqlite3.Row]:
+    """Retrieve normalized trailing observations for empirical deal score evaluation."""
+    now = now or datetime.now(timezone.utc)
+    cutoff = (now - timedelta(days=days)).isoformat()
+    with _lock:
+        conn = get_conn()
+        try:
+            cur = conn.execute(
+                """
+                SELECT 
+                    DATE(observed_at) as obs_date,
+                    store_id,
+                    MIN(price) as daily_floor,
+                    AVG(mrp) as daily_mrp,
+                    observed_at
+                FROM price_history 
+                WHERE variant_key = ? 
+                  AND price > 0 
+                  AND observed_at >= ?
+                GROUP BY DATE(observed_at), store_id
+                ORDER BY observed_at ASC
+                """,
+                (variant_key, cutoff),
+            )
+            return cur.fetchall()
         finally:
             conn.close()
 
@@ -409,6 +498,18 @@ def upsert_deal(
     re_alert_price_threshold_pct: float = 3.0,
     category: Optional[str] = None,
     image_url: Optional[str] = None,
+    recommendation: Optional[str] = None,
+    confidence_level: Optional[str] = None,
+    confidence_score: Optional[float] = None,
+    median_90d: Optional[float] = None,
+    min_90d: Optional[float] = None,
+    max_90d: Optional[float] = None,
+    q1_price: Optional[float] = None,
+    q3_price: Optional[float] = None,
+    historical_position_score: Optional[float] = None,
+    cross_store_score: Optional[float] = None,
+    reference_price_score: Optional[float] = None,
+    score_updated_at: Optional[str] = None,
 ) -> tuple[int, bool]:
     """Upsert deal into the `deals` table.
 
@@ -417,6 +518,7 @@ def upsert_deal(
       if the price dropped by at least re_alert_price_threshold_pct from the previously recorded price.
     """
     now_iso = datetime.now(timezone.utc).isoformat()
+    score_ts = score_updated_at or now_iso
     with _lock:
         conn = get_conn()
         try:
@@ -434,15 +536,23 @@ def upsert_deal(
                         affiliate_url, has_affiliate_link, current_price, mrp,
                         displayed_discount_pct, verified_discount_pct, deal_score,
                         confidence, discount_tier, availability, is_suspicious_discount,
-                        source, image_url, first_seen_at, last_seen_at, telegram_sent
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0)
+                        source, image_url, first_seen_at, last_seen_at, telegram_sent,
+                        recommendation, confidence_level, confidence_score,
+                        median_90d, min_90d, max_90d, q1_price, q3_price,
+                        historical_position_score, cross_store_score, reference_price_score,
+                        score_updated_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     """,
                     (
                         variant_key, product_title, brand, category, store_id, store_name, url,
                         affiliate_url, 1 if has_affiliate_link else 0, current_price, mrp,
                         displayed_discount_pct, verified_discount_pct, deal_score,
                         confidence, discount_tier, availability, 1 if is_suspicious_discount else 0,
-                        source, image_url, now_iso, now_iso
+                        source, image_url, now_iso, now_iso,
+                        recommendation, confidence_level, confidence_score,
+                        median_90d, min_90d, max_90d, q1_price, q3_price,
+                        historical_position_score, cross_store_score, reference_price_score,
+                        score_ts
                     ),
                 )
                 conn.commit()
@@ -482,7 +592,19 @@ def upsert_deal(
                     source = ?,
                     image_url = COALESCE(?, image_url),
                     last_seen_at = ?,
-                    telegram_sent = ?
+                    telegram_sent = ?,
+                    recommendation = COALESCE(?, recommendation),
+                    confidence_level = COALESCE(?, confidence_level),
+                    confidence_score = COALESCE(?, confidence_score),
+                    median_90d = COALESCE(?, median_90d),
+                    min_90d = COALESCE(?, min_90d),
+                    max_90d = COALESCE(?, max_90d),
+                    q1_price = COALESCE(?, q1_price),
+                    q3_price = COALESCE(?, q3_price),
+                    historical_position_score = COALESCE(?, historical_position_score),
+                    cross_store_score = COALESCE(?, cross_store_score),
+                    reference_price_score = COALESCE(?, reference_price_score),
+                    score_updated_at = ?
                 WHERE id = ?
                 """,
                 (
@@ -490,7 +612,11 @@ def upsert_deal(
                     current_price, mrp, displayed_discount_pct, verified_discount_pct,
                     deal_score, confidence, discount_tier, availability,
                     1 if is_suspicious_discount else 0, source, image_url, now_iso,
-                    telegram_sent_val, deal_id
+                    telegram_sent_val,
+                    recommendation, confidence_level, confidence_score,
+                    median_90d, min_90d, max_90d, q1_price, q3_price,
+                    historical_position_score, cross_store_score, reference_price_score,
+                    score_ts, deal_id
                 ),
             )
             conn.commit()
@@ -580,10 +706,21 @@ def upsert_product(
     category: Optional[str] = None,
     specs_dict: Optional[dict] = None,
     image_url: Optional[str] = None,
+    deal_score: Optional[float] = None,
+    recommendation: Optional[str] = None,
+    confidence_level: Optional[str] = None,
+    confidence_score: Optional[float] = None,
+    median_90d: Optional[float] = None,
+    min_90d: Optional[float] = None,
+    max_90d: Optional[float] = None,
+    q1_price: Optional[float] = None,
+    q3_price: Optional[float] = None,
+    score_updated_at: Optional[str] = None,
 ) -> str:
     product_id = hashlib.sha256(variant_key.encode("utf-8")).hexdigest()
     specs = specs_dict or {}
     now_iso = datetime.now(timezone.utc).isoformat()
+    score_ts = score_updated_at or now_iso
     with _lock:
         conn = get_conn()
         try:
@@ -595,14 +732,18 @@ def upsert_product(
                     INSERT INTO products (
                         product_id, variant_key, canonical_title, brand, category,
                         storage, ram, color, gpu, screen_size, cpu, image_url,
-                        first_seen_at, last_seen_at
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        first_seen_at, last_seen_at,
+                        deal_score, recommendation, confidence_level, confidence_score,
+                        median_90d, min_90d, max_90d, q1_price, q3_price, score_updated_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     """,
                     (
                         product_id, variant_key, canonical_title, brand, category,
                         specs.get("storage"), specs.get("ram"), specs.get("color"),
                         specs.get("gpu"), specs.get("screen_size"), specs.get("cpu"),
                         image_url, now_iso, now_iso,
+                        deal_score, recommendation, confidence_level, confidence_score,
+                        median_90d, min_90d, max_90d, q1_price, q3_price, score_ts,
                     ),
                 )
             else:
@@ -619,14 +760,27 @@ def upsert_product(
                         screen_size = COALESCE(?, screen_size),
                         cpu = COALESCE(?, cpu),
                         image_url = COALESCE(?, image_url),
-                        last_seen_at = ?
+                        last_seen_at = ?,
+                        deal_score = COALESCE(?, deal_score),
+                        recommendation = COALESCE(?, recommendation),
+                        confidence_level = COALESCE(?, confidence_level),
+                        confidence_score = COALESCE(?, confidence_score),
+                        median_90d = COALESCE(?, median_90d),
+                        min_90d = COALESCE(?, min_90d),
+                        max_90d = COALESCE(?, max_90d),
+                        q1_price = COALESCE(?, q1_price),
+                        q3_price = COALESCE(?, q3_price),
+                        score_updated_at = COALESCE(?, score_updated_at)
                     WHERE product_id = ?
                     """,
                     (
                         canonical_title, brand, category,
                         specs.get("storage"), specs.get("ram"), specs.get("color"),
                         specs.get("gpu"), specs.get("screen_size"), specs.get("cpu"),
-                        image_url, now_iso, product_id,
+                        image_url, now_iso,
+                        deal_score, recommendation, confidence_level, confidence_score,
+                        median_90d, min_90d, max_90d, q1_price, q3_price, score_ts,
+                        product_id,
                     ),
                 )
             conn.commit()

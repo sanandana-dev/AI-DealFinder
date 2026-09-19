@@ -355,5 +355,115 @@ The bot and scheduler run concurrently on the asyncio event loop. Every 10 minut
 cd backend
 python -m pytest tests/ -m "not live" -v
 ```
-All 86 offline unit and integration tests run without network access and complete in ~5 seconds.
+All 127 offline unit and integration tests run without network access and complete in ~15 seconds.
+
+---
+
+## 90-Day Empirical Deal Score Engine
+
+DealFinder replaces simplistic MSRP-based discount percentages with a statistically grounded, trailing 90-day empirical price distribution model.
+
+### 1. Mathematical Architecture
+
+The engine analyzes trailing 90-day price observations aggregated into daily floor prices:
+$$P_{90d} = \{p_1, p_2, \dots, p_n\}$$
+
+From this distribution, non-parametric order statistics are calculated:
+- **Minimum** ($\min_{90d}$) and **Maximum** ($\max_{90d}$)
+- **First Quartile** ($Q_1$, 25th percentile)
+- **Median** ($Q_2$, 50th percentile)
+- **Third Quartile** ($Q_3$, 75th percentile)
+- **Interquartile Range** ($IQR = Q_3 - Q_1$)
+
+#### Composite Deal Score Formula
+$$S = \text{round}\Big(0.50 \cdot H(p) + 0.30 \cdot M(p) + 0.20 \cdot R(p)\Big) \in [0, 100]$$
+
+#### Component 1: Historical Position Score $H(p)$ (50% Weight)
+Evaluates where the current price sits relative to its own trailing 90-day typical pricing:
+- If $p \le \text{median}_{90d}$:
+  $$H(p) = 50 + 50 \cdot \left(\frac{\text{median}_{90d} - p}{\text{median}_{90d} - \min_{90d} + \epsilon}\right)^{0.85}$$
+  *(Rewarding prices as they approach or breach historical lows)*
+- If $p > \text{median}_{90d}$:
+  $$H(p) = \max\left(0, 50 - 50 \cdot \left(\frac{p - \text{median}_{90d}}{Q_3 - \text{median}_{90d} + \epsilon}\right)\right)$$
+  *(Penalizing prices above median, dropping to 0 at or above $Q_3$)*
+
+#### Component 2: Cross-Store Competitiveness Score $M(p)$ (30% Weight)
+Evaluates whether the price is competitive against verified, in-stock competitor listings for the exact same variant:
+- Let $\text{marketMin}$ be the lowest verified in-stock competitor price.
+- If $p \le \text{marketMin}$: $M(p) = 100$
+- Otherwise:
+  $$\text{premium} = \frac{p - \text{marketMin}}{\text{marketMin}}$$
+  $$M(p) = \max\Big(0, 100 - (\text{premium} \cdot 100 \cdot 5)\Big)$$
+- *If no verified competitor prices exist, cross-store comparison is not fabricated ($M(p) = 100$, $\text{marketMin} = \text{None}$).*
+
+#### Component 3: Reference Price Integrity Score $R(p)$ (20% Weight)
+Detects deceptive, artificially inflated retailer list prices (fake MSRPs):
+$$\text{inflation} = \frac{\text{MSRP} - \text{median}_{90d}}{\text{median}_{90d}}$$
+- If $\text{inflation} \le 10\%$: $R(p) = 100$
+- If $10\% < \text{inflation} \le 60\%$: $R(p) = 100 - 100 \cdot \left(\frac{\text{inflation} - 0.10}{0.50}\right)$
+- If $\text{inflation} > 60\%$: $R(p) = 10$ *(Severely penalized fake MSRP)*
+- If no MSRP is advertised: $R(p) = 100$
+
+### 2. Confidence Metric & Levels
+
+Confidence reflects the statistical depth and breadth of observations:
+$$C = \min\left(1.0, \sqrt{\frac{d}{90}}\right) \times \min\left(1.0, \frac{k}{3}\right)$$
+where:
+- $d$: number of unique active observation days within the trailing 90 days.
+- $k$: number of distinct verified stores.
+
+| Confidence Level | Confidence Score ($C$) |
+|---|---|
+| **HIGH** | $C \ge 0.75$ |
+| **MEDIUM** | $0.50 \le C < 0.75$ |
+| **LOW** | $0.25 \le C < 0.50$ |
+| **NONE** | $C < 0.25$ |
+
+### 3. Strict Insufficient Data Policy
+
+To prevent deceptive or arbitrary recommendations:
+- **Policy**: If $d < 14$ active observation days **OR** $C < 0.40$ confidence score:
+  - Recommendation is strictly **`INSUFFICIENT_DATA`**.
+  - `deal_score` is returned as `null` / `None` (the UI displays "Collecting History" / `X / 14 days`, **never a fake 50 score**).
+  - No `BUY`, `WAIT`, or `AVOID` recommendation is ever issued without adequate statistical foundation.
+
+### 4. Recommendation Verdict Thresholds
+
+A single source of truth governs verdict transitions:
+
+```python
+DEAL_SCORE_BUY_THRESHOLD = 80
+DEAL_SCORE_AVOID_THRESHOLD = 50
+BUY_DISTANCE_FROM_MIN = 1.03  # currentPrice <= historicalMin90d * 1.03
+MIN_OBSERVATION_DAYS = 14
+MIN_CONFIDENCE_SCORE = 0.40
+```
+
+- **`BUY`**: `dealScore >= 80` **AND** `currentPrice <= historicalMin90d * 1.03` **AND** data confidence is sufficient.
+- **`AVOID`**: `dealScore < 50` **OR** `currentPrice > Q3` (historically expensive).
+- **`WAIT`**: Price is within the normal historical distribution but not near historical lows.
+- **`INSUFFICIENT_DATA`**: Insufficient observations or low data confidence.
+
+### 5. Product Identity & Safety Guardrails
+
+Cross-store comparison strictly enforces identity verification across:
+- Brand and Model
+- Storage capacity (e.g. 128GB vs 256GB)
+- RAM configuration (e.g. 8GB vs 16GB)
+- Color, GPU, and Screen Size
+- Product Condition (New vs Refurbished)
+
+Mismatched variants are prohibited from cross-store comparison to prevent false bargains.
+
+### 6. Disclaimer & Decision Support
+
+> **IMPORTANT DISCLAIMER**
+> The Deal Score and recommendations generated by this engine are **decision-support metrics** calculated strictly from trailing historical observations and cross-store data. They do **not** constitute financial advice or guarantees of future price trajectories.
+> 
+> Real-world accuracy depends on:
+> - Freshness and cadence of retailer crawlers
+> - Historical price archive completeness
+> - Accuracy of retailer-reported stock states
+> - Market inventory shifts and promotional coupon variations
+
 

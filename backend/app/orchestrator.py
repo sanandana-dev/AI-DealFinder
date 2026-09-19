@@ -34,6 +34,7 @@ from .normalize import normalize_offer_specs
 from .pricing import compute_history_stats
 from .query_parser import parse_query
 from .scoring import compute_confidence, compute_deal_score, detect_fake_discount
+from .empirical_scorer import PriceObservation
 
 CACHE_TTL = timedelta(hours=2)
 
@@ -177,12 +178,34 @@ async def run_search(
         history_points = _history_points_for_group(variant_key, group)
         history_stats = compute_history_stats(history_points)
 
+        # Combine historical points and current scraped offers into observations
+        observations = [
+            PriceObservation(price=p.price, mrp=p.mrp, store_id="history", observed_at=p.observed_at)
+            for p in history_points
+        ]
+        for o in group:
+            observations.append(
+                PriceObservation(price=o.final_price, mrp=o.mrp, store_id=o.store_id, observed_at=o.checked_at)
+            )
+
+        from .models import Availability
+        in_stock_competitors = [o.final_price for o in group if o.availability == Availability.IN_STOCK]
+
         scored_offers: List[ScoredOffer] = []
         for offer in group:
             db.record_price_observation(variant_key, offer.store_id, offer.final_price, offer.mrp, offer.checked_at)
             confidence = compute_confidence(offer)
             fake_flag = detect_fake_discount(offer.final_price, offer.mrp, history_stats)
-            score, verdict, explanation = compute_deal_score(offer, history_stats, confidence)
+            other_comps = [p for p in in_stock_competitors if p != offer.final_price] or in_stock_competitors
+            score_out = compute_deal_score(
+                offer,
+                history_stats,
+                confidence,
+                competitor_prices=other_comps,
+                observations=observations,
+            )
+            score, verdict, explanation = score_out.score, score_out.verdict, score_out.explanation
+            emp = getattr(score_out, "empirical", None)
             scored_offers.append(
                 ScoredOffer(
                     offer=offer,
@@ -192,6 +215,13 @@ async def run_search(
                     deal_score=score,
                     verdict=verdict,
                     explanation=explanation,
+                    recommendation=emp.recommendation.value if emp else None,
+                    confidence_level=emp.confidence.value if emp else None,
+                    confidence_score=emp.confidence_score if emp else None,
+                    subscores=emp.subscores.model_dump() if emp else None,
+                    evidence=emp.evidence.model_dump() if emp else None,
+                    summary_rationale=emp.summary_rationale if emp else None,
+                    empirical_deal_score=emp.deal_score if emp else None,
                 )
             )
 
@@ -214,6 +244,7 @@ async def run_search(
     # Persist products and offers to the catalog
     for vr in variant_results:
         try:
+            best_emp = getattr(vr.best_offer, "evidence", None) or {}
             prod_id = db.upsert_product(
                 variant_key=vr.variant_key,
                 canonical_title=vr.canonical_title,
@@ -221,6 +252,15 @@ async def run_search(
                 category=vr.category or intent.category,
                 specs_dict=vr.specs.model_dump(),
                 image_url=vr.image_url,
+                deal_score=vr.best_offer.deal_score,
+                recommendation=vr.best_offer.recommendation,
+                confidence_level=vr.best_offer.confidence_level,
+                confidence_score=vr.best_offer.confidence_score,
+                median_90d=best_emp.get("rolling_median_90d"),
+                min_90d=best_emp.get("historical_min_90d"),
+                max_90d=best_emp.get("historical_max_90d"),
+                q1_price=best_emp.get("q1"),
+                q3_price=best_emp.get("q3"),
             )
             for so in vr.all_offers:
                 db.upsert_offer(
@@ -337,6 +377,13 @@ def _build_unified_products(variant_results: List[VariantResult]) -> List[Unifie
                 stores_compared=stores_count,
                 best_price=min_p,
                 all_store_offers=all_store_offers,
+                recommendation=getattr(best, "recommendation", None) or (best.verdict.value if hasattr(best, "verdict") and best.verdict else "INSUFFICIENT_DATA"),
+                confidence_level=getattr(best, "confidence_level", None) or "NONE",
+                confidence_score=getattr(best, "confidence_score", None) or round(best.confidence.overall, 2),
+                subscores=getattr(best, "subscores", None),
+                evidence=getattr(best, "evidence", None),
+                summary_rationale=getattr(best, "summary_rationale", None) or best.explanation,
+                score_updated_at=datetime.now(timezone.utc).isoformat(),
             )
         )
     return items

@@ -23,6 +23,8 @@ def compute_history_stats(points: List[PricePoint], now: datetime | None = None)
     points_sorted = sorted(points, key=lambda p: p.observed_at)
     days_span = (points_sorted[-1].observed_at - points_sorted[0].observed_at).days
 
+    from .empirical_scorer import compute_distribution_stats
+
     last_30 = [p.price for p in points_sorted if now - p.observed_at <= timedelta(days=30)]
     last_90 = [p.price for p in points_sorted if now - p.observed_at <= timedelta(days=90)]
 
@@ -30,6 +32,15 @@ def compute_history_stats(points: List[PricePoint], now: datetime | None = None)
     avg_90 = round(statistics.mean(last_90), 2) if last_90 else None
     low_90 = round(min(last_90), 2) if last_90 else None
     high_90 = round(max(last_90), 2) if last_90 else None
+
+    median_90 = None
+    q1_90 = None
+    q3_90 = None
+    if last_90:
+        _, q1_v, med_v, q3_v, _ = compute_distribution_stats(last_90)
+        median_90 = round(med_v, 2)
+        q1_90 = round(q1_v, 2)
+        q3_90 = round(q3_v, 2)
 
     trend = "insufficient_data"
     if len(last_30) >= MIN_POINTS_FOR_STATS:
@@ -50,6 +61,9 @@ def compute_history_stats(points: List[PricePoint], now: datetime | None = None)
         avg_90d=avg_90,
         low_90d=low_90,
         high_90d=high_90,
+        median_90d=median_90,
+        q1_90d=q1_90,
+        q3_90d=q3_90,
         trend=trend,
     )
 

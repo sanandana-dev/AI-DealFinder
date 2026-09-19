@@ -186,148 +186,182 @@ _AVAILABILITY_SCORE = {
 }
 
 
+from .empirical_scorer import (
+    ComponentSubscores,
+    ConfidenceLevel,
+    DealRecommendation,
+    EmpiricalDealScoreResult,
+    EmpiricalEvidence,
+    PriceObservation,
+    compute_cross_store_score,
+    compute_distribution_stats,
+    compute_empirical_confidence,
+    compute_historical_position_score,
+    compute_reference_price_integrity_score,
+    evaluate_empirical_deal_score,
+    build_summary_rationale,
+    DEAL_SCORE_BUY_THRESHOLD,
+    DEAL_SCORE_AVOID_THRESHOLD,
+    BUY_DISTANCE_FROM_MIN,
+    MIN_OBSERVATION_DAYS,
+    MIN_CONFIDENCE_SCORE,
+    CONFIDENCE_HIGH_THRESHOLD,
+    CONFIDENCE_MEDIUM_THRESHOLD,
+    CONFIDENCE_LOW_THRESHOLD,
+    EPSILON,
+)
+
+
+class DealScoreOutput(tuple):
+    """Subclass of tuple that unpacks as (score, verdict, explanation) while exposing .empirical."""
+    def __new__(cls, score: float, verdict: DealVerdict, explanation: str, empirical: EmpiricalDealScoreResult):
+        return super().__new__(cls, (score, verdict, explanation))
+
+    def __init__(self, score: float, verdict: DealVerdict, explanation: str, empirical: EmpiricalDealScoreResult):
+        self.score = score
+        self.verdict = verdict
+        self.explanation = explanation
+        self.empirical = empirical
+
+
 def compute_deal_score(
-    offer: NormalizedOffer, history: HistoryStats, confidence: ConfidenceBreakdown
-) -> tuple[float, DealVerdict, str]:
+    offer: NormalizedOffer,
+    history: HistoryStats,
+    confidence: Optional[ConfidenceBreakdown] = None,
+    competitor_prices: Optional[Sequence[float]] = None,
+    observations: Optional[Sequence[PriceObservation]] = None,
+) -> DealScoreOutput:
+    """
+    Authoritative 90-Day Empirical Deal Score calculation.
+    Deterministic, statistically grounded against trailing 90-day observations.
+    """
     price = offer.final_price
-    C = price_competitiveness(price, history.avg_30d)
-    H = historical_position(price, history.low_90d, history.high_90d)
-    M = offer.match_confidence * 100
-    A = _AVAILABILITY_SCORE[offer.availability]
-    T = confidence.freshness_weight * 100
 
-    has_history = C is not None and H is not None
-
-    if has_history:
-        score = 0.40 * C + 0.20 * H + 0.15 * M + 0.15 * A + 0.10 * T
+    if observations:
+        empirical = evaluate_empirical_deal_score(
+            current_price=price,
+            advertised_list_price=offer.mrp,
+            observations=observations,
+            competitor_prices=competitor_prices,
+        )
     else:
-        # No reliable history: score conservatively off match/availability/
-        # freshness only, and cap so it can never read as an "excellent deal"
-        # without evidence to back that claim.
-        score = 0.45 * M + 0.35 * A + 0.20 * T
-        score = min(score, 65.0)
+        # Evaluate empirical score from history stats
+        days = history.days_of_data
+        comp_list = [p for p in (competitor_prices or []) if p > 0]
+        distinct_stores = len(comp_list) + 1 if comp_list else 1
+        conf_score, conf_level = compute_empirical_confidence(days, distinct_stores)
 
-    score = round(max(0.0, min(100.0, score)), 1)
-
-    if not has_history:
-        verdict = DealVerdict.INSUFFICIENT_DATA if score >= 40 else DealVerdict.NOT_A_GREAT_DEAL
-    elif score >= 85:
-        verdict = DealVerdict.EXCELLENT_DEAL
-    elif score >= 70:
-        verdict = DealVerdict.GOOD_DEAL
-    elif score >= 50:
-        verdict = DealVerdict.FAIR_PRICE
-    else:
-        verdict = DealVerdict.NOT_A_GREAT_DEAL
-
-    explanation = _build_explanation(offer, history, verdict, has_history)
-    return score, verdict, explanation
-
-
-def _build_explanation(
-    offer: NormalizedOffer, history: HistoryStats, verdict: DealVerdict, has_history: bool
-) -> str:
-    price_str = f"\u20b9{offer.final_price:,.0f}"
-    store = offer.store_name
-
-    if not has_history:
-        return (
-            f"Current price is {price_str} on {store}. Not enough verified price history yet "
-            f"to judge this against the typical price \u2014 treat this as informational, not a "
-            f"confirmed deal rating."
+        has_90d_data = (
+            days >= MIN_OBSERVATION_DAYS
+            and conf_score >= MIN_CONFIDENCE_SCORE
+            and history.low_90d is not None
+            and history.high_90d is not None
+            and (history.median_90d is not None or history.avg_30d is not None or history.avg_90d is not None)
         )
 
-    parts = [f"Current price is {price_str} on {store}."]
-    if history.avg_30d:
-        diff_pct = (history.avg_30d - offer.final_price) / history.avg_30d * 100
-        if diff_pct > 0.5:
-            parts.append(f"This is {diff_pct:.1f}% below the 30-day average of \u20b9{history.avg_30d:,.0f}.")
-        elif diff_pct < -0.5:
-            parts.append(f"This is {abs(diff_pct):.1f}% above the 30-day average of \u20b9{history.avg_30d:,.0f}.")
+        if not has_90d_data:
+            rec = DealRecommendation.INSUFFICIENT_DATA
+            deal_score_val = None
+            min_90 = history.low_90d or price
+            med_90 = history.median_90d or history.avg_30d or price
+            q3_90 = history.q3_90d or history.high_90d or price
+            h_p = compute_historical_position_score(price, med_90, min_90, q3_90)
+            m_p, m_min = compute_cross_store_score(price, comp_list)
+            r_p = compute_reference_price_integrity_score(offer.mrp, med_90)
         else:
-            parts.append(f"This matches the 30-day average of \u20b9{history.avg_30d:,.0f}.")
+            min_90 = history.low_90d
+            med_90 = history.median_90d or history.avg_30d or history.avg_90d or min_90
+            q3_90 = history.q3_90d or (med_90 + (history.high_90d - med_90) * 0.5)
+            h_p = compute_historical_position_score(price, med_90, min_90, q3_90)
+            m_p, m_min = compute_cross_store_score(price, comp_list)
+            r_p = compute_reference_price_integrity_score(offer.mrp, med_90)
 
-    if history.low_90d is not None:
-        gap = offer.final_price - history.low_90d
-        if gap <= 0:
-            parts.append("This is the lowest verified price in the last 90 days.")
+            composite = 0.50 * h_p + 0.30 * m_p + 0.20 * r_p
+            deal_score_val = int(round(max(0.0, min(100.0, composite))))
+
+            if deal_score_val >= DEAL_SCORE_BUY_THRESHOLD and price <= (min_90 * BUY_DISTANCE_FROM_MIN + EPSILON):
+                rec = DealRecommendation.BUY
+            elif deal_score_val < DEAL_SCORE_AVOID_THRESHOLD or price > q3_90:
+                rec = DealRecommendation.AVOID
+            else:
+                rec = DealRecommendation.WAIT
+
+        delta_vs_med = round(((price - med_90) / med_90) * 100.0, 1) if med_90 > 0 else None
+
+        evidence = EmpiricalEvidence(
+            rolling_median_90d=round(med_90, 2) if med_90 > 0 else None,
+            historical_min_90d=round(min_90, 2) if min_90 > 0 else None,
+            historical_max_90d=round(history.high_90d, 2) if history.high_90d else None,
+            q1=round(history.q1_90d, 2) if history.q1_90d else None,
+            q3=round(q3_90, 2) if q3_90 > 0 else None,
+            market_min_price=round(m_min, 2) if (m_min is not None and m_min > 0) else None,
+            price_delta_vs_median_pct=delta_vs_med,
+            observation_days=days,
+            distinct_stores=distinct_stores,
+        )
+
+        subscores = ComponentSubscores(
+            historical_position=round(h_p, 1),
+            cross_store_competitiveness=round(m_p, 1),
+            reference_price_integrity=round(r_p, 1),
+        )
+
+        summary_rationale = build_summary_rationale(
+            recommendation=rec,
+            current_price=price,
+            min_90d=min_90,
+            median_90d=med_90,
+            q3=q3_90,
+            observation_days=days,
+            distinct_stores=distinct_stores,
+            market_min_price=m_min,
+        )
+
+        empirical = EmpiricalDealScoreResult(
+            deal_score=deal_score_val,
+            recommendation=rec,
+            confidence=conf_level,
+            confidence_score=conf_score,
+            subscores=subscores,
+            evidence=evidence,
+            summary_rationale=summary_rationale,
+        )
+
+    # Determine final numeric score and verdict
+    if empirical.deal_score is not None:
+        raw_score = float(empirical.deal_score)
+        if offer.availability == Availability.OUT_OF_STOCK:
+            raw_score = max(0.0, raw_score - 35.0)
+        elif offer.availability == Availability.PREORDER:
+            raw_score = max(0.0, raw_score - 15.0)
+        final_score = round(max(0.0, min(100.0, raw_score)), 1)
+    else:
+        # When insufficient data, return 0.0 or neutral fallback
+        if offer.availability == Availability.OUT_OF_STOCK:
+            final_score = 15.0
         else:
-            parts.append(f"It's \u20b9{gap:,.0f} above the 90-day low of \u20b9{history.low_90d:,.0f}.")
+            final_score = 45.0
 
-    if verdict == DealVerdict.NOT_A_GREAT_DEAL:
-        parts.append("Overall, this isn't a strong deal right now.")
+    if empirical.recommendation == DealRecommendation.INSUFFICIENT_DATA:
+        verdict = DealVerdict.INSUFFICIENT_DATA
+    elif empirical.recommendation == DealRecommendation.BUY:
+        verdict = DealVerdict.EXCELLENT_DEAL
+    elif empirical.recommendation == DealRecommendation.AVOID:
+        verdict = DealVerdict.NOT_A_GREAT_DEAL
+    else:
+        verdict = DealVerdict.FAIR_PRICE
 
-    return " ".join(parts)
-
-
-def velocity_score(history: HistoryStats) -> float:
-    """
-    How fast did the price drop?
-    A sudden drop from high to low is a strong signal.
-    Returns 0-100.
-    """
-    if history.avg_30d is None or history.low_90d is None:
-        return 50.0  # neutral
-    if history.avg_30d <= 0:
-        return 50.0
-    drop_pct = (history.avg_30d - history.low_90d) / history.avg_30d * 100
-    # Scale 0-20% drop -> 0-100 velocity score
-    return round(min(100.0, max(0.0, drop_pct * 5)), 1)
-
-
-def seller_reliability_score(offer: NormalizedOffer) -> float:
-    """
-    Score based on seller rating and availability.
-    Returns 0-100.
-    """
-    if offer.seller_rating is not None:
-        return min(100.0, max(0.0, offer.seller_rating * 20.0))
-    return 60.0  # neutral if no rating
+    explanation = empirical.summary_rationale
+    return DealScoreOutput(final_score, verdict, explanation, empirical)
 
 
 def compute_deal_score_v2(
-    offer: NormalizedOffer, history: HistoryStats, confidence: ConfidenceBreakdown
-) -> tuple[float, DealVerdict, str]:
-    """
-    Enhanced deal scoring with velocity and seller reliability.
-    Weights:
-      C (price competitiveness vs 30d avg): 30%
-      H (historical position in 90d range): 20%
-      A (availability):                    15%
-      M (match confidence):                10%
-      T (freshness):                       10%
-      V (price drop velocity):             10%
-      S (seller reliability):               5%
-    """
-    price = offer.final_price
-    C = price_competitiveness(price, history.avg_30d)
-    H = historical_position(price, history.low_90d, history.high_90d)
-    M = offer.match_confidence * 100
-    A = _AVAILABILITY_SCORE.get(offer.availability, 20.0)
-    T = confidence.freshness_weight * 100
-    V = velocity_score(history)
-    S = seller_reliability_score(offer)
-
-    has_history = C is not None and H is not None
-    if has_history:
-        score = 0.30 * C + 0.20 * H + 0.15 * A + 0.10 * M + 0.10 * T + 0.10 * V + 0.05 * S
-    else:
-        score = 0.45 * M + 0.35 * A + 0.20 * T
-        score = min(score, 65.0)
-
-    score = round(max(0.0, min(100.0, score)), 1)
-
-    if not has_history:
-        verdict = DealVerdict.INSUFFICIENT_DATA if score >= 40 else DealVerdict.NOT_A_GREAT_DEAL
-    elif score >= 85:
-        verdict = DealVerdict.EXCELLENT_DEAL
-    elif score >= 70:
-        verdict = DealVerdict.GOOD_DEAL
-    elif score >= 50:
-        verdict = DealVerdict.FAIR_PRICE
-    else:
-        verdict = DealVerdict.NOT_A_GREAT_DEAL
-
-    explanation = _build_explanation(offer, history, verdict, has_history)
-    return score, verdict, explanation
+    offer: NormalizedOffer,
+    history: HistoryStats,
+    confidence: Optional[ConfidenceBreakdown] = None,
+    competitor_prices: Optional[Sequence[float]] = None,
+    observations: Optional[Sequence[PriceObservation]] = None,
+) -> DealScoreOutput:
+    """Unified authoritative deal scorer."""
+    return compute_deal_score(offer, history, confidence, competitor_prices, observations)
 
