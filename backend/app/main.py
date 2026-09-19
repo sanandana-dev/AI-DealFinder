@@ -258,7 +258,7 @@ def list_deals(
     rows = db.get_deals_paginated(page, per_page, category, min_discount, min_score, sort_by, verified_only)
     total = db.count_deals(category, min_discount, min_score, verified_only)
     return {
-        "deals": [dict(r) for r in rows],
+        "deals": [db.format_deal_row(r) for r in rows],
         "total": total,
         "page": page,
         "per_page": per_page,
@@ -268,26 +268,26 @@ def list_deals(
 @app.get("/api/v1/deals/trending")
 def trending_deals():
     rows = db.get_deals_paginated(1, 20, sort_by="deal_score_desc")
-    return {"deals": [dict(r) for r in rows]}
+    return {"deals": [db.format_deal_row(r) for r in rows]}
 
 
 @app.get("/api/v1/deals/latest")
 def latest_deals():
     rows = db.get_deals_paginated(1, 20, sort_by="freshness_desc")
-    return {"deals": [dict(r) for r in rows]}
+    return {"deals": [db.format_deal_row(r) for r in rows]}
 
 
 @app.get("/api/v1/deals/big-discounts")
 def big_discount_deals(min_discount: float = 50.0):
     rows = db.get_deals_paginated(1, 50, min_discount=min_discount, sort_by="discount_desc")
-    return {"deals": [dict(r) for r in rows]}
+    return {"deals": [db.format_deal_row(r) for r in rows]}
 
 
 @app.get("/api/v1/deals/ending-soon")
 def ending_soon_deals():
     cutoff = (datetime.now(timezone.utc) - timedelta(hours=6)).isoformat()
     rows = db.get_deals_paginated(1, 50, sort_by="deal_score_desc")
-    fading = [dict(r) for r in rows if r["last_seen_at"] < cutoff]
+    fading = [db.format_deal_row(r) for r in rows if r["last_seen_at"] < cutoff]
     return {"deals": fading}
 
 
@@ -296,7 +296,8 @@ def deal_detail(deal_id: int):
     row = db.get_deal_by_id(deal_id)
     if not row:
         raise HTTPException(status_code=404, detail="Deal not found")
-    return dict(row)
+    return db.format_deal_row(row)
+
 
 
 # ==========================================
@@ -322,7 +323,56 @@ def list_categories():
 def category_deals(slug: str, page: int = Query(1, ge=1), per_page: int = Query(20, ge=1, le=100)):
     rows = db.get_deals_paginated(page, per_page, category=slug)
     total = db.count_deals(category=slug)
-    return {"category": slug, "deals": [dict(r) for r in rows], "total": total, "page": page, "per_page": per_page}
+    return {"category": slug, "deals": [db.format_deal_row(r) for r in rows], "total": total, "page": page, "per_page": per_page}
+
+
+# ==========================================
+# Price Tracking & Watchlist Endpoints (Step 4)
+# ==========================================
+
+from pydantic import BaseModel, Field
+
+class PriceAlertRequest(BaseModel):
+    variant_key: str
+    product_title: str
+    target_price: float = Field(..., gt=0)
+    current_price: float = Field(..., gt=0)
+    store_id: Optional[str] = None
+
+
+@app.post("/api/v1/tracking")
+def set_price_alert(req: PriceAlertRequest):
+    """Register or update a user target-price tracking rule."""
+    alert = db.create_price_alert(
+        variant_key=req.variant_key,
+        product_title=req.product_title,
+        target_price=req.target_price,
+        current_price=req.current_price,
+        store_id=req.store_id,
+    )
+    return {"status": "success", "alert": alert}
+
+
+@app.get("/api/v1/tracking/{variant_key}")
+def get_price_alert(variant_key: str):
+    """Check if a variant is actively tracked."""
+    alert = db.get_price_alert(variant_key)
+    return {"tracked": bool(alert), "alert": alert}
+
+
+@app.get("/api/v1/tracking")
+def list_price_alerts():
+    """List all tracked prices."""
+    alerts = db.get_all_price_alerts()
+    return {"alerts": alerts, "total": len(alerts)}
+
+
+@app.delete("/api/v1/tracking/{variant_key}")
+def delete_price_alert(variant_key: str):
+    """Delete an active price tracking rule."""
+    deleted = db.delete_price_alert(variant_key)
+    return {"status": "deleted" if deleted else "not_found", "variant_key": variant_key}
+
 
 
 # ==========================================

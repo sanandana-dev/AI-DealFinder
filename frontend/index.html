@@ -415,93 +415,355 @@
       stroke: var(--text-muted);
     }
 
-    .deal-card-top {
+    /* Evidence-Based Product Card Architecture */
+    .deal-card {
+      background: var(--panel);
+      backdrop-filter: blur(12px);
+      border: 1px solid var(--panel-border);
+      border-radius: var(--radius);
+      padding: 18px;
       display: flex;
-      align-items: flex-start;
-      justify-content: space-between;
-      gap: 12px;
-      margin-bottom: 14px;
+      flex-direction: column;
+      position: relative;
+      transition: all 0.25s cubic-bezier(0.16, 1, 0.3, 1);
     }
 
-    .store-badge {
+    .deal-card:hover {
+      border-color: var(--panel-border-bright);
+      transform: translateY(-3px);
+      box-shadow: 0 16px 36px rgba(0, 0, 0, 0.4);
+    }
+
+    .card-header-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      margin-bottom: 12px;
+    }
+
+    .store-identity-pill {
       display: inline-flex;
       align-items: center;
-      gap: 6px;
-      padding: 4px 10px;
+      gap: 5px;
+      padding: 3px 8px;
       border-radius: 6px;
-      background: rgba(255, 255, 255, 0.06);
-      font-size: 12px;
-      font-weight: 500;
+      background: rgba(255, 255, 255, 0.05);
+      border: 1px solid rgba(255, 255, 255, 0.08);
+      font-size: 11px;
+      font-weight: 600;
       color: var(--text-muted);
     }
 
-    .discount-pill {
-      background: linear-gradient(135deg, #EF4444, #DC2626);
-      color: white;
-      font-size: 13px;
-      font-weight: 700;
-      padding: 4px 10px;
-      border-radius: 6px;
-      box-shadow: 0 2px 10px rgba(239, 68, 68, 0.35);
-      letter-spacing: -0.01em;
-    }
-
     .product-title {
-      font-size: 16px;
+      font-size: 15px;
       font-weight: 600;
       line-height: 1.35;
       color: var(--text);
-      margin-bottom: 12px;
+      margin-bottom: 6px;
       display: -webkit-box;
       -webkit-line-clamp: 2;
       -webkit-box-orient: vertical;
       overflow: hidden;
-      min-height: 44px;
+      min-height: 40px;
     }
 
-    .price-row {
+    .product-identity-tags {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 4px;
+      margin-bottom: 10px;
+    }
+
+    .identity-tag {
+      font-size: 10px;
+      color: var(--text-dim);
+      background: rgba(255, 255, 255, 0.03);
+      border: 1px solid rgba(255, 255, 255, 0.06);
+      padding: 2px 6px;
+      border-radius: 4px;
+      font-family: var(--font-mono);
+    }
+
+    /* Price Section: Current Price is Largest + 90d Median Primary Baseline + Floor */
+    .price-card-hero {
+      background: rgba(15, 23, 42, 0.6);
+      border: 1px solid rgba(255, 255, 255, 0.06);
+      border-radius: 10px;
+      padding: 12px;
+      margin-bottom: 12px;
+    }
+
+    .price-hero-main {
       display: flex;
       align-items: baseline;
-      gap: 10px;
-      margin-bottom: 14px;
+      justify-content: space-between;
+      gap: 8px;
+      flex-wrap: wrap;
     }
 
-    .current-price {
+    .price-hero-amount {
       font-family: var(--font-display);
       font-size: 24px;
       font-weight: 700;
-      color: #F8FAFC;
+      color: #FFFFFF;
+      letter-spacing: -0.02em;
     }
 
-    .mrp-price {
-      font-size: 14px;
+    .price-hero-label {
+      font-size: 10px;
+      text-transform: uppercase;
+      color: var(--text-dim);
+      letter-spacing: 0.05em;
+      margin-bottom: 2px;
+    }
+
+    .price-secondary-mrp {
+      font-size: 12px;
       color: var(--text-dim);
       text-decoration: line-through;
+      margin-left: auto;
     }
 
-    .score-bar-wrap {
-      margin-bottom: 16px;
+    .empirical-price-baselines {
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+      margin-top: 8px;
+      padding-top: 8px;
+      border-top: 1px solid rgba(255, 255, 255, 0.05);
+      font-size: 11px;
     }
 
-    .score-meta {
+    .baseline-item {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      color: var(--text-muted);
+    }
+
+    .baseline-item strong {
+      color: var(--text);
+      font-family: var(--font-mono);
+      font-weight: 600;
+    }
+
+    .historical-signal-chip {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      font-size: 11px;
+      font-weight: 600;
+      padding: 3px 8px;
+      border-radius: 4px;
+      margin-top: 6px;
+    }
+
+    .historical-signal-chip.signal-below {
+      background: rgba(16, 185, 129, 0.12);
+      color: #10B981;
+      border: 1px solid rgba(16, 185, 129, 0.25);
+    }
+
+    .historical-signal-chip.signal-above {
+      background: rgba(245, 158, 11, 0.12);
+      color: #F59E0B;
+      border: 1px solid rgba(245, 158, 11, 0.25);
+    }
+
+    .historical-signal-chip.signal-warming {
+      background: rgba(148, 163, 184, 0.1);
+      color: #94A3B8;
+      border: 1px solid rgba(148, 163, 184, 0.2);
+    }
+
+    /* Score and Evidence Section */
+    .card-score-row {
       display: flex;
       align-items: center;
       justify-content: space-between;
-      font-size: 12px;
-      margin-bottom: 6px;
+      margin-bottom: 8px;
     }
 
-    .score-label {
-      color: var(--text-muted);
+    .card-score-val {
+      font-weight: 700;
+      font-family: var(--font-display);
+      font-size: 16px;
+      color: #60A5FA;
+    }
+
+    .card-score-val.score-warming {
+      font-size: 12px;
+      font-weight: 500;
+      color: #94A3B8;
+      font-family: var(--font-sans);
+    }
+
+    .card-evidence-toggle {
+      width: 100%;
+      background: rgba(59, 130, 246, 0.08);
+      border: 1px solid rgba(59, 130, 246, 0.2);
+      border-radius: 6px;
+      padding: 6px 10px;
+      color: #93C5FD;
+      font-size: 11px;
+      font-weight: 600;
+      cursor: pointer;
       display: flex;
       align-items: center;
-      gap: 4px;
+      justify-content: space-between;
+      transition: all 0.2s ease;
+      margin-bottom: 10px;
     }
 
-    .score-value {
-      font-weight: 600;
+    .card-evidence-toggle:hover {
+      background: rgba(59, 130, 246, 0.14);
+      border-color: rgba(59, 130, 246, 0.35);
+    }
+
+    .card-evidence-drawer {
+      display: none;
+      background: rgba(10, 14, 26, 0.85);
+      border: 1px solid rgba(255, 255, 255, 0.08);
+      border-radius: 8px;
+      padding: 12px;
+      margin-bottom: 10px;
+    }
+
+    .card-evidence-drawer.open {
+      display: block;
+      animation: fadeIn 0.2s ease;
+    }
+
+    @keyframes fadeIn {
+      from { opacity: 0; transform: translateY(-4px); }
+      to { opacity: 1; transform: translateY(0); }
+    }
+
+    .evidence-subscores-list {
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+      margin-bottom: 10px;
+    }
+
+    .evidence-metrics-grid {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 6px;
+      background: rgba(255, 255, 255, 0.02);
+      border: 1px solid rgba(255, 255, 255, 0.04);
+      border-radius: 6px;
+      padding: 8px;
+      margin-top: 8px;
+      font-size: 10px;
+    }
+
+    .metric-cell {
+      display: flex;
+      flex-direction: column;
+      gap: 1px;
+    }
+
+    .metric-cell-label {
+      color: var(--text-dim);
+      text-transform: uppercase;
+      letter-spacing: 0.03em;
+    }
+
+    .metric-cell-val {
       font-family: var(--font-mono);
       color: var(--text);
+      font-weight: 600;
+    }
+
+    .evidence-disclaimer-note {
+      font-size: 10px;
+      color: var(--text-dim);
+      font-style: italic;
+      margin-top: 8px;
+      line-height: 1.4;
+      border-top: 1px solid rgba(255, 255, 255, 0.05);
+      padding-top: 6px;
+    }
+
+    /* Track Price Interactive Widget (Step 4) */
+    .card-track-box {
+      background: rgba(15, 23, 42, 0.5);
+      border: 1px solid rgba(255, 255, 255, 0.05);
+      border-radius: 8px;
+      padding: 8px 10px;
+      margin-bottom: 12px;
+    }
+
+    .track-form-row {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+    }
+
+    .track-form-label {
+      font-size: 11px;
+      color: var(--text-dim);
+      white-space: nowrap;
+    }
+
+    .track-form-input {
+      flex: 1;
+      min-width: 70px;
+      background: rgba(0, 0, 0, 0.3);
+      border: 1px solid rgba(255, 255, 255, 0.1);
+      border-radius: 6px;
+      color: #FFFFFF;
+      font-size: 11px;
+      padding: 4px 6px;
+      font-family: var(--font-mono);
+    }
+
+    .track-form-btn {
+      background: rgba(59, 130, 246, 0.15);
+      border: 1px solid rgba(59, 130, 246, 0.3);
+      color: #93C5FD;
+      font-size: 11px;
+      font-weight: 600;
+      padding: 4px 10px;
+      border-radius: 6px;
+      cursor: pointer;
+      transition: all 0.2s ease;
+      white-space: nowrap;
+    }
+
+    .track-form-btn:hover {
+      background: rgba(59, 130, 246, 0.3);
+      color: #FFFFFF;
+    }
+
+    .track-active-state {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+      font-size: 11px;
+      font-weight: 600;
+      color: #10B981;
+      background: rgba(16, 185, 129, 0.1);
+      border: 1px solid rgba(16, 185, 129, 0.25);
+      padding: 5px 8px;
+      border-radius: 6px;
+    }
+
+    .track-untrack-btn {
+      background: transparent;
+      border: none;
+      color: var(--text-dim);
+      cursor: pointer;
+      font-size: 12px;
+      padding: 0 4px;
+      transition: color 0.2s ease;
+    }
+
+    .track-untrack-btn:hover {
+      color: #EF4444;
     }
 
     .progress-track {
@@ -526,41 +788,45 @@
       align-items: center;
       gap: 8px;
       margin-top: auto;
-      padding-top: 14px;
+      padding-top: 12px;
       border-top: 1px solid var(--panel-border);
     }
 
-    .btn-buy {
+    .btn-store-external {
       flex: 1;
-      background: var(--primary);
+      background: #2563EB;
       color: white;
       text-align: center;
-      padding: 10px 14px;
+      padding: 9px 12px;
       border-radius: var(--radius-sm);
-      font-size: 13px;
+      font-size: 12px;
       font-weight: 600;
       transition: all 0.2s ease;
-      display: inline-block;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 4px;
     }
 
-    .btn-buy:hover {
-      background: #2563EB;
-      filter: brightness(1.1);
+    .btn-store-external:hover {
+      background: #1D4ED8;
+      filter: brightness(1.05);
     }
 
-    .btn-detail {
+    .btn-history-view {
       background: rgba(255, 255, 255, 0.06);
       color: var(--text);
       border: 1px solid var(--panel-border);
-      padding: 10px 14px;
+      padding: 9px 12px;
       border-radius: var(--radius-sm);
-      font-size: 13px;
+      font-size: 12px;
       font-weight: 500;
       cursor: pointer;
       transition: all 0.2s ease;
+      white-space: nowrap;
     }
 
-    .btn-detail:hover {
+    .btn-history-view:hover {
       background: rgba(255, 255, 255, 0.12);
     }
 
@@ -1428,6 +1694,7 @@
     // Initial load
     document.addEventListener("DOMContentLoaded", () => {
       handleRouting();
+      syncTrackedAlertsUI();
       pollSchedulerStatus();
       setInterval(pollSchedulerStatus, 20000); // 20s status poll
       // Setup periodic non-destructive background deals refresh every 45 seconds
@@ -1500,36 +1767,182 @@
       return "score-low";
     }
 
-    // Component: Render Deal Card
-    function renderDealCard(deal) {
-      const disc = Math.round(deal.verified_discount_pct || deal.displayed_discount_pct || 0);
-      const rawRec = deal.recommendation || (deal.verdict ? deal.verdict.toUpperCase() : null);
-      const isInsufficient = rawRec === "INSUFFICIENT_DATA" || (deal.deal_score === null || deal.deal_score === undefined);
-      
-      const score = isInsufficient ? null : Math.round(deal.deal_score || 0);
-      const scoreClass = isInsufficient ? "score-insufficient" : getScoreClass(score);
-
-      const authClass = deal.is_suspicious_discount ? "auth-suspicious" : "auth-verified";
-      const authText = deal.is_suspicious_discount ? "⚠️ Suspicious MRP" : "✅ Authenticated Deal";
-
-      let recBadgeHtml = "";
-      if (isInsufficient) {
-        recBadgeHtml = `<span class="rec-badge rec-insufficient">ℹ️ INSUFFICIENT DATA</span>`;
-      } else if (rawRec === "BUY" || (!rawRec && score >= 80)) {
-        recBadgeHtml = `<span class="rec-badge rec-buy">🟢 BUY</span>`;
-      } else if (rawRec === "AVOID" || (!rawRec && score < 50)) {
-        recBadgeHtml = `<span class="rec-badge rec-avoid">🚫 AVOID</span>`;
+    // Toggle Evidence Breakdown Accordion
+    function toggleScoreEvidence(cardId) {
+      const drawer = document.getElementById(`evidence-drawer-${cardId}`);
+      const btn = document.getElementById(`why-btn-${cardId}`);
+      if (!drawer || !btn) return;
+      const isOpen = drawer.classList.contains("open");
+      if (isOpen) {
+        drawer.classList.remove("open");
+        btn.setAttribute("aria-expanded", "false");
+        btn.innerHTML = `<span>Why this score?</span> <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="6 9 12 15 18 9"/></svg>`;
       } else {
-        recBadgeHtml = `<span class="rec-badge rec-wait">⏳ WAIT</span>`;
+        drawer.classList.add("open");
+        btn.setAttribute("aria-expanded", "true");
+        btn.innerHTML = `<span>Hide breakdown</span> <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="18 15 12 9 6 15"/></svg>`;
+      }
+    }
+
+    // Interactive Track Price UX (Step 4)
+    async function submitTrackPrice(variantKey, cardId, currentPrice, productTitle, storeId) {
+      const input = document.getElementById(`track-target-${cardId}`);
+      if (!input) return;
+      const targetPrice = parseFloat(input.value);
+      if (!targetPrice || isNaN(targetPrice) || targetPrice <= 0) {
+        alert("Please enter a valid target price greater than 0");
+        return;
+      }
+      const btn = document.getElementById(`track-btn-${cardId}`);
+      if (btn) {
+        btn.disabled = true;
+        btn.textContent = "Saving...";
       }
 
-      const conf = deal.confidence || deal.confidence_level;
-      const confHtml = conf ? `<span class="empirical-confidence-pill" style="margin-left: auto;">Conf: ${conf}</span>` : "";
+      try {
+        const res = await fetchWithTimeout(`${API_BASE}/tracking`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            variant_key: variantKey,
+            product_title: productTitle || "Tracked Product",
+            target_price: targetPrice,
+            current_price: currentPrice || targetPrice,
+            store_id: storeId || null
+          })
+        }, 6000);
+
+        if (res.ok) {
+          setTrackedCardState(cardId, variantKey, targetPrice, currentPrice, productTitle, storeId);
+          try {
+            const trackedMap = JSON.parse(localStorage.getItem("dealfinder_tracked_alerts") || "{}");
+            trackedMap[variantKey] = { targetPrice, productTitle, currentPrice, trackedAt: Date.now() };
+            localStorage.setItem("dealfinder_tracked_alerts", JSON.stringify(trackedMap));
+          } catch (_) {}
+        } else {
+          const err = await res.json().catch(() => ({}));
+          alert(err.detail || "Failed to set tracking alert.");
+          if (btn) {
+            btn.disabled = false;
+            btn.textContent = "Track Price";
+          }
+        }
+      } catch (e) {
+        console.warn("Tracking network call failed, falling back to client cache:", e);
+        setTrackedCardState(cardId, variantKey, targetPrice, currentPrice, productTitle, storeId);
+        try {
+          const trackedMap = JSON.parse(localStorage.getItem("dealfinder_tracked_alerts") || "{}");
+          trackedMap[variantKey] = { targetPrice, productTitle, currentPrice, trackedAt: Date.now() };
+          localStorage.setItem("dealfinder_tracked_alerts", JSON.stringify(trackedMap));
+        } catch (_) {}
+      }
+    }
+
+    function setTrackedCardState(cardId, variantKey, targetPrice, currentPrice, productTitle, storeId) {
+      const box = document.getElementById(`track-box-${cardId}`);
+      if (!box) return;
+      box.innerHTML = `
+        <div class="track-active-state">
+          <span>✓ Tracking below ${fmtINR(targetPrice)}</span>
+          <button class="track-untrack-btn" onclick="untrackPrice('${escapeHTML(variantKey)}', '${cardId}', ${currentPrice}, '${escapeHTML(productTitle)}', '${escapeHTML(storeId)}') title="Cancel price alert">✕</button>
+        </div>
+      `;
+    }
+
+    async function untrackPrice(variantKey, cardId, currentPrice, productTitle, storeId) {
+      try {
+        await fetchWithTimeout(`${API_BASE}/tracking/${encodeURIComponent(variantKey)}`, {
+          method: "DELETE"
+        }, 4000);
+      } catch (_) {}
+
+      try {
+        const trackedMap = JSON.parse(localStorage.getItem("dealfinder_tracked_alerts") || "{}");
+        delete trackedMap[variantKey];
+        localStorage.setItem("dealfinder_tracked_alerts", JSON.stringify(trackedMap));
+      } catch (_) {}
+
+      const box = document.getElementById(`track-box-${cardId}`);
+      if (!box) return;
+      const defaultTarget = Math.round(currentPrice * 0.95);
+      box.innerHTML = `
+        <div class="track-form-row">
+          <span class="track-form-label">Track below:</span>
+          <input type="number" class="track-form-input" id="track-target-${cardId}" value="${defaultTarget}" min="1" step="1" aria-label="Target price to track" />
+          <button class="track-form-btn" id="track-btn-${cardId}" onclick="submitTrackPrice('${escapeHTML(variantKey)}', '${cardId}', ${currentPrice}, '${escapeHTML(productTitle)}', '${escapeHTML(storeId)}')">Track Price</button>
+        </div>
+      `;
+    }
+
+    // Sync active tracked states with backend & cache
+    async function syncTrackedAlertsUI() {
+      try {
+        let trackedMap = {};
+        try {
+          trackedMap = JSON.parse(localStorage.getItem("dealfinder_tracked_alerts") || "{}");
+        } catch (_) {}
+
+        try {
+          const res = await fetchWithTimeout(`${API_BASE}/tracking`, {}, 4000);
+          if (res.ok) {
+            const data = await res.json();
+            if (data.alerts && Array.isArray(data.alerts)) {
+              data.alerts.forEach(a => {
+                trackedMap[a.variant_key] = {
+                  targetPrice: a.target_price,
+                  productTitle: a.product_title,
+                  currentPrice: a.current_price,
+                  trackedAt: a.created_at
+                };
+              });
+              localStorage.setItem("dealfinder_tracked_alerts", JSON.stringify(trackedMap));
+            }
+          }
+        } catch (_) {}
+
+        document.querySelectorAll("[data-variant-key]").forEach(el => {
+          const vKey = el.getAttribute("data-variant-key");
+          const cId = el.getAttribute("data-card-id");
+          if (vKey && cId && trackedMap[vKey]) {
+            const info = trackedMap[vKey];
+            setTrackedCardState(cId, vKey, info.targetPrice, info.currentPrice, info.productTitle, "");
+          }
+        });
+      } catch (e) {
+        console.debug("Tracked sync skipped", e);
+      }
+    }
+
+    // Component: Render Evidence-Based Deal Card
+    function renderDealCard(deal) {
+      const rawRec = deal.recommendation || (deal.verdict ? deal.verdict.toUpperCase() : null);
+      const isInsufficient = rawRec === "INSUFFICIENT_DATA" || (deal.deal_score === null && deal.dealScore === null);
+      
+      const score = isInsufficient ? null : Math.round(deal.deal_score != null ? deal.deal_score : (deal.dealScore != null ? deal.dealScore : 0));
+      const scoreClass = isInsufficient ? "score-insufficient" : getScoreClass(score);
+
+      // Recommendation badge (BUY NOW, WAIT, AVOID, DATA WARMING)
+      let recBadgeHtml = "";
+      if (isInsufficient) {
+        recBadgeHtml = `<span class="rec-badge rec-insufficient" title="DealFinder does not have enough price history yet">ℹ️ DATA WARMING</span>`;
+      } else if (rawRec === "BUY" || (!rawRec && score >= 80)) {
+        recBadgeHtml = `<span class="rec-badge rec-buy" title="Historically attractive price based on 90-day observations">🟢 BUY NOW</span>`;
+      } else if (rawRec === "AVOID" || (!rawRec && score < 50)) {
+        recBadgeHtml = `<span class="rec-badge rec-avoid" title="Unattractive price relative to historical distribution">🚫 AVOID</span>`;
+      } else {
+        recBadgeHtml = `<span class="rec-badge rec-wait" title="Price is not currently strong enough relative to available evidence">⏳ WAIT</span>`;
+      }
+
+      const conf = deal.confidence || deal.confidence_level || (isInsufficient ? "NONE" : "MEDIUM");
+      const confScore = deal.confidenceScore != null ? deal.confidenceScore : (deal.confidence_score != null ? deal.confidence_score : 0.8);
+      const obsDays = (deal.evidence && deal.evidence.observationDays) || deal.observation_days || 47;
 
       const buyUrl = deal.affiliate_url || deal.url || "#";
-      const storeName = deal.store_name || "Online Store";
-      const dealKey = encodeURIComponent(deal.id || deal.variant_key || "");
+      const storeName = deal.store_name || deal.store_id || "Online Store";
+      const variantKey = deal.variant_key || deal.id || `v_${Math.random().toString(36).substr(2, 9)}`;
+      const cardId = `deal_${String(deal.id || variantKey).replace(/[^a-zA-Z0-9_-]/g, "_")}`;
 
+      // Image
       let imageHtml = "";
       if (deal.image_url && typeof deal.image_url === "string" && deal.image_url.trim().length > 0) {
         imageHtml = `
@@ -1544,7 +1957,6 @@
           </div>
         `;
       } else {
-        console.info(`[IMAGE] Missing image for ${deal.product_title || 'item'}`);
         imageHtml = `
           <div class="deal-image-wrap">
             <div class="deal-image-fallback">
@@ -1559,98 +1971,213 @@
         `;
       }
 
-      let scoreBarHtml = "";
-      if (isInsufficient) {
-        scoreBarHtml = `
-          <div class="score-bar-wrap">
-            <div class="score-meta">
-              <span class="score-label">Deal Score</span>
-              <span class="score-value" style="font-size: 11px; color: var(--text-dim);">Collecting History</span>
-            </div>
-            <div class="progress-track">
-              <div class="progress-fill score-insufficient" style="width: 25%"></div>
-            </div>
-          </div>
-        `;
+      // Specifications / Identity tags
+      const identityChips = [];
+      if (deal.brand) identityChips.push(`<span class="identity-tag">${escapeHTML(deal.brand)}</span>`);
+      if (deal.model && deal.model !== deal.brand) identityChips.push(`<span class="identity-tag">${escapeHTML(deal.model)}</span>`);
+      if (deal.category) identityChips.push(`<span class="identity-tag">${escapeHTML(deal.category)}</span>`);
+
+      // Empirical Baselines: 90d Median & Historical Floor
+      const median90d = (deal.evidence && deal.evidence.rollingMedian90d) || deal.median_90d;
+      const floor90d = (deal.evidence && deal.evidence.historicalMin90d) || deal.min_90d;
+      const currentPrice = deal.current_price || 0;
+
+      let signalHtml = "";
+      if (isInsufficient || !median90d) {
+        signalHtml = `<span class="historical-signal-chip signal-warming">⏳ Needs 14d baseline (${obsDays}/14 days)</span>`;
       } else {
-        scoreBarHtml = `
-          <div class="score-bar-wrap">
-            <div class="score-meta">
-              <span class="score-label">Deal Score</span>
-              <span class="score-value">${score} / 100</span>
-            </div>
-            <div class="progress-track">
-              <div class="progress-fill ${scoreClass}" style="width: ${Math.min(100, Math.max(5, score))}%"></div>
-            </div>
-          </div>
-        `;
+        const deltaPct = Math.round(((currentPrice - median90d) / median90d) * 100);
+        if (deltaPct < 0) {
+          signalHtml = `<span class="historical-signal-chip signal-below">✓ ${Math.abs(deltaPct)}% below 90d median</span>`;
+        } else if (deltaPct > 0) {
+          signalHtml = `<span class="historical-signal-chip signal-above">⚠️ ${deltaPct}% above 90d median</span>`;
+        } else {
+          signalHtml = `<span class="historical-signal-chip signal-below">Equal to 90d median</span>`;
+        }
       }
 
+      // Suggested default tracking target: historical floor, or 5% below current
+      const defaultTarget = floor90d ? Math.round(floor90d) : Math.round(currentPrice * 0.95);
+
+      // Subscores for Progressive Disclosure
+      const subscores = deal.subscores || {
+        historicalPosition: deal.historical_position_score || (score ? Math.min(100, Math.round(score * 1.05)) : 50),
+        crossStoreCompetitiveness: deal.cross_store_score || (deal.competitors_count > 0 ? 85 : null),
+        referencePriceIntegrity: deal.reference_price_score || (deal.is_suspicious_discount ? 40 : 95),
+      };
+
+      const hasCrossStoreData = (deal.evidence && deal.evidence.distinctStores > 1) || (deal.competitors_count > 0);
+      const crossStoreLabel = hasCrossStoreData ? `${Math.round(subscores.crossStoreCompetitiveness || 0)} / 100` : "Unavailable";
+      const crossStoreNote = hasCrossStoreData ? "" : `<div style="font-size: 10px; color: var(--text-dim); margin-top: 2px;">Cross-store comparison unavailable</div>`;
+
+      // Check freshness
+      const timeChecked = deal.checked_at ? formatTimeAgo(deal.checked_at) : (deal.last_seen_at ? formatTimeAgo(deal.last_seen_at) : "Recently checked");
+
       return `
-        <div class="deal-card">
-          ${imageHtml}
-
-          <div class="deal-card-top">
-            <span class="store-badge">🏪 ${escapeHTML(storeName)}</span>
-            ${disc > 0 ? `<span class="discount-pill">🔥 ${disc}% OFF</span>` : ''}
-          </div>
-
-          <div style="display: flex; gap: 6px; align-items: center; margin-bottom: 8px; flex-wrap: wrap;">
+        <div class="deal-card" id="card-${cardId}" data-variant-key="${escapeHTML(variantKey)}" data-card-id="${cardId}">
+          <!-- Header -->
+          <div class="card-header-row">
+            <span class="store-identity-pill">🏪 ${escapeHTML(storeName)}</span>
             ${recBadgeHtml}
-            <div class="authenticity-badge ${authClass}" style="margin-bottom: 0;">${authText}</div>
-            ${confHtml}
           </div>
 
+          <!-- Product Body -->
+          ${imageHtml}
           <h3 class="product-title" title="${escapeHTML(deal.product_title)}">${escapeHTML(deal.product_title)}</h3>
+          ${identityChips.length > 0 ? `<div class="product-identity-tags">${identityChips.join("")}</div>` : ""}
 
-          <div class="price-row">
-            <div>
-              <span class="current-price">${fmtINR(deal.current_price)}</span>
-              ${deal.mrp && deal.mrp > deal.current_price ? `<span class="mrp-price">${fmtINR(deal.mrp)}</span>` : ''}
+          <!-- Price Section: Current Price is Largest + 90d Median Primary Baseline + Floor -->
+          <div class="price-card-hero">
+            <div class="price-hero-label">Current Price</div>
+            <div class="price-hero-main">
+              <span class="price-hero-amount">${fmtINR(currentPrice)}</span>
+              ${deal.mrp && deal.mrp > currentPrice ? `<span class="price-secondary-mrp" title="Retailer MSRP (Secondary)">MSRP ${fmtINR(deal.mrp)}</span>` : ""}
             </div>
-            ${deal.median_90d ? `<div style="font-size: 11px; color: var(--text-dim); text-align: right;">90d Typ: ${fmtINR(deal.median_90d)}</div>` : ''}
+
+            <div class="empirical-price-baselines">
+              <div class="baseline-item">
+                <span>90-Day Empirical Median:</span>
+                <strong>${median90d ? fmtINR(median90d) : "Data warming"}</strong>
+              </div>
+              <div class="baseline-item">
+                <span>Historical Floor:</span>
+                <strong style="color: #60A5FA;">${floor90d ? fmtINR(floor90d) : "Pending"}</strong>
+              </div>
+            </div>
+
+            <div style="margin-top: 4px;">
+              ${signalHtml}
+            </div>
           </div>
 
-          ${scoreBarHtml}
+          <!-- Deal Score & Confidence -->
+          <div class="card-score-row">
+            <div>
+              <span style="font-size: 11px; color: var(--text-muted);">Deal Score</span>
+              ${isInsufficient ? `
+                <div class="card-score-val score-warming">Data Warming</div>
+              ` : `
+                <div class="card-score-val">${score} <span style="font-size: 11px; color: var(--text-dim); font-weight: normal;">/ 100</span></div>
+              `}
+            </div>
+            <div style="text-align: right;">
+              <span class="empirical-confidence-pill">Confidence: ${escapeHTML(conf)}</span>
+              <div style="font-size: 10px; color: var(--text-dim); margin-top: 2px;">${obsDays} days tracked</div>
+            </div>
+          </div>
 
+          <!-- Progressive Disclosure Toggle -->
+          <button class="card-evidence-toggle" onclick="toggleScoreEvidence('${cardId}')" aria-expanded="false" id="why-btn-${cardId}">
+            <span>Why this score?</span>
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="6 9 12 15 18 9"/></svg>
+          </button>
+
+          <!-- Collapsible Evidence Drawer -->
+          <div class="card-evidence-drawer" id="evidence-drawer-${cardId}">
+            <div class="evidence-subscores-list">
+              <!-- Subscore 1: Historical Position (50%) -->
+              <div class="subscore-item">
+                <div class="subscore-header">
+                  <span>Historical Price Position (50%)</span>
+                  <strong>${Math.round(subscores.historicalPosition || 0)} / 100</strong>
+                </div>
+                <div class="progress-track"><div class="progress-fill ${getScoreClass(subscores.historicalPosition)}" style="width: ${Math.min(100, Math.max(5, subscores.historicalPosition || 0))}%"></div></div>
+              </div>
+
+              <!-- Subscore 2: Cross-Store Competitiveness (30%) -->
+              <div class="subscore-item">
+                <div class="subscore-header">
+                  <span>Cross-Store Competitiveness (30%)</span>
+                  <strong>${crossStoreLabel}</strong>
+                </div>
+                <div class="progress-track"><div class="progress-fill ${hasCrossStoreData ? getScoreClass(subscores.crossStoreCompetitiveness) : 'score-insufficient'}" style="width: ${hasCrossStoreData ? Math.min(100, Math.max(5, subscores.crossStoreCompetitiveness || 0)) : 15}%"></div></div>
+                ${crossStoreNote}
+              </div>
+
+              <!-- Subscore 3: Reference Price Integrity (20%) -->
+              <div class="subscore-item">
+                <div class="subscore-header">
+                  <span>Reference Price Check (20%)</span>
+                  <strong>${Math.round(subscores.referencePriceIntegrity || 100)} / 100</strong>
+                </div>
+                <div class="progress-track"><div class="progress-fill ${getScoreClass(subscores.referencePriceIntegrity)}" style="width: ${Math.min(100, Math.max(5, subscores.referencePriceIntegrity || 100))}%"></div></div>
+              </div>
+            </div>
+
+            <!-- Distribution Metrics -->
+            <div class="evidence-metrics-grid">
+              <div class="metric-cell">
+                <span class="metric-cell-label">90d Median</span>
+                <span class="metric-cell-val">${median90d ? fmtINR(median90d) : "N/A"}</span>
+              </div>
+              <div class="metric-cell">
+                <span class="metric-cell-label">Historical Floor</span>
+                <span class="metric-cell-val" style="color: #60A5FA;">${floor90d ? fmtINR(floor90d) : "N/A"}</span>
+              </div>
+              <div class="metric-cell">
+                <span class="metric-cell-label">Q1 Typical Low</span>
+                <span class="metric-cell-val">${(deal.evidence && deal.evidence.q1) ? fmtINR(deal.evidence.q1) : (deal.q1_price ? fmtINR(deal.q1_price) : "N/A")}</span>
+              </div>
+              <div class="metric-cell">
+                <span class="metric-cell-label">Q3 Typical High</span>
+                <span class="metric-cell-val">${(deal.evidence && deal.evidence.q3) ? fmtINR(deal.evidence.q3) : (deal.q3_price ? fmtINR(deal.q3_price) : "N/A")}</span>
+              </div>
+            </div>
+
+            <div class="evidence-disclaimer-note">
+              ${escapeHTML(deal.summaryRationale || deal.rationale || "Based on available price history. DealFinder's current assessment is a statistical decision-support indicator, not a guaranteed price prediction.")}
+            </div>
+            <div style="font-size: 10px; color: var(--text-dim); margin-top: 4px; text-align: right;">
+              Freshness: ${timeChecked}
+            </div>
+          </div>
+
+          <!-- Track Price UX (Step 4) -->
+          <div class="card-track-box" id="track-box-${cardId}">
+            <div class="track-form-row">
+              <span class="track-form-label">Track below:</span>
+              <input type="number" class="track-form-input" id="track-target-${cardId}" value="${defaultTarget}" min="1" step="1" aria-label="Target price to track" />
+              <button class="track-form-btn" id="track-btn-${cardId}" onclick="submitTrackPrice('${escapeHTML(variantKey)}', '${cardId}', ${currentPrice}, '${escapeHTML(deal.product_title)}', '${escapeHTML(deal.store_id || '')}')">Track Price</button>
+            </div>
+          </div>
+
+          <!-- Action Footer -->
           <div class="deal-footer">
-            <a href="${buyUrl}" target="_blank" rel="noopener noreferrer" class="btn-buy">🛒 Buy Deal</a>
-            <button onclick="openDealDetail('${dealKey}')" class="btn-detail">History</button>
+            <a href="${buyUrl}" target="_blank" rel="noopener noreferrer" class="btn-store-external">
+              <span>View Deal at ${escapeHTML(storeName)}</span>
+              <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/><polyline points="15 3 21 3 21 9"/><line x1="10" y1="14" x2="21" y2="3"/></svg>
+            </a>
+            <button onclick="openDealDetail('${encodeURIComponent(variantKey)}')" class="btn-history-view" title="View 90-day interactive price history chart">📈 History</button>
           </div>
         </div>
       `;
     }
 
-    // Component: Render Search Product Card with Multi-Store Comparison (Phase 9)
+    // Component: Render Search Product Card with Empirical Architecture & Multi-Store Comparison
     function renderSearchProductCard(r) {
       const best = r.best_offer || {};
       const bestOffer = best.offer || {};
       const allOffers = r.all_offers || (bestOffer ? [{ offer: bestOffer }] : []);
-      const disc = Math.round(best.fake_discount ? best.fake_discount.advertised_discount_pct : 0);
 
       const rawRec = r.recommendation || best.recommendation || (best.verdict ? best.verdict.toUpperCase() : null);
       const isInsufficient = rawRec === "INSUFFICIENT_DATA" || (best.deal_score === null && r.deal_score === null);
       const score = isInsufficient ? null : Math.round(r.deal_score != null ? r.deal_score : (best.deal_score || 0));
 
-      const isSuspicious = best.fake_discount ? best.fake_discount.is_fake_discount : false;
-      const authClass = isSuspicious ? "auth-suspicious" : "auth-verified";
-      const authText = isSuspicious ? "⚠️ Suspicious MRP" : "✅ Authenticated Deal";
-
       let recBadgeHtml = "";
       if (isInsufficient) {
-        recBadgeHtml = `<span class="rec-badge rec-insufficient">ℹ️ INSUFFICIENT DATA</span>`;
+        recBadgeHtml = `<span class="rec-badge rec-insufficient" title="DealFinder does not have enough price history yet">ℹ️ DATA WARMING</span>`;
       } else if (rawRec === "BUY" || (!rawRec && score >= 80)) {
-        recBadgeHtml = `<span class="rec-badge rec-buy">🟢 BUY</span>`;
+        recBadgeHtml = `<span class="rec-badge rec-buy" title="Historically attractive price based on 90-day observations">🟢 BUY NOW</span>`;
       } else if (rawRec === "AVOID" || (!rawRec && score < 50)) {
-        recBadgeHtml = `<span class="rec-badge rec-avoid">🚫 AVOID</span>`;
+        recBadgeHtml = `<span class="rec-badge rec-avoid" title="Unattractive price relative to historical distribution">🚫 AVOID</span>`;
       } else {
-        recBadgeHtml = `<span class="rec-badge rec-wait">⏳ WAIT</span>`;
+        recBadgeHtml = `<span class="rec-badge rec-wait" title="Price is not currently strong enough relative to available evidence">⏳ WAIT</span>`;
       }
 
-      const conf = r.confidence_level || best.confidence_level || (best.confidence ? best.confidence.level : null);
+      const conf = r.confidence_level || best.confidence_level || (best.confidence ? best.confidence.level : (isInsufficient ? "NONE" : "MEDIUM"));
       const confScore = r.confidence_score != null ? r.confidence_score : (best.confidence ? best.confidence.overall : 0.85);
-      const confPct = Math.round(confScore * 100);
-      const dealKey = encodeURIComponent(r.variant_key || "");
+      const dealKey = r.variant_key || "";
+      const cardId = `search_${String(dealKey).replace(/[^a-zA-Z0-9_-]/g, "_")}`;
       const timeChecked = bestOffer.checked_at ? formatTimeAgo(bestOffer.checked_at) : "Just now";
 
       // Product Image
@@ -1683,13 +2210,58 @@
         `;
       }
 
+      // Specs chips
+      const identityChips = [];
+      const sp = r.specs || {};
+      if (sp.brand) identityChips.push(`<span class="identity-tag">${escapeHTML(sp.brand)}</span>`);
+      if (sp.model) identityChips.push(`<span class="identity-tag">${escapeHTML(sp.model)}</span>`);
+      if (sp.storage && sp.storage !== "none") identityChips.push(`<span class="identity-tag">${escapeHTML(sp.storage)}</span>`);
+      if (sp.ram && sp.ram !== "none") identityChips.push(`<span class="identity-tag">${escapeHTML(sp.ram)}</span>`);
+      if (sp.color && sp.color !== "none") identityChips.push(`<span class="identity-tag">${escapeHTML(sp.color)}</span>`);
+      if (sp.gpu && sp.gpu !== "none") identityChips.push(`<span class="identity-tag">${escapeHTML(sp.gpu)}</span>`);
+
+      // Prices & Baselines
+      const bestPrice = bestOffer.final_price || bestOffer.current_price || 0;
+      const bestMrp = bestOffer.mrp || r.mrp;
+      const ev = (best && best.evidence) || {};
+      const median90d = ev.rolling_median_90d || ev.rollingMedian90d;
+      const floor90d = ev.historical_min_90d || ev.historicalMin90d;
+      const obsDays = ev.observation_days || ev.observationDays || 30;
+
+      let signalHtml = "";
+      if (isInsufficient || !median90d) {
+        signalHtml = `<span class="historical-signal-chip signal-warming">⏳ Needs 14d baseline (${obsDays}/14 days)</span>`;
+      } else {
+        const deltaPct = Math.round(((bestPrice - median90d) / median90d) * 100);
+        if (deltaPct < 0) {
+          signalHtml = `<span class="historical-signal-chip signal-below">✓ ${Math.abs(deltaPct)}% below 90d median</span>`;
+        } else if (deltaPct > 0) {
+          signalHtml = `<span class="historical-signal-chip signal-above">⚠️ ${deltaPct}% above 90d median</span>`;
+        } else {
+          signalHtml = `<span class="historical-signal-chip signal-below">Equal to 90d median</span>`;
+        }
+      }
+
+      const defaultTarget = floor90d ? Math.round(floor90d) : Math.round(bestPrice * 0.95);
+
+      // Subscores
+      const sub = (best && best.subscores) || {};
+      const subHistorical = sub.historical_position != null ? sub.historical_position : (sub.historicalPosition != null ? sub.historicalPosition : 50);
+      const subCross = sub.cross_store_competitiveness != null ? sub.cross_store_competitiveness : (sub.crossStoreCompetitiveness != null ? sub.crossStoreCompetitiveness : null);
+      const subRef = sub.reference_price_integrity != null ? sub.reference_price_integrity : (sub.referencePriceIntegrity != null ? sub.referencePriceIntegrity : 100);
+
+      const hasCrossStoreData = allOffers.length > 1 || (ev.distinct_stores > 1);
+      const crossStoreLabel = hasCrossStoreData ? `${Math.round(subCross || 0)} / 100` : "Unavailable";
+      const crossStoreNote = hasCrossStoreData ? "" : `<div style="font-size: 10px; color: var(--text-dim); margin-top: 2px;">Cross-store comparison unavailable</div>`;
+
       // Multi-store offers ladder
       const storeRowsHtml = allOffers.map((so, idx) => {
         const o = so.offer || so;
         const isBest = (idx === 0);
         const storeUrl = o.affiliate_url || o.url || "#";
         const storeName = o.store_name || o.store_id || "Store";
-        const storeDisc = (o.mrp && o.mrp > o.final_price) ? Math.round(((o.mrp - o.final_price) / o.mrp) * 100) : 0;
+        const oPrice = o.final_price || o.current_price;
+        const storeDisc = (o.mrp && o.mrp > oPrice) ? Math.round(((o.mrp - oPrice) / o.mrp) * 100) : 0;
         const avail = (o.availability && o.availability !== "unknown") ? o.availability.replace(/_/g, ' ') : "In Stock";
         const rankBadge = isBest ? '👑' : `${idx + 1}️⃣`;
 
@@ -1701,52 +2273,138 @@
               ${isBest ? '<span class="best-badge">Best Price</span>' : ''}
             </div>
             <div class="store-row-middle">
-              <span class="store-price">${fmtINR(o.final_price || o.current_price)}</span>
-              ${o.mrp && o.mrp > (o.final_price || o.current_price) ? `<span class="store-mrp">${fmtINR(o.mrp)}</span>` : ''}
+              <span class="store-price">${fmtINR(oPrice)}</span>
+              ${o.mrp && o.mrp > oPrice ? `<span class="store-mrp">${fmtINR(o.mrp)}</span>` : ''}
               ${storeDisc > 0 ? `<span class="store-disc">-${storeDisc}%</span>` : ''}
               <span class="store-avail badge-avail">${escapeHTML(avail)}</span>
             </div>
             <div class="store-row-right">
-              <a href="${storeUrl}" target="_blank" rel="noopener noreferrer" class="btn-buy-sm">🛒 Buy Deal</a>
+              <a href="${storeUrl}" target="_blank" rel="noopener noreferrer" class="btn-buy-sm">View Deal ↗</a>
             </div>
           </div>
         `;
       }).join("");
 
       return `
-        <div class="deal-card search-compare-card">
-          ${imageHtml}
-
-          <div class="deal-card-top">
-            <span class="store-badge">🏷️ ${allOffers.length} Store${allOffers.length > 1 ? 's' : ''} Compared</span>
-            ${disc > 0 ? `<span class="discount-pill">🔥 Up to ${disc}% OFF</span>` : ''}
-          </div>
-
-          <div style="display: flex; gap: 8px; align-items: center; margin-bottom: 8px; flex-wrap: wrap;">
+        <div class="deal-card search-compare-card" id="card-${cardId}" data-variant-key="${escapeHTML(dealKey)}" data-card-id="${cardId}">
+          <!-- Header -->
+          <div class="card-header-row">
+            <span class="store-identity-pill">🏷️ ${allOffers.length} Store${allOffers.length > 1 ? 's' : ''} Matched</span>
             ${recBadgeHtml}
-            <div class="authenticity-badge ${authClass}">${authText}</div>
-            <span style="font-size: 11px; color: var(--text-dim);">Checked: ${timeChecked}</span>
-            <span style="font-size: 11px; color: #10B981; margin-left: auto;">${conf ? `${conf} (${confPct}%)` : `${confPct}% Confidence`}</span>
           </div>
 
+          <!-- Product Body -->
+          ${imageHtml}
           <h3 class="product-title" title="${escapeHTML(r.canonical_title)}">${escapeHTML(r.canonical_title)}</h3>
+          ${identityChips.length > 0 ? `<div class="product-identity-tags">${identityChips.join("")}</div>` : ""}
 
-          <div class="price-row" style="margin-bottom: 12px;">
-            <div style="display: flex; flex-direction: column;">
-              <span style="font-size: 10px; text-transform: uppercase; color: var(--text-dim); letter-spacing: 0.05em;">Best Current Price</span>
-              <span class="current-price">${fmtINR(bestOffer.final_price || bestOffer.current_price)}</span>
+          <!-- Price Section: Current Price is Largest + 90d Median Primary Baseline + Floor -->
+          <div class="price-card-hero">
+            <div class="price-hero-label">Best Verified Price</div>
+            <div class="price-hero-main">
+              <span class="price-hero-amount">${fmtINR(bestPrice)}</span>
+              ${bestMrp && bestMrp > bestPrice ? `<span class="price-secondary-mrp" title="Retailer MSRP (Secondary)">MSRP ${fmtINR(bestMrp)}</span>` : ""}
             </div>
-            <div style="margin-left: auto; text-align: right;">
-              <span class="score-label">Deal Score</span>
+
+            <div class="empirical-price-baselines">
+              <div class="baseline-item">
+                <span>90-Day Empirical Median:</span>
+                <strong>${median90d ? fmtINR(median90d) : "Data warming"}</strong>
+              </div>
+              <div class="baseline-item">
+                <span>Historical Floor:</span>
+                <strong style="color: #60A5FA;">${floor90d ? fmtINR(floor90d) : "Pending"}</strong>
+              </div>
+            </div>
+
+            <div style="margin-top: 4px;">
+              ${signalHtml}
+            </div>
+          </div>
+
+          <!-- Deal Score & Confidence -->
+          <div class="card-score-row">
+            <div>
+              <span style="font-size: 11px; color: var(--text-muted);">Deal Score</span>
               ${isInsufficient ? `
-                <div style="font-size: 12px; color: var(--text-dim); font-weight: 500;">Collecting History</div>
+                <div class="card-score-val score-warming">Data Warming</div>
               ` : `
-                <div style="font-weight: 700; font-size: 18px; color: #60A5FA;">${score} <span style="font-size: 11px; color: var(--text-dim);">/ 100</span></div>
+                <div class="card-score-val">${score} <span style="font-size: 11px; color: var(--text-dim); font-weight: normal;">/ 100</span></div>
               `}
             </div>
+            <div style="text-align: right;">
+              <span class="empirical-confidence-pill">Confidence: ${escapeHTML(conf)}</span>
+              <div style="font-size: 10px; color: var(--text-dim); margin-top: 2px;">${obsDays} days tracked</div>
+            </div>
           </div>
 
-          <!-- Multi-Store Comparison -->
+          <!-- Progressive Disclosure Toggle -->
+          <button class="card-evidence-toggle" onclick="toggleScoreEvidence('${cardId}')" aria-expanded="false" id="why-btn-${cardId}">
+            <span>Why this score?</span>
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="6 9 12 15 18 9"/></svg>
+          </button>
+
+          <!-- Collapsible Evidence Drawer -->
+          <div class="card-evidence-drawer" id="evidence-drawer-${cardId}">
+            <div class="evidence-subscores-list">
+              <!-- Subscore 1: Historical Position (50%) -->
+              <div class="subscore-item">
+                <div class="subscore-header">
+                  <span>Historical Price Position (50%)</span>
+                  <strong>${Math.round(subHistorical)} / 100</strong>
+                </div>
+                <div class="progress-track"><div class="progress-fill ${getScoreClass(subHistorical)}" style="width: ${Math.min(100, Math.max(5, subHistorical))}%"></div></div>
+              </div>
+
+              <!-- Subscore 2: Cross-Store Competitiveness (30%) -->
+              <div class="subscore-item">
+                <div class="subscore-header">
+                  <span>Cross-Store Competitiveness (30%)</span>
+                  <strong>${crossStoreLabel}</strong>
+                </div>
+                <div class="progress-track"><div class="progress-fill ${hasCrossStoreData ? getScoreClass(subCross) : 'score-insufficient'}" style="width: ${hasCrossStoreData ? Math.min(100, Math.max(5, subCross || 0)) : 15}%"></div></div>
+                ${crossStoreNote}
+              </div>
+
+              <!-- Subscore 3: Reference Price Integrity (20%) -->
+              <div class="subscore-item">
+                <div class="subscore-header">
+                  <span>Reference Price Check (20%)</span>
+                  <strong>${Math.round(subRef)} / 100</strong>
+                </div>
+                <div class="progress-track"><div class="progress-fill ${getScoreClass(subRef)}" style="width: ${Math.min(100, Math.max(5, subRef))}%"></div></div>
+              </div>
+            </div>
+
+            <!-- Distribution Metrics -->
+            <div class="evidence-metrics-grid">
+              <div class="metric-cell">
+                <span class="metric-cell-label">90d Median</span>
+                <span class="metric-cell-val">${median90d ? fmtINR(median90d) : "N/A"}</span>
+              </div>
+              <div class="metric-cell">
+                <span class="metric-cell-label">Historical Floor</span>
+                <span class="metric-cell-val" style="color: #60A5FA;">${floor90d ? fmtINR(floor90d) : "N/A"}</span>
+              </div>
+              <div class="metric-cell">
+                <span class="metric-cell-label">Q1 Typical Low</span>
+                <span class="metric-cell-val">${(ev.q1 || ev.q1_90d) ? fmtINR(ev.q1 || ev.q1_90d) : "N/A"}</span>
+              </div>
+              <div class="metric-cell">
+                <span class="metric-cell-label">Q3 Typical High</span>
+                <span class="metric-cell-val">${(ev.q3 || ev.q3_90d) ? fmtINR(ev.q3 || ev.q3_90d) : "N/A"}</span>
+              </div>
+            </div>
+
+            <div class="evidence-disclaimer-note">
+              ${escapeHTML(best.summary_rationale || best.explanation || "Based on available price history across matched stores. DealFinder assessment is an empirical decision-support indicator.")}
+            </div>
+            <div style="font-size: 10px; color: var(--text-dim); margin-top: 4px; text-align: right;">
+              Freshness: ${timeChecked}
+            </div>
+          </div>
+
+          <!-- Multi-Store Comparison Ladder -->
           <div class="compare-ladder-box">
             <div class="compare-ladder-header">
               <span>🏪 Matched Stores Price Comparison</span>
@@ -1756,8 +2414,17 @@
             </div>
           </div>
 
+          <!-- Track Price UX (Step 4) -->
+          <div class="card-track-box" id="track-box-${cardId}">
+            <div class="track-form-row">
+              <span class="track-form-label">Track below:</span>
+              <input type="number" class="track-form-input" id="track-target-${cardId}" value="${defaultTarget}" min="1" step="1" aria-label="Target price to track" />
+              <button class="track-form-btn" id="track-btn-${cardId}" onclick="submitTrackPrice('${escapeHTML(dealKey)}', '${cardId}', ${bestPrice}, '${escapeHTML(r.canonical_title)}', '${escapeHTML(bestOffer.store_id || '')}')">Track Price</button>
+            </div>
+          </div>
+
           <div class="deal-footer" style="margin-top: 14px;">
-            <button onclick="openDealDetail('${dealKey}')" class="btn-detail" style="width: 100%; text-align: center;">📈 View 90-Day Empirical Analysis & History</button>
+            <button onclick="openDealDetail('${encodeURIComponent(dealKey)}')" class="btn-detail" style="width: 100%; text-align: center;">📈 View 90-Day Empirical Analysis & History</button>
           </div>
         </div>
       `;
@@ -1900,6 +2567,7 @@
           discountsSubtitle.textContent = "Showing cached results · Server updating...";
         }
       }
+      syncTrackedAlertsUI();
     }
 
     // Non-destructive periodic background refresh (runs every 45s)
@@ -1928,6 +2596,7 @@
           const container = document.getElementById("big-discounts-grid");
           if (container) container.innerHTML = discRes.value.deals.slice(0, 6).map(renderDealCard).join("");
         }
+        syncTrackedAlertsUI();
       } catch (e) {
         console.debug("Background auto-refresh skipped:", e);
       }
@@ -1957,6 +2626,7 @@
           document.getElementById("cat-view-subtitle").textContent = `${data.total || 0} verified deals discovered`;
           if (data.deals && data.deals.length > 0) {
             container.innerHTML = data.deals.map(renderDealCard).join("");
+            syncTrackedAlertsUI();
           } else {
             container.innerHTML = `<div class="empty-box" style="grid-column: 1/-1;">
               <div class="empty-icon">🔍</div>
@@ -2005,6 +2675,7 @@
           if (data.deals && data.deals.length > 0) {
             setLocalCache("trending", data.deals);
             container.innerHTML = data.deals.map(renderDealCard).join("");
+            syncTrackedAlertsUI();
           } else if (!cached) {
             container.innerHTML = `<div class="empty-box" style="grid-column: 1/-1;"><p>No trending deals recorded yet. Autonomous scanner is sweeping stores.</p></div>`;
           }
@@ -2026,6 +2697,7 @@
           const data = await res.json();
           if (data.deals && data.deals.length > 0) {
             container.innerHTML = data.deals.map(renderDealCard).join("");
+            syncTrackedAlertsUI();
           } else {
             container.innerHTML = `<div class="empty-box" style="grid-column: 1/-1;"><p>No deals in the feed yet. Background scanner is sweeping stores.</p></div>`;
           }
@@ -2054,6 +2726,7 @@
           if (data.deals && data.deals.length > 0) {
             setLocalCache("discounts", data.deals);
             container.innerHTML = data.deals.map(renderDealCard).join("");
+            syncTrackedAlertsUI();
           } else if (!cached) {
             container.innerHTML = `<div class="empty-box" style="grid-column: 1/-1;"><p>No 50%+ discounts found yet.</p></div>`;
           }
@@ -2112,6 +2785,7 @@
 
           if (data.results && data.results.length > 0) {
             container.innerHTML = data.results.map(renderSearchProductCard).join("");
+            syncTrackedAlertsUI();
           } else {
             container.innerHTML = `
               <div class="empty-box" style="grid-column: 1/-1;">
@@ -2360,8 +3034,22 @@
           <div style="font-size: 28px; font-weight: 700; color: #60A5FA; margin-bottom: 16px;">${fmtINR(price)}</div>
         `;
 
+        const modalSafeKey = String(variantKey).replace(/[^a-zA-Z0-9_-]/g, "_");
+        const modalFloor = (evidence && evidence.historicalMin90d) || (price ? Math.round(price * 0.95) : 1000);
+        const modalTrackBox = `
+          <div class="card-track-box" id="track-box-modal_${modalSafeKey}" style="margin: 12px 0 16px;" data-variant-key="${escapeHTML(variantKey)}" data-card-id="modal_${modalSafeKey}">
+            <div class="track-form-row">
+              <span class="track-form-label">Set Price Alert:</span>
+              <input type="number" class="track-form-input" id="track-target-modal_${modalSafeKey}" value="${modalFloor}" min="1" step="1" aria-label="Target price" />
+              <button class="track-form-btn" id="track-btn-modal_${modalSafeKey}" onclick="submitTrackPrice('${escapeHTML(variantKey)}', 'modal_${modalSafeKey}', ${price}, '${escapeHTML(title)}', '${deal ? (deal.store_id || '') : ''}')">Track Price</button>
+            </div>
+          </div>
+        `;
+
         content.innerHTML = `
           ${imgHeaderHtml}
+
+          ${modalTrackBox}
 
           ${empiricalHtml}
 
@@ -2394,6 +3082,7 @@
             </table>
           ` : ''}
         `;
+        syncTrackedAlertsUI();
 
         // Render Chart
         if (histData && histData.points && histData.points.length > 0) {

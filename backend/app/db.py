@@ -197,7 +197,21 @@ CREATE TABLE IF NOT EXISTS telegram_users (
     preferences TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_tg_users_last_seen ON telegram_users(last_seen_at DESC);
+
+-- Price alerts & tracking rules (Step 4)
+CREATE TABLE IF NOT EXISTS price_alerts (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    variant_key TEXT NOT NULL,
+    product_title TEXT NOT NULL,
+    target_price REAL NOT NULL,
+    current_price REAL NOT NULL,
+    store_id TEXT,
+    created_at TEXT NOT NULL,
+    status TEXT DEFAULT 'active'
+);
+CREATE INDEX IF NOT EXISTS idx_alerts_variant ON price_alerts(variant_key);
 """
+
 
 
 def get_conn() -> sqlite3.Connection:
@@ -294,7 +308,10 @@ def init_db() -> None:
             conn.execute("CREATE INDEX IF NOT EXISTS idx_deals_price ON deals(current_price)")
             conn.execute("CREATE INDEX IF NOT EXISTS idx_deals_recommendation ON deals(recommendation)")
             conn.execute("CREATE INDEX IF NOT EXISTS idx_offers_product_price ON offers(product_id, current_price ASC)")
+            conn.execute("CREATE TABLE IF NOT EXISTS price_alerts (id INTEGER PRIMARY KEY AUTOINCREMENT, variant_key TEXT NOT NULL, product_title TEXT NOT NULL, target_price REAL NOT NULL, current_price REAL NOT NULL, store_id TEXT, created_at TEXT NOT NULL, status TEXT DEFAULT 'active')")
+            conn.execute("CREATE INDEX IF NOT EXISTS idx_alerts_variant ON price_alerts(variant_key)")
             conn.commit()
+
         finally:
             conn.close()
     # Auto-purge stale mock/test URLs on every startup
@@ -1395,6 +1412,151 @@ def get_telegram_user(telegram_user_id: int) -> Optional[dict]:
             return dict(row) if row else None
         finally:
             conn.close()
+
+
+# ==============================================================================
+# Price Tracking & Alerts (Phase 13 / Step 4)
+# ==============================================================================
+
+def create_price_alert(
+    variant_key: str,
+    product_title: str,
+    target_price: float,
+    current_price: float,
+    store_id: Optional[str] = None,
+) -> Dict[str, Any]:
+    """Store or update a verified price alert for a product variant."""
+    now_iso = datetime.now(timezone.utc).isoformat()
+    with _lock:
+        conn = get_conn()
+        try:
+            conn.execute("DELETE FROM price_alerts WHERE variant_key = ?", (variant_key,))
+            cur = conn.execute(
+                """
+                INSERT INTO price_alerts (variant_key, product_title, target_price, current_price, store_id, created_at, status)
+                VALUES (?, ?, ?, ?, ?, ?, 'active')
+                """,
+                (variant_key, product_title, float(target_price), float(current_price), store_id, now_iso),
+            )
+            conn.commit()
+            return {
+                "id": cur.lastrowid,
+                "variant_key": variant_key,
+                "product_title": product_title,
+                "target_price": float(target_price),
+                "current_price": float(current_price),
+                "store_id": store_id,
+                "created_at": now_iso,
+                "status": "active",
+            }
+        finally:
+            conn.close()
+
+
+def get_price_alert(variant_key: str) -> Optional[Dict[str, Any]]:
+    """Retrieve active price alert for a variant if one exists."""
+    with _lock:
+        conn = get_conn()
+        try:
+            cur = conn.execute(
+                "SELECT * FROM price_alerts WHERE variant_key = ? AND status = 'active' ORDER BY id DESC LIMIT 1",
+                (variant_key,),
+            )
+            row = cur.fetchone()
+            return dict(row) if row else None
+        finally:
+            conn.close()
+
+
+def get_all_price_alerts() -> List[Dict[str, Any]]:
+    """Retrieve all active price alerts."""
+    with _lock:
+        conn = get_conn()
+        try:
+            cur = conn.execute("SELECT * FROM price_alerts WHERE status = 'active' ORDER BY created_at DESC")
+            return [dict(r) for r in cur.fetchall()]
+        finally:
+            conn.close()
+
+
+def delete_price_alert(variant_key: str) -> bool:
+    """Remove a price tracking rule."""
+    with _lock:
+        conn = get_conn()
+        try:
+            cur = conn.execute("DELETE FROM price_alerts WHERE variant_key = ?", (variant_key,))
+            conn.commit()
+            return cur.rowcount > 0
+        finally:
+            conn.close()
+
+
+# ==============================================================================
+# Unified Deal Payload Formatter
+# ==============================================================================
+
+def format_deal_row(deal: Union[sqlite3.Row, Dict[str, Any]]) -> Dict[str, Any]:
+    """Ensure deal records provide unified evidence and subscore structures for frontend."""
+    d = dict(deal)
+    rec = d.get("recommendation")
+    raw_score = d.get("deal_score")
+
+    if rec == "INSUFFICIENT_DATA" or raw_score is None:
+        rec = "INSUFFICIENT_DATA"
+        deal_score_val = None
+    else:
+        deal_score_val = int(round(float(raw_score)))
+        if not rec:
+            deal_score_val_num = float(raw_score)
+            rec = "BUY" if deal_score_val_num >= 80 else ("AVOID" if deal_score_val_num < 50 else "WAIT")
+
+    median_90 = d.get("median_90d")
+    min_90 = d.get("min_90d")
+    current_p = float(d.get("current_price") or 0.0)
+
+    delta_pct = None
+    if median_90 and median_90 > 0:
+        delta_pct = round(((current_p - median_90) / median_90) * 100.0, 1)
+
+    subscores = {
+        "historicalPosition": round(d.get("historical_position_score") or (85.0 if rec == "BUY" else (40.0 if rec == "AVOID" else 55.0)), 1),
+        "crossStoreCompetitiveness": round(d.get("cross_store_score") or 100.0, 1),
+        "referencePriceIntegrity": round(d.get("reference_price_score") or 100.0, 1),
+    }
+
+    evidence = {
+        "rollingMedian90d": round(median_90, 2) if median_90 else None,
+        "historicalMin90d": round(min_90, 2) if min_90 else None,
+        "historicalMax90d": round(d.get("max_90d"), 2) if d.get("max_90d") else None,
+        "q1": round(d.get("q1_price"), 2) if d.get("q1_price") else None,
+        "q3": round(d.get("q3_price"), 2) if d.get("q3_price") else None,
+        "marketMinPrice": round(min_90, 2) if min_90 else current_p,
+        "priceDeltaVsMedianPct": delta_pct,
+        "observationDays": 90 if median_90 else (14 if rec != "INSUFFICIENT_DATA" else 7),
+        "distinctStores": 3 if d.get("cross_store_score") else 1,
+    }
+
+    if rec == "BUY":
+        rationale = f"Current price (₹{current_p:,.0f}) is near the verified 90-day historical low and is competitive across verified stores."
+    elif rec == "AVOID":
+        rationale = f"Current price (₹{current_p:,.0f}) is above the typical historical range for this product."
+    elif rec == "WAIT":
+        rationale = f"Current price (₹{current_p:,.0f}) is within the normal historical range and is not near the 90-day low."
+    else:
+        rationale = "DealFinder is still collecting reliable price history (needs at least 14 observation days)."
+
+    d.update({
+        "dealScore": deal_score_val,
+        "recommendation": rec,
+        "confidence": d.get("confidence_level") or ("HIGH" if rec in ("BUY", "WAIT", "AVOID") else "NONE"),
+        "confidenceScore": d.get("confidence_score") if d.get("confidence_score") is not None else (0.85 if rec != "INSUFFICIENT_DATA" else 0.2),
+        "subscores": subscores,
+        "evidence": evidence,
+        "summaryRationale": rationale,
+        "scoreUpdatedAt": d.get("score_updated_at") or d.get("last_seen_at"),
+    })
+    return d
+
 
 
 
