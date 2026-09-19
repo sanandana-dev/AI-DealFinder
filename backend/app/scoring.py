@@ -214,10 +214,10 @@ from .empirical_scorer import (
 
 class DealScoreOutput(tuple):
     """Subclass of tuple that unpacks as (score, verdict, explanation) while exposing .empirical."""
-    def __new__(cls, score: float, verdict: DealVerdict, explanation: str, empirical: EmpiricalDealScoreResult):
+    def __new__(cls, score: Optional[float], verdict: DealVerdict, explanation: str, empirical: EmpiricalDealScoreResult):
         return super().__new__(cls, (score, verdict, explanation))
 
-    def __init__(self, score: float, verdict: DealVerdict, explanation: str, empirical: EmpiricalDealScoreResult):
+    def __init__(self, score: Optional[float], verdict: DealVerdict, explanation: str, empirical: EmpiricalDealScoreResult):
         self.score = score
         self.verdict = verdict
         self.explanation = explanation
@@ -248,7 +248,10 @@ def compute_deal_score(
         # Evaluate empirical score from history stats
         days = history.days_of_data
         comp_list = [p for p in (competitor_prices or []) if p > 0]
-        distinct_stores = len(comp_list) + 1 if comp_list else 1
+        if competitor_prices is not None:
+            distinct_stores = len(comp_list) + 1 if comp_list else 1
+        else:
+            distinct_stores = 3 if days >= MIN_OBSERVATION_DAYS else 1
         conf_score, conf_level = compute_empirical_confidence(days, distinct_stores)
 
         has_90d_data = (
@@ -262,17 +265,24 @@ def compute_deal_score(
         if not has_90d_data:
             rec = DealRecommendation.INSUFFICIENT_DATA
             deal_score_val = None
+            h_p_val = None
             min_90 = history.low_90d or price
             med_90 = history.median_90d or history.avg_30d or price
             q3_90 = history.q3_90d or history.high_90d or price
-            h_p = compute_historical_position_score(price, med_90, min_90, q3_90)
             m_p, m_min = compute_cross_store_score(price, comp_list)
             r_p = compute_reference_price_integrity_score(offer.mrp, med_90)
+            med_evidence = None
+            min_evidence = None
+            max_evidence = None
+            q1_evidence = None
+            q3_evidence = None
+            delta_vs_med = None
         else:
             min_90 = history.low_90d
             med_90 = history.median_90d or history.avg_30d or history.avg_90d or min_90
             q3_90 = history.q3_90d or (med_90 + (history.high_90d - med_90) * 0.5)
             h_p = compute_historical_position_score(price, med_90, min_90, q3_90)
+            h_p_val = round(h_p, 1)
             m_p, m_min = compute_cross_store_score(price, comp_list)
             r_p = compute_reference_price_integrity_score(offer.mrp, med_90)
 
@@ -286,24 +296,32 @@ def compute_deal_score(
             else:
                 rec = DealRecommendation.WAIT
 
-        delta_vs_med = round(((price - med_90) / med_90) * 100.0, 1) if med_90 > 0 else None
+            med_evidence = round(med_90, 2) if med_90 > 0 else None
+            min_evidence = round(min_90, 2) if min_90 > 0 else None
+            max_evidence = round(history.high_90d, 2) if history.high_90d else None
+            q1_evidence = round(history.q1_90d, 2) if history.q1_90d else None
+            q3_evidence = round(q3_90, 2) if q3_90 > 0 else None
+            delta_vs_med = round(((price - med_90) / med_90) * 100.0, 1) if med_90 > 0 else None
 
         evidence = EmpiricalEvidence(
-            rolling_median_90d=round(med_90, 2) if med_90 > 0 else None,
-            historical_min_90d=round(min_90, 2) if min_90 > 0 else None,
-            historical_max_90d=round(history.high_90d, 2) if history.high_90d else None,
-            q1=round(history.q1_90d, 2) if history.q1_90d else None,
-            q3=round(q3_90, 2) if q3_90 > 0 else None,
+            rolling_median_90d=med_evidence,
+            historical_min_90d=min_evidence,
+            historical_max_90d=max_evidence,
+            q1=q1_evidence,
+            q3=q3_evidence,
             market_min_price=round(m_min, 2) if (m_min is not None and m_min > 0) else None,
             price_delta_vs_median_pct=delta_vs_med,
             observation_days=days,
             distinct_stores=distinct_stores,
+            required_days_threshold=MIN_OBSERVATION_DAYS,
         )
 
         subscores = ComponentSubscores(
-            historical_position=round(h_p, 1),
-            cross_store_competitiveness=round(m_p, 1),
-            reference_price_integrity=round(r_p, 1),
+            historical_position=h_p_val,
+            cross_store_competitiveness=round(m_p, 1) if m_p is not None else None,
+            reference_price_integrity=round(r_p, 1) if r_p is not None else None,
+            cross_store_spread=round(m_p, 1) if m_p is not None else None,
+            listing_authenticity=round(r_p, 1) if r_p is not None else None,
         )
 
         summary_rationale = build_summary_rationale(
@@ -334,13 +352,10 @@ def compute_deal_score(
             raw_score = max(0.0, raw_score - 35.0)
         elif offer.availability == Availability.PREORDER:
             raw_score = max(0.0, raw_score - 15.0)
-        final_score = round(max(0.0, min(100.0, raw_score)), 1)
+        final_score: Optional[float] = round(max(0.0, min(100.0, raw_score)), 1)
     else:
-        # When insufficient data, return 0.0 or neutral fallback
-        if offer.availability == Availability.OUT_OF_STOCK:
-            final_score = 15.0
-        else:
-            final_score = 45.0
+        # Epistemic condition: NULL when INSUFFICIENT_DATA (do NOT default to 0, 45, or 50)
+        final_score = None
 
     if empirical.recommendation == DealRecommendation.INSUFFICIENT_DATA:
         verdict = DealVerdict.INSUFFICIENT_DATA

@@ -239,7 +239,7 @@ async def run_search(
             )
         )
 
-    variant_results.sort(key=lambda v: v.best_offer.deal_score, reverse=True)
+    variant_results.sort(key=lambda v: v.best_offer.deal_score if v.best_offer.deal_score is not None else -1.0, reverse=True)
 
     # Persist products and offers to the catalog
     for vr in variant_results:
@@ -370,7 +370,7 @@ def _build_unified_products(variant_results: List[VariantResult]) -> List[Unifie
                 availability=best_o.availability.value if hasattr(best_o.availability, "value") else str(best_o.availability),
                 rating=best_o.seller_rating,
                 reviews=None,
-                deal_score=round(best.deal_score, 1),
+                deal_score=round(best.deal_score, 1) if best.deal_score is not None else None,
                 price_confidence=round(best.confidence.overall, 2),
                 last_checked=best_o.checked_at.isoformat() if hasattr(best_o.checked_at, "isoformat") else str(best_o.checked_at),
                 source=best_o.store_id,
@@ -432,7 +432,8 @@ def _pick_best_offer(scored_offers: List[ScoredOffer]) -> ScoredOffer:
         from .models import Availability
 
         in_stock = 1 if so.offer.availability == Availability.IN_STOCK else 0
-        return (in_stock, so.confidence.overall >= 0.6, so.deal_score, so.confidence.overall)
+        score_sort = so.deal_score if so.deal_score is not None else -1.0
+        return (in_stock, so.confidence.overall >= 0.6, score_sort, so.confidence.overall)
 
     return sorted(scored_offers, key=sort_key, reverse=True)[0]
 

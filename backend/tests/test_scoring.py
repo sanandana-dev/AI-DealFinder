@@ -65,7 +65,25 @@ def test_insufficient_history_caps_verdict_below_excellent():
     confidence = compute_confidence(offer)
     score, verdict, explanation = compute_deal_score(offer, history, confidence)
     assert verdict.value in ("INSUFFICIENT_DATA", "NOT_A_GREAT_DEAL")
+    assert score is None
     assert "history" in explanation.lower() or "informational" in explanation.lower()
+
+
+def test_cold_product_epistemic_state_decoupling():
+    # Cold product with 5 days of history (under 14 day threshold)
+    # e.g., Aula F2023 gaming keyboard at ₹899 vs ₹2,999 MRP
+    history = HistoryStats(days_of_data=5, avg_30d=1200, low_90d=899, high_90d=2999)
+    offer = make_offer(899, 2999)
+    confidence = compute_confidence(offer)
+    score_out = compute_deal_score(offer, history, confidence)
+    assert score_out.score is None
+    assert score_out.verdict.value == "INSUFFICIENT_DATA"
+    assert score_out.empirical.recommendation.value == "INSUFFICIENT_DATA"
+    assert score_out.empirical.deal_score is None
+    assert score_out.empirical.subscores.historical_position is None
+    assert score_out.empirical.evidence.required_days_threshold == 14
+    assert score_out.empirical.evidence.rolling_median_90d is None
+    assert score_out.empirical.recommendation.value != "WAIT"
 
 
 def test_out_of_stock_offer_scores_lower_than_in_stock_at_same_price():

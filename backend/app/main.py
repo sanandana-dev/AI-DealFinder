@@ -65,14 +65,14 @@ async def search(
     if brand:
         results = [r for r in results if (r.specs.brand or "").lower() == brand.lower()]
     if min_deal_score is not None:
-        results = [r for r in results if r.best_offer.deal_score >= min_deal_score]
+        results = [r for r in results if r.best_offer.deal_score is not None and r.best_offer.deal_score >= min_deal_score]
 
     if sort_by == "price_asc":
         results = sorted(results, key=lambda r: r.best_offer.offer.final_price)
     elif sort_by == "freshness_desc":
         results = sorted(results, key=lambda r: r.best_offer.offer.checked_at, reverse=True)
     else:
-        results = sorted(results, key=lambda r: r.best_offer.deal_score, reverse=True)
+        results = sorted(results, key=lambda r: r.best_offer.deal_score if r.best_offer.deal_score is not None else -1.0, reverse=True)
 
     response.results = results
     response.total_matches = len(results)
@@ -110,9 +110,11 @@ def get_product(variant_key: str):
             "confidence": getattr(best, "confidence_level", None) or "NONE",
             "confidenceScore": getattr(best, "confidence_score", None) or 0.0,
             "subscores": {
-                "historicalPosition": emp_sub.get("historical_position", 0.0),
-                "crossStoreCompetitiveness": emp_sub.get("cross_store_competitiveness", 0.0),
-                "referencePriceIntegrity": emp_sub.get("reference_price_integrity", 100.0),
+                "historicalPosition": emp_sub.get("historical_position"),
+                "crossStoreSpread": emp_sub.get("cross_store_competitiveness"),
+                "crossStoreCompetitiveness": emp_sub.get("cross_store_competitiveness"),
+                "listingAuthenticity": emp_sub.get("reference_price_integrity"),
+                "referencePriceIntegrity": emp_sub.get("reference_price_integrity"),
             },
             "evidence": {
                 "rollingMedian90d": emp_ev.get("rolling_median_90d"),
@@ -123,6 +125,7 @@ def get_product(variant_key: str):
                 "marketMinPrice": emp_ev.get("market_min_price"),
                 "priceDeltaVsMedianPct": emp_ev.get("price_delta_vs_median_pct"),
                 "observationDays": emp_ev.get("observation_days", 0),
+                "requiredDaysThreshold": 14,
                 "distinctStores": emp_ev.get("distinct_stores", 0),
             },
             "summaryRationale": getattr(best, "summary_rationale", None) or best.explanation,
@@ -151,7 +154,9 @@ def get_product(variant_key: str):
         "confidenceScore": emp_res.confidence_score,
         "subscores": {
             "historicalPosition": emp_res.subscores.historical_position,
+            "crossStoreSpread": emp_res.subscores.cross_store_competitiveness,
             "crossStoreCompetitiveness": emp_res.subscores.cross_store_competitiveness,
+            "listingAuthenticity": emp_res.subscores.reference_price_integrity,
             "referencePriceIntegrity": emp_res.subscores.reference_price_integrity,
         },
         "evidence": {
@@ -163,6 +168,7 @@ def get_product(variant_key: str):
             "marketMinPrice": emp_res.evidence.market_min_price,
             "priceDeltaVsMedianPct": emp_res.evidence.price_delta_vs_median_pct,
             "observationDays": emp_res.evidence.observation_days,
+            "requiredDaysThreshold": 14,
             "distinctStores": emp_res.evidence.distinct_stores,
         },
         "summaryRationale": emp_res.summary_rationale,
@@ -222,7 +228,9 @@ def get_history(variant_key: str, days: int = 90):
         "confidenceScore": emp_res.confidence_score,
         "subscores": {
             "historicalPosition": emp_res.subscores.historical_position,
+            "crossStoreSpread": emp_res.subscores.cross_store_competitiveness,
             "crossStoreCompetitiveness": emp_res.subscores.cross_store_competitiveness,
+            "listingAuthenticity": emp_res.subscores.reference_price_integrity,
             "referencePriceIntegrity": emp_res.subscores.reference_price_integrity,
         },
         "evidence": {
@@ -234,6 +242,7 @@ def get_history(variant_key: str, days: int = 90):
             "marketMinPrice": emp_res.evidence.market_min_price,
             "priceDeltaVsMedianPct": emp_res.evidence.price_delta_vs_median_pct,
             "observationDays": emp_res.evidence.observation_days,
+            "requiredDaysThreshold": 14,
             "distinctStores": emp_res.evidence.distinct_stores,
         },
         "summaryRationale": emp_res.summary_rationale,

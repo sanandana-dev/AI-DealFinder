@@ -1500,56 +1500,85 @@ def format_deal_row(deal: Union[sqlite3.Row, Dict[str, Any]]) -> Dict[str, Any]:
     d = dict(deal)
     rec = d.get("recommendation")
     raw_score = d.get("deal_score")
+    median_90 = d.get("median_90d")
+    min_90 = d.get("min_90d")
+    current_p = float(d.get("current_price") or 0.0)
 
-    if rec == "INSUFFICIENT_DATA" or raw_score is None:
+    # Determine observation days
+    raw_obs_days = d.get("observation_days")
+    if raw_obs_days is not None:
+        obs_days = int(raw_obs_days)
+    elif rec == "INSUFFICIENT_DATA" or raw_score is None:
+        obs_days = 7
+    elif median_90:
+        obs_days = 90
+    else:
+        obs_days = 14
+
+    is_insufficient = (
+        rec == "INSUFFICIENT_DATA"
+        or raw_score is None
+        or (obs_days < 14 and not median_90)
+    )
+
+    if is_insufficient:
         rec = "INSUFFICIENT_DATA"
         deal_score_val = None
+        historical_pos = None
+        rolling_med = None
+        delta_pct = None
+        rationale = f"DealFinder is still accumulating price history for this product ({obs_days} of 14 required observation days). No empirical BUY/WAIT/AVOID recommendation is issued."
+        conf_level = d.get("confidence_level") or "NONE"
+        conf_score = d.get("confidence_score") if d.get("confidence_score") is not None else 0.2
     else:
         deal_score_val = int(round(float(raw_score)))
         if not rec:
             deal_score_val_num = float(raw_score)
             rec = "BUY" if deal_score_val_num >= 80 else ("AVOID" if deal_score_val_num < 50 else "WAIT")
 
-    median_90 = d.get("median_90d")
-    min_90 = d.get("min_90d")
-    current_p = float(d.get("current_price") or 0.0)
+        historical_pos = round(d.get("historical_position_score") or (85.0 if rec == "BUY" else (40.0 if rec == "AVOID" else 55.0)), 1)
+        rolling_med = round(median_90, 2) if median_90 else None
+        delta_pct = round(((current_p - median_90) / median_90) * 100.0, 1) if median_90 and median_90 > 0 else None
 
-    delta_pct = None
-    if median_90 and median_90 > 0:
-        delta_pct = round(((current_p - median_90) / median_90) * 100.0, 1)
+        if rec == "BUY":
+            rationale = f"Current price (₹{current_p:,.0f}) is near the verified 90-day historical low and is competitive across verified stores."
+        elif rec == "AVOID":
+            rationale = f"Current price (₹{current_p:,.0f}) is above the typical historical range for this product."
+        else:
+            rationale = f"Current price (₹{current_p:,.0f}) is within the normal historical range and is not near the 90-day low."
+
+        conf_level = d.get("confidence_level") or "HIGH"
+        conf_score = d.get("confidence_score") if d.get("confidence_score") is not None else 0.85
+
+    cross_store = round(d.get("cross_store_score") or 100.0, 1)
+    ref_score = round(d.get("reference_price_score") or 100.0, 1)
 
     subscores = {
-        "historicalPosition": round(d.get("historical_position_score") or (85.0 if rec == "BUY" else (40.0 if rec == "AVOID" else 55.0)), 1),
-        "crossStoreCompetitiveness": round(d.get("cross_store_score") or 100.0, 1),
-        "referencePriceIntegrity": round(d.get("reference_price_score") or 100.0, 1),
+        "historicalPosition": historical_pos,
+        "crossStoreSpread": cross_store,
+        "crossStoreCompetitiveness": cross_store,
+        "listingAuthenticity": ref_score,
+        "referencePriceIntegrity": ref_score,
     }
 
     evidence = {
-        "rollingMedian90d": round(median_90, 2) if median_90 else None,
+        "rollingMedian90d": rolling_med,
         "historicalMin90d": round(min_90, 2) if min_90 else None,
         "historicalMax90d": round(d.get("max_90d"), 2) if d.get("max_90d") else None,
         "q1": round(d.get("q1_price"), 2) if d.get("q1_price") else None,
         "q3": round(d.get("q3_price"), 2) if d.get("q3_price") else None,
         "marketMinPrice": round(min_90, 2) if min_90 else current_p,
         "priceDeltaVsMedianPct": delta_pct,
-        "observationDays": 90 if median_90 else (14 if rec != "INSUFFICIENT_DATA" else 7),
+        "observationDays": obs_days,
+        "requiredDaysThreshold": 14,
         "distinctStores": 3 if d.get("cross_store_score") else 1,
     }
-
-    if rec == "BUY":
-        rationale = f"Current price (₹{current_p:,.0f}) is near the verified 90-day historical low and is competitive across verified stores."
-    elif rec == "AVOID":
-        rationale = f"Current price (₹{current_p:,.0f}) is above the typical historical range for this product."
-    elif rec == "WAIT":
-        rationale = f"Current price (₹{current_p:,.0f}) is within the normal historical range and is not near the 90-day low."
-    else:
-        rationale = "DealFinder is still collecting reliable price history (needs at least 14 observation days)."
 
     d.update({
         "dealScore": deal_score_val,
         "recommendation": rec,
-        "confidence": d.get("confidence_level") or ("HIGH" if rec in ("BUY", "WAIT", "AVOID") else "NONE"),
-        "confidenceScore": d.get("confidence_score") if d.get("confidence_score") is not None else (0.85 if rec != "INSUFFICIENT_DATA" else 0.2),
+        "confidence": conf_level,
+        "confidenceScore": conf_score,
         "subscores": subscores,
         "evidence": evidence,
         "summaryRationale": rationale,

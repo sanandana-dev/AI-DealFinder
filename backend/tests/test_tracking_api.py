@@ -109,4 +109,29 @@ def test_format_deal_row_empirical_contract():
     assert "evidence" in formatted
     assert formatted["evidence"]["rollingMedian90d"] == 74999.0
     assert formatted["evidence"]["historicalMin90d"] == 67999.0
+    assert formatted["evidence"]["requiredDaysThreshold"] == 14
     assert "summaryRationale" in formatted
+
+
+def test_format_deal_row_cold_product_contract():
+    cold_row = {
+        "id": 102,
+        "variant_key": "aula|f2023 gaming keyboard|none|none|black|none",
+        "product_title": "Aula F2023 Gaming Keyboard",
+        "brand": "Aula",
+        "current_price": 899.0,
+        "mrp": 2999.0,
+        "deal_score": None,
+        "recommendation": "INSUFFICIENT_DATA",
+        "observation_days": 4,
+        "median_90d": None,
+        "min_90d": None,
+    }
+    formatted = db.format_deal_row(cold_row)
+    assert formatted["dealScore"] is None
+    assert formatted["recommendation"] == "INSUFFICIENT_DATA"
+    assert formatted["subscores"]["historicalPosition"] is None
+    assert formatted["evidence"]["requiredDaysThreshold"] == 14
+    assert formatted["evidence"]["rollingMedian90d"] is None
+    assert formatted["evidence"]["observationDays"] == 4
+    assert formatted["recommendation"] != "WAIT"

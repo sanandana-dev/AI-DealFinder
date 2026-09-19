@@ -57,7 +57,7 @@ def clears_alert_threshold(scored: ScoredOffer) -> bool:
     discount_pct = scored.fake_discount.advertised_discount_pct or 0.0
     if discount_pct >= settings.min_discount_pct_for_alert:
         return True
-    if scored.deal_score >= settings.min_deal_score_for_alert:
+    if scored.deal_score is not None and scored.deal_score >= settings.min_deal_score_for_alert:
         return True
     return False
 
@@ -155,5 +155,5 @@ def deals_ready_to_broadcast(results: List[VariantResult]) -> List[VariantResult
     """
     alertable = select_alertable_results(results)
     fresh = drop_already_seen(alertable)
-    fresh.sort(key=lambda r: r.best_offer.deal_score, reverse=True)
+    fresh.sort(key=lambda r: r.best_offer.deal_score if r.best_offer.deal_score is not None else -1.0, reverse=True)
     return fresh[: settings.max_deals_per_broadcast]

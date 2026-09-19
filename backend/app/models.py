@@ -190,7 +190,7 @@ class ScoredOffer(BaseModel):
     history: HistoryStats
     fake_discount: FakeDiscountFlag
     confidence: ConfidenceBreakdown
-    deal_score: float
+    deal_score: Optional[float] = None
     verdict: DealVerdict
     explanation: str
     recommendation: Optional[str] = None
@@ -258,7 +258,7 @@ class UnifiedProductItem(BaseModel):
     availability: str = "in_stock"
     rating: Optional[float] = None
     reviews: Optional[int] = None
-    deal_score: float = 0.0
+    deal_score: Optional[float] = None
     price_confidence: float = 0.0
     last_checked: str
     source: str

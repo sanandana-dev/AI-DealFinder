@@ -57,9 +57,11 @@ class DealRecommendation(str, Enum):
 
 
 class ComponentSubscores(BaseModel):
-    historical_position: float
-    cross_store_competitiveness: float
-    reference_price_integrity: float
+    historical_position: Optional[float] = None
+    cross_store_competitiveness: Optional[float] = None
+    reference_price_integrity: Optional[float] = None
+    cross_store_spread: Optional[float] = None
+    listing_authenticity: Optional[float] = None
 
 
 class EmpiricalEvidence(BaseModel):
@@ -72,6 +74,7 @@ class EmpiricalEvidence(BaseModel):
     price_delta_vs_median_pct: Optional[float] = None
     observation_days: int = 0
     distinct_stores: int = 0
+    required_days_threshold: int = MIN_OBSERVATION_DAYS
 
 
 class EmpiricalDealScoreResult(BaseModel):
@@ -270,9 +273,10 @@ def build_summary_rationale(
     """Build factual, non-marketing explainable rationale."""
     if recommendation == DealRecommendation.INSUFFICIENT_DATA:
         return (
-            f"We're still collecting reliable price history for this product "
-            f"({observation_days} / {MIN_OBSERVATION_DAYS} observation days). "
-            f"Not enough reliable historical observations are available to make a recommendation."
+            f"DealFinder is still accumulating price history for this product "
+            f"({observation_days} of {MIN_OBSERVATION_DAYS} required observation days). "
+            f"Not enough reliable historical observations are available to make a recommendation. "
+            f"No empirical BUY/WAIT/AVOID recommendation is issued."
         )
 
     if recommendation == DealRecommendation.BUY:
@@ -378,8 +382,23 @@ def evaluate_empirical_deal_score(
     if is_insufficient:
         recommendation = DealRecommendation.INSUFFICIENT_DATA
         final_deal_score: Optional[int] = None
+        h_pos_val: Optional[float] = None
+        median_ev = None
+        min_ev = None
+        max_ev = None
+        q1_ev = None
+        q3_ev = None
+        delta_vs_median = None
     else:
         final_deal_score = raw_deal_score
+        h_pos_val = round(h_score, 1)
+        median_ev = round(median_90d, 2) if median_90d > 0 else None
+        min_ev = round(min_90d, 2) if min_90d > 0 else None
+        max_ev = round(max_90d, 2) if max_90d > 0 else None
+        q1_ev = round(q1, 2) if q1 > 0 else None
+        q3_ev = round(q3, 2) if q3 > 0 else None
+        delta_vs_median = round(((current_price - median_90d) / median_90d) * 100.0, 1) if median_90d > 0 else None
+
         # BUY: dealScore >= 80 AND currentPrice <= historicalMin90d * 1.03
         if final_deal_score >= DEAL_SCORE_BUY_THRESHOLD and current_price <= (min_90d * BUY_DISTANCE_FROM_MIN + EPSILON):
             recommendation = DealRecommendation.BUY
@@ -389,27 +408,25 @@ def evaluate_empirical_deal_score(
         else:
             recommendation = DealRecommendation.WAIT
 
-    # Price delta vs median pct
-    delta_vs_median = None
-    if median_90d > 0:
-        delta_vs_median = round(((current_price - median_90d) / median_90d) * 100.0, 1)
-
     evidence = EmpiricalEvidence(
-        rolling_median_90d=round(median_90d, 2) if median_90d > 0 else None,
-        historical_min_90d=round(min_90d, 2) if min_90d > 0 else None,
-        historical_max_90d=round(max_90d, 2) if max_90d > 0 else None,
-        q1=round(q1, 2) if q1 > 0 else None,
-        q3=round(q3, 2) if q3 > 0 else None,
+        rolling_median_90d=median_ev,
+        historical_min_90d=min_ev,
+        historical_max_90d=max_ev,
+        q1=q1_ev,
+        q3=q3_ev,
         market_min_price=round(market_min, 2) if (market_min is not None and market_min > 0) else None,
         price_delta_vs_median_pct=delta_vs_median,
         observation_days=observation_days,
         distinct_stores=total_stores_count,
+        required_days_threshold=MIN_OBSERVATION_DAYS,
     )
 
     subscores = ComponentSubscores(
-        historical_position=round(h_score, 1),
-        cross_store_competitiveness=round(m_score, 1),
-        reference_price_integrity=round(r_score, 1),
+        historical_position=h_pos_val,
+        cross_store_competitiveness=round(m_score, 1) if m_score is not None else None,
+        reference_price_integrity=round(r_score, 1) if r_score is not None else None,
+        cross_store_spread=round(m_score, 1) if m_score is not None else None,
+        listing_authenticity=round(r_score, 1) if r_score is not None else None,
     )
 
     summary_rationale = build_summary_rationale(

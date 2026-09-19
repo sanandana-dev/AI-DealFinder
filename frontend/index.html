@@ -968,7 +968,7 @@
       color: #F87171;
       border: 1px solid rgba(239, 68, 68, 0.4);
     }
-    .rec-insufficient {
+    .rec-insufficient, .rec-warming {
       background: rgba(148, 163, 184, 0.14);
       color: #94A3B8;
       border: 1px solid rgba(148, 163, 184, 0.3);
@@ -1916,15 +1916,23 @@
     // Component: Render Evidence-Based Deal Card
     function renderDealCard(deal) {
       const rawRec = deal.recommendation || (deal.verdict ? deal.verdict.toUpperCase() : null);
-      const isInsufficient = rawRec === "INSUFFICIENT_DATA" || (deal.deal_score === null && deal.dealScore === null);
+      const scoreVal = deal.deal_score != null ? deal.deal_score : (deal.dealScore != null ? deal.dealScore : null);
+      const obsDays = (deal.evidence && deal.evidence.observationDays) || deal.observation_days || 0;
+      const reqDays = (deal.evidence && deal.evidence.requiredDaysThreshold) || 14;
+      const median90d = (deal.evidence && deal.evidence.rollingMedian90d) || deal.median_90d;
+      const floor90d = (deal.evidence && deal.evidence.historicalMin90d) || deal.min_90d;
+      const currentPrice = deal.current_price || 0;
+
+      // Epistemic condition decoupling: cold products lack historical evidence
+      const isInsufficient = rawRec === "INSUFFICIENT_DATA" || rawRec === "HISTORY_WARMING" || rawRec === "DATA_WARMING" || (scoreVal === null) || (obsDays < reqDays && !median90d);
       
-      const score = isInsufficient ? null : Math.round(deal.deal_score != null ? deal.deal_score : (deal.dealScore != null ? deal.dealScore : 0));
+      const score = isInsufficient ? null : Math.round(scoreVal);
       const scoreClass = isInsufficient ? "score-insufficient" : getScoreClass(score);
 
-      // Recommendation badge (BUY NOW, WAIT, AVOID, DATA WARMING)
+      // Recommendation badge (BUY NOW, WAIT, AVOID, HISTORY WARMING)
       let recBadgeHtml = "";
       if (isInsufficient) {
-        recBadgeHtml = `<span class="rec-badge rec-insufficient" title="DealFinder does not have enough price history yet">ℹ️ DATA WARMING</span>`;
+        recBadgeHtml = `<span class="rec-badge rec-warming" title="DealFinder is accumulating price history (needs at least 14 observation days)">ℹ️ HISTORY WARMING</span>`;
       } else if (rawRec === "BUY" || (!rawRec && score >= 80)) {
         recBadgeHtml = `<span class="rec-badge rec-buy" title="Historically attractive price based on 90-day observations">🟢 BUY NOW</span>`;
       } else if (rawRec === "AVOID" || (!rawRec && score < 50)) {
@@ -1984,7 +1992,7 @@
 
       let signalHtml = "";
       if (isInsufficient || !median90d) {
-        signalHtml = `<span class="historical-signal-chip signal-warming">⏳ Needs 14d baseline (${obsDays}/14 days)</span>`;
+        signalHtml = `<span class="historical-signal-chip signal-warming">⏳ Baseline warming (${obsDays}/${reqDays} days)</span>`;
       } else {
         const deltaPct = Math.round(((currentPrice - median90d) / median90d) * 100);
         if (deltaPct < 0) {
@@ -2000,10 +2008,11 @@
       const defaultTarget = floor90d ? Math.round(floor90d) : Math.round(currentPrice * 0.95);
 
       // Subscores for Progressive Disclosure
-      const subscores = deal.subscores || {
-        historicalPosition: deal.historical_position_score || (score ? Math.min(100, Math.round(score * 1.05)) : 50),
-        crossStoreCompetitiveness: deal.cross_store_score || (deal.competitors_count > 0 ? 85 : null),
-        referencePriceIntegrity: deal.reference_price_score || (deal.is_suspicious_discount ? 40 : 95),
+      const rawSub = deal.subscores || {};
+      const subscores = {
+        historicalPosition: rawSub.historicalPosition != null ? rawSub.historicalPosition : (deal.historical_position_score != null ? deal.historical_position_score : (isInsufficient ? null : 50)),
+        crossStoreCompetitiveness: rawSub.crossStoreCompetitiveness != null ? rawSub.crossStoreCompetitiveness : (rawSub.crossStoreSpread != null ? rawSub.crossStoreSpread : (deal.cross_store_score || (deal.competitors_count > 0 ? 85 : null))),
+        referencePriceIntegrity: rawSub.referencePriceIntegrity != null ? rawSub.referencePriceIntegrity : (rawSub.listingAuthenticity != null ? rawSub.listingAuthenticity : (deal.reference_price_score || (deal.is_suspicious_discount ? 40 : 95))),
       };
 
       const hasCrossStoreData = (deal.evidence && deal.evidence.distinctStores > 1) || (deal.competitors_count > 0);
@@ -2037,7 +2046,7 @@
             <div class="empirical-price-baselines">
               <div class="baseline-item">
                 <span>90-Day Empirical Median:</span>
-                <strong>${median90d ? fmtINR(median90d) : "Data warming"}</strong>
+                <strong>${median90d ? fmtINR(median90d) : `Baseline warming (${obsDays}/${reqDays} days)`}</strong>
               </div>
               <div class="baseline-item">
                 <span>Historical Floor:</span>
@@ -2055,7 +2064,8 @@
             <div>
               <span style="font-size: 11px; color: var(--text-muted);">Deal Score</span>
               ${isInsufficient ? `
-                <div class="card-score-val score-warming">Data Warming</div>
+                <div class="card-score-val score-warming" title="No score assigned until 14 days of history are observed">History Warming</div>
+                <div style="font-size: 10px; color: var(--text-dim); margin-top: 2px;">${obsDays} of ${reqDays} days observed</div>
               ` : `
                 <div class="card-score-val">${score} <span style="font-size: 11px; color: var(--text-dim); font-weight: normal;">/ 100</span></div>
               `}
@@ -2079,9 +2089,9 @@
               <div class="subscore-item">
                 <div class="subscore-header">
                   <span>Historical Price Position (50%)</span>
-                  <strong>${Math.round(subscores.historicalPosition || 0)} / 100</strong>
+                  <strong>${subscores.historicalPosition != null ? `${Math.round(subscores.historicalPosition)} / 100` : "Warming (needs 14d)"}</strong>
                 </div>
-                <div class="progress-track"><div class="progress-fill ${getScoreClass(subscores.historicalPosition)}" style="width: ${Math.min(100, Math.max(5, subscores.historicalPosition || 0))}%"></div></div>
+                <div class="progress-track"><div class="progress-fill ${subscores.historicalPosition != null ? getScoreClass(subscores.historicalPosition) : 'score-insufficient'}" style="width: ${subscores.historicalPosition != null ? Math.min(100, Math.max(5, subscores.historicalPosition)) : 10}%"></div></div>
               </div>
 
               <!-- Subscore 2: Cross-Store Competitiveness (30%) -->
@@ -2160,12 +2170,19 @@
       const allOffers = r.all_offers || (bestOffer ? [{ offer: bestOffer }] : []);
 
       const rawRec = r.recommendation || best.recommendation || (best.verdict ? best.verdict.toUpperCase() : null);
-      const isInsufficient = rawRec === "INSUFFICIENT_DATA" || (best.deal_score === null && r.deal_score === null);
-      const score = isInsufficient ? null : Math.round(r.deal_score != null ? r.deal_score : (best.deal_score || 0));
+      const scoreVal = r.deal_score != null ? r.deal_score : (best.deal_score != null ? best.deal_score : null);
+      const ev = (best && best.evidence) || {};
+      const median90d = ev.rolling_median_90d || ev.rollingMedian90d;
+      const floor90d = ev.historical_min_90d || ev.historicalMin90d;
+      const obsDays = ev.observation_days || ev.observationDays || 0;
+      const reqDays = ev.required_days_threshold || ev.requiredDaysThreshold || 14;
+
+      const isInsufficient = rawRec === "INSUFFICIENT_DATA" || rawRec === "HISTORY_WARMING" || rawRec === "DATA_WARMING" || (scoreVal === null) || (obsDays < reqDays && !median90d);
+      const score = isInsufficient ? null : Math.round(scoreVal);
 
       let recBadgeHtml = "";
       if (isInsufficient) {
-        recBadgeHtml = `<span class="rec-badge rec-insufficient" title="DealFinder does not have enough price history yet">ℹ️ DATA WARMING</span>`;
+        recBadgeHtml = `<span class="rec-badge rec-warming" title="DealFinder is accumulating price history (needs at least 14 observation days)">ℹ️ HISTORY WARMING</span>`;
       } else if (rawRec === "BUY" || (!rawRec && score >= 80)) {
         recBadgeHtml = `<span class="rec-badge rec-buy" title="Historically attractive price based on 90-day observations">🟢 BUY NOW</span>`;
       } else if (rawRec === "AVOID" || (!rawRec && score < 50)) {
@@ -2230,7 +2247,7 @@
 
       let signalHtml = "";
       if (isInsufficient || !median90d) {
-        signalHtml = `<span class="historical-signal-chip signal-warming">⏳ Needs 14d baseline (${obsDays}/14 days)</span>`;
+        signalHtml = `<span class="historical-signal-chip signal-warming">⏳ Baseline warming (${obsDays}/${reqDays} days)</span>`;
       } else {
         const deltaPct = Math.round(((bestPrice - median90d) / median90d) * 100);
         if (deltaPct < 0) {
@@ -2246,9 +2263,9 @@
 
       // Subscores
       const sub = (best && best.subscores) || {};
-      const subHistorical = sub.historical_position != null ? sub.historical_position : (sub.historicalPosition != null ? sub.historicalPosition : 50);
-      const subCross = sub.cross_store_competitiveness != null ? sub.cross_store_competitiveness : (sub.crossStoreCompetitiveness != null ? sub.crossStoreCompetitiveness : null);
-      const subRef = sub.reference_price_integrity != null ? sub.reference_price_integrity : (sub.referencePriceIntegrity != null ? sub.referencePriceIntegrity : 100);
+      const subHistorical = sub.historical_position != null ? sub.historical_position : (sub.historicalPosition != null ? sub.historicalPosition : (isInsufficient ? null : 50));
+      const subCross = sub.cross_store_competitiveness != null ? sub.cross_store_competitiveness : (sub.crossStoreCompetitiveness != null ? sub.crossStoreCompetitiveness : (sub.crossStoreSpread != null ? sub.crossStoreSpread : null));
+      const subRef = sub.reference_price_integrity != null ? sub.reference_price_integrity : (sub.referencePriceIntegrity != null ? sub.referencePriceIntegrity : (sub.listingAuthenticity != null ? sub.listingAuthenticity : 100));
 
       const hasCrossStoreData = allOffers.length > 1 || (ev.distinct_stores > 1);
       const crossStoreLabel = hasCrossStoreData ? `${Math.round(subCross || 0)} / 100` : "Unavailable";
@@ -2309,7 +2326,7 @@
             <div class="empirical-price-baselines">
               <div class="baseline-item">
                 <span>90-Day Empirical Median:</span>
-                <strong>${median90d ? fmtINR(median90d) : "Data warming"}</strong>
+                <strong>${median90d ? fmtINR(median90d) : `Baseline warming (${obsDays}/${reqDays} days)`}</strong>
               </div>
               <div class="baseline-item">
                 <span>Historical Floor:</span>
@@ -2327,7 +2344,8 @@
             <div>
               <span style="font-size: 11px; color: var(--text-muted);">Deal Score</span>
               ${isInsufficient ? `
-                <div class="card-score-val score-warming">Data Warming</div>
+                <div class="card-score-val score-warming" title="No score assigned until 14 days of history are observed">History Warming</div>
+                <div style="font-size: 10px; color: var(--text-dim); margin-top: 2px;">${obsDays} of ${reqDays} days observed</div>
               ` : `
                 <div class="card-score-val">${score} <span style="font-size: 11px; color: var(--text-dim); font-weight: normal;">/ 100</span></div>
               `}
@@ -2351,9 +2369,9 @@
               <div class="subscore-item">
                 <div class="subscore-header">
                   <span>Historical Price Position (50%)</span>
-                  <strong>${Math.round(subHistorical)} / 100</strong>
+                  <strong>${subHistorical != null ? `${Math.round(subHistorical)} / 100` : "Warming (needs 14d)"}</strong>
                 </div>
-                <div class="progress-track"><div class="progress-fill ${getScoreClass(subHistorical)}" style="width: ${Math.min(100, Math.max(5, subHistorical))}%"></div></div>
+                <div class="progress-track"><div class="progress-fill ${subHistorical != null ? getScoreClass(subHistorical) : 'score-insufficient'}" style="width: ${subHistorical != null ? Math.min(100, Math.max(5, subHistorical)) : 10}%"></div></div>
               </div>
 
               <!-- Subscore 2: Cross-Store Competitiveness (30%) -->

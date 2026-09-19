@@ -154,8 +154,10 @@ class UnifiedProductSearchService:
             checked_time = _fmt_time_checked(best.offer.checked_at.isoformat() if hasattr(best.offer.checked_at, "isoformat") else str(best.offer.checked_at))
             lines.append(f"⏱ <b>Checked:</b> {checked_time}")
 
-            if best.deal_score > 0:
+            if best.deal_score is not None and best.deal_score > 0:
                 lines.append(f"⭐ <b>Deal Score:</b> {best.deal_score:.0f}/100")
+            elif best.deal_score is None:
+                lines.append("⭐ <b>Deal Score:</b> History Warming")
 
             markup = offer_keyboard(vr, max_buttons=max_stores_per_product)
             cards.append(("\n".join(lines), markup))

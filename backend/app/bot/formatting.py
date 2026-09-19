@@ -41,9 +41,10 @@ def format_deal_card(result: VariantResult) -> str:
     best = result.best_offer
     offer = best.offer
 
+    score_str = f"{best.deal_score:.0f}/100" if best.deal_score is not None else "History Warming"
     lines = [
         f"<b>{escape(result.canonical_title)}</b>",
-        f"{VERDICT_EMOJI[best.verdict]} <b>{VERDICT_LABEL[best.verdict]}</b>  ·  {best.deal_score:.0f}/100",
+        f"{VERDICT_EMOJI[best.verdict]} <b>{VERDICT_LABEL[best.verdict]}</b>  ·  {score_str}",
         "",
         f"💰 <b>{_fmt_inr(offer.final_price)}</b>" + (f"  <s>{_fmt_inr(offer.mrp)}</s>" if offer.mrp else ""),
         f"🏪 {escape(offer.store_name)} · {result.total_offers} store{'s' if result.total_offers != 1 else ''} compared",
@@ -217,7 +218,7 @@ def format_category_deals(category_title: str, deals: list) -> str:
         title = escape(item.get('product_title', 'Product'))
         store = escape(item.get('store_name', 'Store'))
         url = item.get('affiliate_url') or item.get('url', '#')
-        score = f"Score: {item.get('deal_score', 0):.0f}/100"
+        score = f"Score: {item.get('deal_score'):.0f}/100" if item.get('deal_score') is not None else "Score: History Warming"
         lines.append(f"{i}. <a href=\"{url}\"><b>{title}</b></a>")
         lines.append(f"   {price} {mrp} {disc} · {store} · {score}\n")
     return "\n".join(lines)
