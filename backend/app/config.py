@@ -30,6 +30,7 @@ class Settings(BaseSettings):
     desidime_min_interval_seconds: float = 5.0
 
     # --- Automated Scheduler ---
+    run_scheduler: bool = True
     deal_scan_interval_minutes: int = 10  # interval between automated discovery scans (changed from 20 to 10)
     daily_scan_hour: int = 9
     daily_scan_minute: int = 0

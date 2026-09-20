@@ -18,26 +18,49 @@ from .models import SchedulerStatus, SearchResponse, VariantResult
 from .pricing import compute_history_stats
 
 import urllib.parse
-from contextlib import asynccontextmanager
 from fastapi import Header
 from pydantic import BaseModel
-
-@asynccontextmanager
-async def lifespan(app: FastAPI):
-    # Initialize SQLite database and migrations
-    db.init_db()
-    # Start background deal discovery scheduler
-    from .services.scheduler import start_app_scheduler, stop_app_scheduler
-    start_app_scheduler()
-    yield
-    stop_app_scheduler()
+from .config import settings
 
 app = FastAPI(
     title="DealFinder API",
     description="Search engine focused on finding genuinely-verified best deals across stores.",
     version="0.1.0",
-    lifespan=lifespan,
 )
+
+
+@app.on_event("startup")
+async def _startup():
+    db.init_db()
+    if settings.run_scheduler:
+        if getattr(app.state, "scheduler", None) is None:
+            bot_or_none = None
+            if settings.telegram_bot_token:
+                try:
+                    from telegram import Bot
+                    bot_or_none = Bot(token=settings.telegram_bot_token)
+                except (ImportError, ModuleNotFoundError):
+                    bot_or_none = None
+
+            from .services.scheduler import build_scheduler
+            import app.services.scheduler as scheduler_module
+            scheduler = build_scheduler(bot_or_none)
+            scheduler.start()
+            app.state.scheduler = scheduler
+            scheduler_module._scheduler_instance = scheduler
+
+
+@app.on_event("shutdown")
+async def _shutdown():
+    scheduler = getattr(app.state, "scheduler", None)
+    if scheduler is not None:
+        try:
+            scheduler.shutdown()
+        except Exception:
+            pass
+        app.state.scheduler = None
+        import app.services.scheduler as scheduler_module
+        scheduler_module._scheduler_instance = None
 
 origins = [
     "https://isroot.in",
