@@ -28,7 +28,9 @@ CREATE TABLE IF NOT EXISTS price_history (
     store_id TEXT NOT NULL,
     price REAL NOT NULL,
     mrp REAL,
-    observed_at TEXT NOT NULL
+    observed_at TEXT NOT NULL,
+    product_id TEXT,
+    timestamp TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_history_variant ON price_history(variant_key, observed_at);
 
@@ -201,22 +203,39 @@ CREATE INDEX IF NOT EXISTS idx_tg_users_last_seen ON telegram_users(last_seen_at
 -- Price alerts & tracking rules (Step 4)
 CREATE TABLE IF NOT EXISTS price_alerts (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
+    session_id TEXT NOT NULL DEFAULT 'default',
     variant_key TEXT NOT NULL,
     product_title TEXT NOT NULL,
     target_price REAL NOT NULL,
     current_price REAL NOT NULL,
     store_id TEXT,
     created_at TEXT NOT NULL,
+    last_alerted_at TEXT,
     status TEXT DEFAULT 'active'
 );
 CREATE INDEX IF NOT EXISTS idx_alerts_variant ON price_alerts(variant_key);
+
+CREATE TABLE IF NOT EXISTS watchlist (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    session_id TEXT NOT NULL DEFAULT 'default',
+    product_id TEXT NOT NULL,
+    variant_key TEXT,
+    target_price REAL,
+    current_price REAL,
+    created_at TEXT NOT NULL,
+    last_alerted_at TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_watchlist_lookup ON watchlist(session_id, product_id);
 """
 
 
 
 def get_conn() -> sqlite3.Connection:
-    conn = sqlite3.connect(DB_PATH, check_same_thread=False)
+    conn = sqlite3.connect(DB_PATH, timeout=10.0, check_same_thread=False)
     conn.row_factory = sqlite3.Row
+    conn.execute("PRAGMA journal_mode = WAL;")
+    conn.execute("PRAGMA busy_timeout = 5000;")
+    conn.execute("PRAGMA foreign_keys = ON;")
     return conn
 
 
@@ -258,6 +277,24 @@ def init_db() -> None:
     with _lock:
         conn = get_conn()
         try:
+            # Check/add columns to price_history before executing schema
+            cur_hist = conn.execute("PRAGMA table_info(price_history)")
+            existing_hist_cols = {row["name"] for row in cur_hist.fetchall()}
+            if existing_hist_cols:
+                if "product_id" not in existing_hist_cols:
+                    conn.execute("ALTER TABLE price_history ADD COLUMN product_id TEXT")
+                if "timestamp" not in existing_hist_cols:
+                    conn.execute("ALTER TABLE price_history ADD COLUMN timestamp TEXT")
+
+            # Check/add columns to price_alerts before executing schema
+            cur_alerts = conn.execute("PRAGMA table_info(price_alerts)")
+            existing_alert_cols = {row["name"] for row in cur_alerts.fetchall()}
+            if existing_alert_cols:
+                if "session_id" not in existing_alert_cols:
+                    conn.execute("ALTER TABLE price_alerts ADD COLUMN session_id TEXT NOT NULL DEFAULT 'default'")
+                if "last_alerted_at" not in existing_alert_cols:
+                    conn.execute("ALTER TABLE price_alerts ADD COLUMN last_alerted_at TEXT")
+
             conn.executescript(SCHEMA)
             # Check/add columns to deals if migrating from earlier schema
             cur = conn.execute("PRAGMA table_info(deals)")
@@ -301,6 +338,22 @@ def init_db() -> None:
                 if col_name not in existing_prod_cols:
                     conn.execute(f"ALTER TABLE products ADD COLUMN {col_name} {col_type}")
 
+            # Check/add columns to price_history
+            cur_hist = conn.execute("PRAGMA table_info(price_history)")
+            existing_hist_cols = {row["name"] for row in cur_hist.fetchall()}
+            if "product_id" not in existing_hist_cols:
+                conn.execute("ALTER TABLE price_history ADD COLUMN product_id TEXT")
+            if "timestamp" not in existing_hist_cols:
+                conn.execute("ALTER TABLE price_history ADD COLUMN timestamp TEXT")
+
+            # Check/add columns to price_alerts
+            cur_alerts = conn.execute("PRAGMA table_info(price_alerts)")
+            existing_alert_cols = {row["name"] for row in cur_alerts.fetchall()}
+            if "session_id" not in existing_alert_cols:
+                conn.execute("ALTER TABLE price_alerts ADD COLUMN session_id TEXT NOT NULL DEFAULT 'default'")
+            if "last_alerted_at" not in existing_alert_cols:
+                conn.execute("ALTER TABLE price_alerts ADD COLUMN last_alerted_at TEXT")
+
             conn.execute("CREATE INDEX IF NOT EXISTS idx_deals_category ON deals(category)")
             conn.execute("CREATE INDEX IF NOT EXISTS idx_deals_score_discount ON deals(deal_score DESC, verified_discount_pct DESC)")
             conn.execute("CREATE INDEX IF NOT EXISTS idx_deals_discounts ON deals(verified_discount_pct, displayed_discount_pct)")
@@ -308,8 +361,10 @@ def init_db() -> None:
             conn.execute("CREATE INDEX IF NOT EXISTS idx_deals_price ON deals(current_price)")
             conn.execute("CREATE INDEX IF NOT EXISTS idx_deals_recommendation ON deals(recommendation)")
             conn.execute("CREATE INDEX IF NOT EXISTS idx_offers_product_price ON offers(product_id, current_price ASC)")
-            conn.execute("CREATE TABLE IF NOT EXISTS price_alerts (id INTEGER PRIMARY KEY AUTOINCREMENT, variant_key TEXT NOT NULL, product_title TEXT NOT NULL, target_price REAL NOT NULL, current_price REAL NOT NULL, store_id TEXT, created_at TEXT NOT NULL, status TEXT DEFAULT 'active')")
-            conn.execute("CREATE INDEX IF NOT EXISTS idx_alerts_variant ON price_alerts(variant_key)")
+            conn.execute("CREATE INDEX IF NOT EXISTS idx_price_history_pid_time ON price_history(product_id, timestamp DESC)")
+            conn.execute("CREATE INDEX IF NOT EXISTS idx_products_cat_score ON products(category, deal_score)")
+            conn.execute("CREATE INDEX IF NOT EXISTS idx_price_alerts_lookup ON price_alerts(session_id, variant_key)")
+            conn.execute("CREATE INDEX IF NOT EXISTS idx_watchlist_lookup ON watchlist(session_id, product_id)")
             conn.commit()
 
         finally:
@@ -322,9 +377,10 @@ def record_price_observation(variant_key: str, store_id: str, price: float, mrp:
     with _lock:
         conn = get_conn()
         try:
+            iso_ts = observed_at.isoformat()
             conn.execute(
-                "INSERT INTO price_history (variant_key, store_id, price, mrp, observed_at) VALUES (?, ?, ?, ?, ?)",
-                (variant_key, store_id, price, mrp, observed_at.isoformat()),
+                "INSERT INTO price_history (variant_key, store_id, price, mrp, observed_at, product_id, timestamp) VALUES (?, ?, ?, ?, ?, ?, ?)",
+                (variant_key, store_id, price, mrp, iso_ts, variant_key, iso_ts),
             )
             conn.commit()
         finally:
@@ -1424,23 +1480,35 @@ def create_price_alert(
     target_price: float,
     current_price: float,
     store_id: Optional[str] = None,
+    session_id: str = "default",
 ) -> Dict[str, Any]:
-    """Store or update a verified price alert for a product variant."""
+    """Store or update a verified price alert for a product variant and session."""
     now_iso = datetime.now(timezone.utc).isoformat()
+    session_id = session_id or "default"
     with _lock:
         conn = get_conn()
         try:
-            conn.execute("DELETE FROM price_alerts WHERE variant_key = ?", (variant_key,))
+            conn.execute("DELETE FROM price_alerts WHERE variant_key = ? AND session_id = ?", (variant_key, session_id))
             cur = conn.execute(
                 """
-                INSERT INTO price_alerts (variant_key, product_title, target_price, current_price, store_id, created_at, status)
-                VALUES (?, ?, ?, ?, ?, ?, 'active')
+                INSERT INTO price_alerts (session_id, variant_key, product_title, target_price, current_price, store_id, created_at, status)
+                VALUES (?, ?, ?, ?, ?, ?, ?, 'active')
                 """,
-                (variant_key, product_title, float(target_price), float(current_price), store_id, now_iso),
+                (session_id, variant_key, product_title, float(target_price), float(current_price), store_id, now_iso),
+            )
+            # Also mirror into watchlist table
+            conn.execute("DELETE FROM watchlist WHERE variant_key = ? AND session_id = ?", (variant_key, session_id))
+            conn.execute(
+                """
+                INSERT INTO watchlist (session_id, product_id, variant_key, target_price, current_price, created_at)
+                VALUES (?, ?, ?, ?, ?, ?)
+                """,
+                (session_id, variant_key, variant_key, float(target_price), float(current_price), now_iso),
             )
             conn.commit()
             return {
                 "id": cur.lastrowid,
+                "session_id": session_id,
                 "variant_key": variant_key,
                 "product_title": product_title,
                 "target_price": float(target_price),
@@ -1453,14 +1521,15 @@ def create_price_alert(
             conn.close()
 
 
-def get_price_alert(variant_key: str) -> Optional[Dict[str, Any]]:
-    """Retrieve active price alert for a variant if one exists."""
+def get_price_alert(variant_key: str, session_id: str = "default") -> Optional[Dict[str, Any]]:
+    """Retrieve active price alert for a variant and session if one exists."""
+    session_id = session_id or "default"
     with _lock:
         conn = get_conn()
         try:
             cur = conn.execute(
-                "SELECT * FROM price_alerts WHERE variant_key = ? AND status = 'active' ORDER BY id DESC LIMIT 1",
-                (variant_key,),
+                "SELECT * FROM price_alerts WHERE variant_key = ? AND session_id = ? AND status = 'active' ORDER BY id DESC LIMIT 1",
+                (variant_key, session_id),
             )
             row = cur.fetchone()
             return dict(row) if row else None
@@ -1468,25 +1537,42 @@ def get_price_alert(variant_key: str) -> Optional[Dict[str, Any]]:
             conn.close()
 
 
-def get_all_price_alerts() -> List[Dict[str, Any]]:
-    """Retrieve all active price alerts."""
+def get_all_price_alerts(session_id: Optional[str] = None) -> List[Dict[str, Any]]:
+    """Retrieve all active price alerts, optionally scoped by session."""
     with _lock:
         conn = get_conn()
         try:
-            cur = conn.execute("SELECT * FROM price_alerts WHERE status = 'active' ORDER BY created_at DESC")
+            if session_id:
+                cur = conn.execute("SELECT * FROM price_alerts WHERE session_id = ? AND status = 'active' ORDER BY created_at DESC", (session_id,))
+            else:
+                cur = conn.execute("SELECT * FROM price_alerts WHERE status = 'active' ORDER BY created_at DESC")
             return [dict(r) for r in cur.fetchall()]
         finally:
             conn.close()
 
 
-def delete_price_alert(variant_key: str) -> bool:
-    """Remove a price tracking rule."""
+def delete_price_alert(variant_key: str, session_id: str = "default") -> bool:
+    """Remove a price tracking rule for a given session."""
+    session_id = session_id or "default"
     with _lock:
         conn = get_conn()
         try:
-            cur = conn.execute("DELETE FROM price_alerts WHERE variant_key = ?", (variant_key,))
+            cur = conn.execute("DELETE FROM price_alerts WHERE variant_key = ? AND session_id = ?", (variant_key, session_id))
+            conn.execute("DELETE FROM watchlist WHERE variant_key = ? AND session_id = ?", (variant_key, session_id))
             conn.commit()
             return cur.rowcount > 0
+        finally:
+            conn.close()
+
+
+def update_price_alert_last_alerted_at(alert_id: int, last_alerted_at: Optional[str] = None) -> None:
+    """Update last_alerted_at timestamp for alert cooldown tracking."""
+    ts = last_alerted_at or datetime.now(timezone.utc).isoformat()
+    with _lock:
+        conn = get_conn()
+        try:
+            conn.execute("UPDATE price_alerts SET last_alerted_at = ? WHERE id = ?", (ts, alert_id))
+            conn.commit()
         finally:
             conn.close()
 

@@ -1605,12 +1605,42 @@
     let chartInstance = null;
     let autoRefreshTimer = null;
 
-    // Robust fetch wrapper with AbortController timeout (12s default)
+    // DOM-Based XSS Prevention Text Escaper
+    function escapeHTML(str) {
+      if (!str) return '';
+      return String(str).replace(/[&<>'"]/g, tag => ({
+        '&': '&amp;',
+        '<': '&lt;',
+        '>': '&gt;',
+        "'": '&#39;',
+        '"': '&quot;'
+      }[tag] || tag));
+    }
+
+    // Anonymous Session Scoping for Watchlist / Tracking
+    function getSessionId() {
+      try {
+        let sid = localStorage.getItem('dealfinder_session_id');
+        if (!sid) {
+          sid = 'sess_' + Math.random().toString(36).substring(2, 15) + '_' + Date.now().toString(36);
+          localStorage.setItem('dealfinder_session_id', sid);
+        }
+        return sid;
+      } catch (e) {
+        return 'default';
+      }
+    }
+
+    // Robust fetch wrapper with AbortController timeout (12s default) and X-Session-ID header
     async function fetchWithTimeout(url, options = {}, timeoutMs = 12000) {
       const controller = new AbortController();
       const timer = setTimeout(() => controller.abort(), timeoutMs);
+      const headers = {
+        'X-Session-ID': getSessionId(),
+        ...(options.headers || {}),
+      };
       try {
-        const res = await fetch(url, { ...options, signal: controller.signal });
+        const res = await fetch(url, { ...options, headers, signal: controller.signal });
         clearTimeout(timer);
         return res;
       } catch (err) {

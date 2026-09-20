@@ -75,6 +75,7 @@ class EmpiricalEvidence(BaseModel):
     observation_days: int = 0
     distinct_stores: int = 0
     required_days_threshold: int = MIN_OBSERVATION_DAYS
+    is_msrp_verified: bool = True
 
 
 class EmpiricalDealScoreResult(BaseModel):
@@ -117,15 +118,21 @@ def compute_percentile(values: Sequence[float], percentile: float) -> float:
 
 
 def compute_distribution_stats(prices: Sequence[float]) -> Tuple[float, float, float, float, float]:
-    """Calculate (min, q1, median, q3, max) for positive prices."""
+    """Calculate (min, q1, median, q3, max) for positive prices.
+    Applies an outlier lower fence (Q1 - 1.5 * IQR) to safeguard the historical
+    baseline floor against scraping anomalies or glitch prices.
+    """
     valid_prices = sorted([p for p in prices if p > 0])
     if not valid_prices:
         return 0.0, 0.0, 0.0, 0.0, 0.0
-    min_p = float(valid_prices[0])
     max_p = float(valid_prices[-1])
     q1 = compute_percentile(valid_prices, 25.0)
     med = compute_percentile(valid_prices, 50.0)
     q3 = compute_percentile(valid_prices, 75.0)
+    iqr = q3 - q1
+    lower_fence = q1 - 1.5 * iqr
+    filtered_for_floor = [p for p in valid_prices if p >= lower_fence] if iqr > 0 else valid_prices
+    min_p = float(filtered_for_floor[0]) if filtered_for_floor else float(valid_prices[0])
     return min_p, q1, med, q3, max_p
 
 
@@ -212,10 +219,10 @@ def compute_reference_price_integrity_score(
     If 10% < inflation <= 60%: R(p) = 100 - 100 * ((inflation - 0.10) / 0.50)
     If inflation > 60%: R(p) = 10
     Clamp to [10, 100].
-    If no list price / MRP provided, return 100.
+    If no list price / MRP provided or <= 0: return neutral 50.0 (unverified MSRP).
     """
-    if advertised_list_price is None or advertised_list_price <= 0 or median_90d <= 0:
-        return 100.0
+    if not advertised_list_price or advertised_list_price <= 0 or median_90d <= 0:
+        return 50.0
 
     msrp_inflation = (advertised_list_price - median_90d) / median_90d
     if msrp_inflation <= 0.10:
@@ -419,6 +426,7 @@ def evaluate_empirical_deal_score(
         observation_days=observation_days,
         distinct_stores=total_stores_count,
         required_days_threshold=MIN_OBSERVATION_DAYS,
+        is_msrp_verified=bool(advertised_list_price and advertised_list_price > 0),
     )
 
     subscores = ComponentSubscores(

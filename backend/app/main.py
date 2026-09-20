@@ -15,18 +15,58 @@ from .services.unified_search import unified_search_service
 from .models import SchedulerStatus, SearchResponse, VariantResult
 from .pricing import compute_history_stats
 
+import urllib.parse
+from fastapi import Header
+
 app = FastAPI(
     title="DealFinder API",
     description="Search engine focused on finding genuinely-verified best deals across stores.",
     version="0.1.0",
 )
 
+origins = [
+    "https://isroot.in",
+    "https://www.isroot.in",
+    "http://localhost:3000",
+    "http://localhost:8000",
+    "http://localhost:5500",
+    "http://127.0.0.1:8000",
+    "http://127.0.0.1:5500",
+]
+
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],
+    allow_origins=origins,
+    allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
 )
+
+ALLOWED_DOMAINS = {
+    "amazon.in",
+    "www.amazon.in",
+    "flipkart.com",
+    "www.flipkart.com",
+    "croma.com",
+    "www.croma.com",
+    "reliancedigital.in",
+    "www.reliancedigital.in",
+    "snapdeal.com",
+    "www.snapdeal.com",
+    "tatacliq.com",
+    "www.tatacliq.com",
+}
+
+
+def validate_product_url(url: str) -> str:
+    """Validate URL protocol scheme and enforce retailer allowlist against SSRF."""
+    parsed = urllib.parse.urlparse(url)
+    if parsed.scheme not in ("http", "https"):
+        raise HTTPException(status_code=400, detail="Invalid protocol scheme")
+    hostname = parsed.hostname.lower() if parsed.hostname else ""
+    if not any(hostname == d or hostname.endswith("." + d) for d in ALLOWED_DOMAINS):
+        raise HTTPException(status_code=400, detail="Domain not supported for verification")
+    return url
 
 # Simple in-memory index of the last search's variant results, keyed by
 # variant_key, so the detail endpoints (/products/{id}, /offers, /history)
@@ -92,6 +132,13 @@ async def search(
         _last_results_index[r.variant_key] = r
 
     return response
+
+
+@app.get("/api/v1/products/verify-url")
+def verify_product_url(url: str = Query(..., description="Product URL to verify")):
+    """SSRF-guarded URL verification endpoint."""
+    validated = validate_product_url(url)
+    return {"status": "valid", "url": validated}
 
 
 @app.get("/api/v1/products/{variant_key}", response_model=None)
@@ -350,36 +397,51 @@ class PriceAlertRequest(BaseModel):
 
 
 @app.post("/api/v1/tracking")
-def set_price_alert(req: PriceAlertRequest):
+def set_price_alert(
+    req: PriceAlertRequest,
+    x_session_id: Optional[str] = Header(None, alias="X-Session-ID"),
+):
     """Register or update a user target-price tracking rule."""
+    session_id = x_session_id or "default"
     alert = db.create_price_alert(
         variant_key=req.variant_key,
         product_title=req.product_title,
         target_price=req.target_price,
         current_price=req.current_price,
         store_id=req.store_id,
+        session_id=session_id,
     )
     return {"status": "success", "alert": alert}
 
 
 @app.get("/api/v1/tracking/{variant_key}")
-def get_price_alert(variant_key: str):
+def get_price_alert(
+    variant_key: str,
+    x_session_id: Optional[str] = Header(None, alias="X-Session-ID"),
+):
     """Check if a variant is actively tracked."""
-    alert = db.get_price_alert(variant_key)
+    session_id = x_session_id or "default"
+    alert = db.get_price_alert(variant_key, session_id=session_id)
     return {"tracked": bool(alert), "alert": alert}
 
 
 @app.get("/api/v1/tracking")
-def list_price_alerts():
+def list_price_alerts(
+    x_session_id: Optional[str] = Header(None, alias="X-Session-ID"),
+):
     """List all tracked prices."""
-    alerts = db.get_all_price_alerts()
+    alerts = db.get_all_price_alerts(session_id=x_session_id)
     return {"alerts": alerts, "total": len(alerts)}
 
 
 @app.delete("/api/v1/tracking/{variant_key}")
-def delete_price_alert(variant_key: str):
+def delete_price_alert(
+    variant_key: str,
+    x_session_id: Optional[str] = Header(None, alias="X-Session-ID"),
+):
     """Delete an active price tracking rule."""
-    deleted = db.delete_price_alert(variant_key)
+    session_id = x_session_id or "default"
+    deleted = db.delete_price_alert(variant_key, session_id=session_id)
     return {"status": "deleted" if deleted else "not_found", "variant_key": variant_key}
 
 

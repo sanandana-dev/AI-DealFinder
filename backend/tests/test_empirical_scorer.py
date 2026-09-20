@@ -269,7 +269,7 @@ def test_14_q3_equals_median():
 
 
 def test_15_missing_advertised_list_price():
-    """TEST 15: Missing advertised list price yields neutral R(p) = 100.0."""
+    """TEST 15: Missing advertised list price yields calibrated neutral R(p) = 50.0."""
     prices = [100.0] * 20
     observations = make_history(prices)
     res = calculate_empirical_deal_score(
@@ -277,7 +277,8 @@ def test_15_missing_advertised_list_price():
         observations=observations,
         advertised_list_price=None,
     )
-    assert res.subscores.reference_price_integrity == 100.0
+    assert res.subscores.reference_price_integrity == 50.0
+    assert res.evidence.is_msrp_verified is False
 
 
 def test_16_highly_inflated_advertised_list_price():
@@ -414,3 +415,13 @@ def test_section_17_fixture_3_step_10():
     assert compute_reference_price_integrity(160.0, median_90d=100.0) == 10.0
     # If list price is 180 (> 60% inflation) -> 10.0
     assert compute_reference_price_integrity(180.0, median_90d=100.0) == 10.0
+
+
+def test_historical_floor_outlier_safeguard():
+    """Test that outlier scraping glitches (e.g. ₹89 vs typical ₹800-₹1000) are filtered from floor."""
+    prices = [89.0, 800.0, 820.0, 850.0, 900.0, 920.0, 950.0, 1000.0]
+    min_p, q1, med, q3, max_p = compute_distribution_stats(prices)
+    # Q1 ~ 815, Q3 ~ 935, IQR ~ 120, lower fence = 815 - 180 = 635.
+    # 89.0 is well below 635 and should be excluded from min_p.
+    assert min_p == 800.0
+    assert max_p == 1000.0
