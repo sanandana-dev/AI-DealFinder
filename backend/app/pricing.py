@@ -55,6 +55,8 @@ def compute_history_stats(points: List[PricePoint], now: datetime | None = None)
         else:
             trend = "flat"
 
+    std_90 = round(statistics.stdev(last_90), 2) if len(last_90) >= 2 else 0.0
+
     return HistoryStats(
         days_of_data=days_span,
         avg_30d=avg_30,
@@ -65,6 +67,7 @@ def compute_history_stats(points: List[PricePoint], now: datetime | None = None)
         q1_90d=q1_90,
         q3_90d=q3_90,
         trend=trend,
+        std_90d=std_90,
     )
 
 

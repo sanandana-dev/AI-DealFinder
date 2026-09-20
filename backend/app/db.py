@@ -226,6 +226,65 @@ CREATE TABLE IF NOT EXISTS watchlist (
     last_alerted_at TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_watchlist_lookup ON watchlist(session_id, product_id);
+
+-- User accounts (Phase 3.1)
+CREATE TABLE IF NOT EXISTS users (
+    user_id TEXT PRIMARY KEY,
+    email TEXT UNIQUE NOT NULL,
+    password_hash TEXT NOT NULL,
+    created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_users_email ON users(email);
+
+CREATE TABLE IF NOT EXISTS user_sessions (
+    token TEXT PRIMARY KEY,
+    user_id TEXT NOT NULL REFERENCES users(user_id),
+    created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_sessions_user ON user_sessions(user_id);
+
+-- User tracked products (Phase 3.2)
+CREATE TABLE IF NOT EXISTS tracked_products (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id TEXT NOT NULL,
+    variant_key TEXT NOT NULL,
+    target_price REAL,
+    created_at TEXT NOT NULL,
+    UNIQUE(user_id, variant_key)
+);
+CREATE INDEX IF NOT EXISTS idx_tracked_user ON tracked_products(user_id);
+CREATE INDEX IF NOT EXISTS idx_tracked_variant ON tracked_products(variant_key);
+
+-- Pending price notifications queue (Phase 3.2)
+CREATE TABLE IF NOT EXISTS pending_notifications (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id TEXT NOT NULL,
+    variant_key TEXT NOT NULL,
+    message TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    sent INTEGER DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS idx_pending_notifications_user ON pending_notifications(user_id, sent);
+
+-- Deal Radar events (Phase 3.3)
+CREATE TABLE IF NOT EXISTS deal_events (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    variant_key TEXT,
+    event_type TEXT,
+    magnitude REAL,
+    detail TEXT,
+    created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_deal_events_created ON deal_events(created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_deal_events_variant ON deal_events(variant_key);
+
+-- Distributed scheduler lock (multi-worker safety)
+CREATE TABLE IF NOT EXISTS scheduler_locks (
+    lock_name TEXT PRIMARY KEY,
+    acquired_at TEXT NOT NULL,
+    locked_by TEXT NOT NULL,
+    expires_at TEXT NOT NULL
+);
 """
 
 
@@ -768,6 +827,55 @@ def get_latest_scheduler_run() -> Optional[sqlite3.Row]:
                 "SELECT * FROM scheduler_runs ORDER BY id DESC LIMIT 1"
             )
             return cur.fetchone()
+        finally:
+            conn.close()
+
+
+def acquire_scheduler_lock(lock_name: str, locked_by: str, lease_seconds: int = 900) -> bool:
+    """Attempt to acquire or renew a named lease lock in SQLite.
+    
+    Safe across multiple Uvicorn worker processes or restarts.
+    Returns True if acquired, False if already held by another active worker.
+    """
+    now = datetime.now(timezone.utc)
+    now_iso = now.isoformat()
+    expires_iso = (now + timedelta(seconds=lease_seconds)).isoformat()
+    with _lock:
+        conn = get_conn()
+        try:
+            # Delete expired locks
+            conn.execute("DELETE FROM scheduler_locks WHERE lock_name = ? AND expires_at < ?", (lock_name, now_iso))
+            # Try to insert
+            try:
+                conn.execute(
+                    "INSERT INTO scheduler_locks (lock_name, acquired_at, locked_by, expires_at) VALUES (?, ?, ?, ?)",
+                    (lock_name, now_iso, locked_by, expires_iso),
+                )
+                conn.commit()
+                return True
+            except sqlite3.IntegrityError:
+                # Lock is held and not expired
+                row = conn.execute("SELECT locked_by FROM scheduler_locks WHERE lock_name = ?", (lock_name,)).fetchone()
+                if row and row["locked_by"] == locked_by:
+                    # Same worker renewing lock
+                    conn.execute(
+                        "UPDATE scheduler_locks SET expires_at = ? WHERE lock_name = ? AND locked_by = ?",
+                        (expires_iso, lock_name, locked_by),
+                    )
+                    conn.commit()
+                    return True
+                return False
+        finally:
+            conn.close()
+
+
+def release_scheduler_lock(lock_name: str, locked_by: str) -> None:
+    """Release a held scheduler lock."""
+    with _lock:
+        conn = get_conn()
+        try:
+            conn.execute("DELETE FROM scheduler_locks WHERE lock_name = ? AND locked_by = ?", (lock_name, locked_by))
+            conn.commit()
         finally:
             conn.close()
 
@@ -1671,6 +1779,262 @@ def format_deal_row(deal: Union[sqlite3.Row, Dict[str, Any]]) -> Dict[str, Any]:
         "scoreUpdatedAt": d.get("score_updated_at") or d.get("last_seen_at"),
     })
     return d
+
+
+# ---------------------------------------------------------------------------
+# User Accounts & Auth DB Operations (Phase 3.1)
+# ---------------------------------------------------------------------------
+
+def create_user(user_id: str, email: str, password_hash: str) -> dict:
+    created_at = datetime.now(timezone.utc).isoformat()
+    with _lock:
+        conn = get_conn()
+        try:
+            conn.execute(
+                "INSERT INTO users (user_id, email, password_hash, created_at) VALUES (?, ?, ?, ?)",
+                (user_id, email.lower().strip(), password_hash, created_at),
+            )
+            conn.commit()
+        finally:
+            conn.close()
+    return {"user_id": user_id, "email": email.lower().strip(), "created_at": created_at}
+
+
+def get_user_by_email(email: str) -> Optional[dict]:
+    with _lock:
+        conn = get_conn()
+        try:
+            cur = conn.execute(
+                "SELECT user_id, email, password_hash, created_at FROM users WHERE email = ?",
+                (email.lower().strip(),),
+            )
+            row = cur.fetchone()
+            return dict(row) if row else None
+        finally:
+            conn.close()
+
+
+def get_user_by_id(user_id: str) -> Optional[dict]:
+    with _lock:
+        conn = get_conn()
+        try:
+            cur = conn.execute(
+                "SELECT user_id, email, password_hash, created_at FROM users WHERE user_id = ?",
+                (user_id,),
+            )
+            row = cur.fetchone()
+            return dict(row) if row else None
+        finally:
+            conn.close()
+
+
+def create_session(token: str, user_id: str) -> None:
+    created_at = datetime.now(timezone.utc).isoformat()
+    with _lock:
+        conn = get_conn()
+        try:
+            conn.execute(
+                "INSERT INTO user_sessions (token, user_id, created_at) VALUES (?, ?, ?)",
+                (token, user_id, created_at),
+            )
+            conn.commit()
+        finally:
+            conn.close()
+
+
+def get_user_by_token(token: str) -> Optional[dict]:
+    with _lock:
+        conn = get_conn()
+        try:
+            cur = conn.execute(
+                """
+                SELECT u.user_id, u.email, u.created_at
+                FROM user_sessions s
+                JOIN users u ON s.user_id = u.user_id
+                WHERE s.token = ?
+                """,
+                (token,),
+            )
+            row = cur.fetchone()
+            return dict(row) if row else None
+        finally:
+            conn.close()
+
+
+def delete_session(token: str) -> None:
+    with _lock:
+        conn = get_conn()
+        try:
+            conn.execute("DELETE FROM user_sessions WHERE token = ?", (token,))
+            conn.commit()
+        finally:
+            conn.close()
+
+
+# ---------------------------------------------------------------------------
+# Tracking & Notifications DB Operations (Phase 3.2)
+# ---------------------------------------------------------------------------
+
+def add_tracked_product(user_id: str, variant_key: str, target_price: Optional[float] = None) -> dict:
+    created_at = datetime.now(timezone.utc).isoformat()
+    with _lock:
+        conn = get_conn()
+        try:
+            conn.execute(
+                """
+                INSERT INTO tracked_products (user_id, variant_key, target_price, created_at)
+                VALUES (?, ?, ?, ?)
+                ON CONFLICT(user_id, variant_key) DO UPDATE SET
+                    target_price = excluded.target_price,
+                    created_at = excluded.created_at
+                """,
+                (user_id, variant_key, target_price, created_at),
+            )
+            conn.commit()
+        finally:
+            conn.close()
+    return {"user_id": user_id, "variant_key": variant_key, "target_price": target_price, "created_at": created_at}
+
+
+def remove_tracked_product(user_id: str, variant_key: str) -> bool:
+    with _lock:
+        conn = get_conn()
+        try:
+            cur = conn.execute(
+                "DELETE FROM tracked_products WHERE user_id = ? AND variant_key = ?",
+                (user_id, variant_key),
+            )
+            conn.commit()
+            return cur.rowcount > 0
+        finally:
+            conn.close()
+
+
+def get_tracked_products_by_user(user_id: str) -> List[dict]:
+    with _lock:
+        conn = get_conn()
+        try:
+            cur = conn.execute(
+                """
+                SELECT id, user_id, variant_key, target_price, created_at
+                FROM tracked_products
+                WHERE user_id = ?
+                ORDER BY created_at DESC
+                """,
+                (user_id,),
+            )
+            return [dict(r) for r in cur.fetchall()]
+        finally:
+            conn.close()
+
+
+def get_all_tracked_products() -> List[dict]:
+    with _lock:
+        conn = get_conn()
+        try:
+            cur = conn.execute(
+                "SELECT id, user_id, variant_key, target_price, created_at FROM tracked_products"
+            )
+            return [dict(r) for r in cur.fetchall()]
+        finally:
+            conn.close()
+
+
+def enqueue_notification(user_id: str, variant_key: str, message: str) -> int:
+    created_at = datetime.now(timezone.utc).isoformat()
+    with _lock:
+        conn = get_conn()
+        try:
+            cur = conn.execute(
+                """
+                INSERT INTO pending_notifications (user_id, variant_key, message, created_at, sent)
+                VALUES (?, ?, ?, ?, 0)
+                """,
+                (user_id, variant_key, message, created_at),
+            )
+            conn.commit()
+            return cur.lastrowid
+        finally:
+            conn.close()
+
+
+def get_pending_notifications(user_id: Optional[str] = None) -> List[dict]:
+    with _lock:
+        conn = get_conn()
+        try:
+            if user_id:
+                cur = conn.execute(
+                    """
+                    SELECT id, user_id, variant_key, message, created_at, sent
+                    FROM pending_notifications
+                    WHERE user_id = ? AND sent = 0
+                    ORDER BY created_at ASC
+                    """,
+                    (user_id,),
+                )
+            else:
+                cur = conn.execute(
+                    """
+                    SELECT id, user_id, variant_key, message, created_at, sent
+                    FROM pending_notifications
+                    WHERE sent = 0
+                    ORDER BY created_at ASC
+                    """
+                )
+            return [dict(r) for r in cur.fetchall()]
+        finally:
+            conn.close()
+
+
+def mark_notification_sent(notification_id: int) -> None:
+    with _lock:
+        conn = get_conn()
+        try:
+            conn.execute("UPDATE pending_notifications SET sent = 1 WHERE id = ?", (notification_id,))
+            conn.commit()
+        finally:
+            conn.close()
+
+
+# ---------------------------------------------------------------------------
+# Deal Radar Events DB Operations (Phase 3.3)
+# ---------------------------------------------------------------------------
+
+def record_deal_event(variant_key: str, event_type: str, magnitude: float, detail: str) -> int:
+    created_at = datetime.now(timezone.utc).isoformat()
+    with _lock:
+        conn = get_conn()
+        try:
+            cur = conn.execute(
+                """
+                INSERT INTO deal_events (variant_key, event_type, magnitude, detail, created_at)
+                VALUES (?, ?, ?, ?, ?)
+                """,
+                (variant_key, event_type, magnitude, detail, created_at),
+            )
+            conn.commit()
+            return cur.lastrowid
+        finally:
+            conn.close()
+
+
+def get_recent_deal_events(limit: int = 50, offset: int = 0) -> List[dict]:
+    with _lock:
+        conn = get_conn()
+        try:
+            cur = conn.execute(
+                """
+                SELECT id, variant_key, event_type, magnitude, detail, created_at
+                FROM deal_events
+                ORDER BY created_at DESC
+                LIMIT ? OFFSET ?
+                """,
+                (limit, offset),
+            )
+            return [dict(r) for r in cur.fetchall()]
+        finally:
+            conn.close()
+
 
 
 

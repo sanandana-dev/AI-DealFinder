@@ -12,8 +12,11 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import json
+import logging
 from datetime import datetime, timedelta, timezone
 from typing import List, Optional
+
+logger = logging.getLogger("dealfinder.orchestrator")
 
 from . import db
 from .adapters.base import BaseStoreAdapter
@@ -33,7 +36,7 @@ from .models import (
 from .normalize import normalize_offer_specs
 from .pricing import compute_history_stats
 from .query_parser import parse_query
-from .scoring import compute_confidence, compute_deal_score, detect_fake_discount
+from .scoring import compute_confidence, compute_deal_score, compute_verified_discount, detect_fake_discount
 from .empirical_scorer import PriceObservation
 
 CACHE_TTL = timedelta(hours=2)
@@ -334,6 +337,7 @@ def _build_unified_products(variant_results: List[VariantResult]) -> List[Unifie
         for so in vr.all_offers:
             o = so.offer
             disc = round(((o.mrp - o.final_price) / o.mrp) * 100, 2) if (o.mrp and o.mrp > o.final_price) else None
+            ver_pct, ver_basis = compute_verified_discount(o.final_price, so.history) if hasattr(so, "history") and so.history else (None, "insufficient price history")
             all_store_offers.append(
                 UnifiedProductOffer(
                     store=o.store_name,
@@ -347,12 +351,27 @@ def _build_unified_products(variant_results: List[VariantResult]) -> List[Unifie
                     seller_name=o.seller_name,
                     seller_rating=o.seller_rating,
                     last_checked=o.checked_at.isoformat() if hasattr(o.checked_at, "isoformat") else str(o.checked_at),
+                    match_confidence=getattr(o, "match_confidence", None),
+                    match_method=getattr(o, "match_method", None),
+                    displayed_discount_pct=disc,
+                    verified_discount_pct=ver_pct,
+                    verified_discount_basis=ver_basis,
                 )
             )
 
         best_disc = round(((best_o.mrp - best_o.final_price) / best_o.mrp) * 100, 2) if (best_o.mrp and best_o.mrp > best_o.final_price) else None
+        best_ver_pct, best_ver_basis = compute_verified_discount(best_o.final_price, best.history) if hasattr(best, "history") and best.history else (None, "insufficient price history")
         stores_count = len({o.store_id for o in all_store_offers})
         min_p = min((o.price for o in all_store_offers), default=best_o.final_price)
+
+        # Same-product-cheaper calculation
+        cheapest_offer = min(all_store_offers, key=lambda x: x.price) if all_store_offers else None
+        if cheapest_offer and cheapest_offer.price < best_o.final_price:
+            cheapest_savings = round(best_o.final_price - cheapest_offer.price, 2)
+            cheapest_store = cheapest_offer.store
+        else:
+            cheapest_savings = None
+            cheapest_store = None
 
         items.append(
             UnifiedProductItem(
@@ -384,6 +403,13 @@ def _build_unified_products(variant_results: List[VariantResult]) -> List[Unifie
                 evidence=getattr(best, "evidence", None),
                 summary_rationale=getattr(best, "summary_rationale", None) or best.explanation,
                 score_updated_at=datetime.now(timezone.utc).isoformat(),
+                match_confidence=getattr(best_o, "match_confidence", None),
+                match_method=getattr(best_o, "match_method", None),
+                displayed_discount_pct=best_disc,
+                verified_discount_pct=best_ver_pct,
+                verified_discount_basis=best_ver_basis,
+                cheapest_elsewhere_savings=cheapest_savings,
+                cheapest_elsewhere_store=cheapest_store,
             )
         )
     return items

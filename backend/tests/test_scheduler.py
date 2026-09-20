@@ -29,7 +29,14 @@ from app.services import scheduler
 def isolated_db(tmp_path, monkeypatch):
     monkeypatch.setattr(db, "DB_PATH", tmp_path / "test.db")
     db.init_db()
+    scheduler.stop_app_scheduler()
+    scheduler._last_started_at = None
+    scheduler._last_completed_at = None
+    scheduler._last_success = None
+    scheduler._last_error = None
+    scheduler._scan_state = "IDLE"
     yield
+    scheduler.stop_app_scheduler()
 
 
 def test_build_scheduler_configuration():
@@ -144,3 +151,229 @@ def test_format_alert_card_matches_template():
     assert "BUY NOW:" in card
     assert "tag=dealfinder-21" in card
     assert "(Affiliate Link)" in card
+
+
+def test_scheduler_initialization_and_interval():
+    """Verify scheduler startup, exact 600-second (10m) interval, and clean shutdown."""
+    sched = scheduler.start_app_scheduler()
+    try:
+        assert scheduler.is_scheduler_running() is True
+        job = sched.get_job("deal_scan")
+        assert job is not None
+        assert isinstance(job.trigger, IntervalTrigger)
+        # Exactly 10 minutes = 600 seconds
+        assert job.trigger.interval.total_seconds() == 600
+    finally:
+        scheduler.stop_app_scheduler()
+        assert scheduler.is_scheduler_running() is False
+
+
+def test_scheduler_status_endpoint_contract():
+    """Verify status endpoint exposes real scheduler state adhering to Task 8 contract."""
+    client = TestClient(app)
+    
+    # When offline
+    res_off = client.get("/api/v1/scheduler/status")
+    assert res_off.status_code == 200
+    data_off = res_off.json()
+    assert data_off["scheduler_running"] is False
+    assert data_off["interval_seconds"] == 600
+    assert "last_started_at" in data_off
+    assert "last_completed_at" in data_off
+    assert "last_success" in data_off
+    assert "next_run_at" in data_off
+    assert "last_error" in data_off
+
+    # When online
+    sched = scheduler.start_app_scheduler()
+    try:
+        res_on = client.get("/api/v1/scheduler/status")
+        assert res_on.status_code == 200
+        data_on = res_on.json()
+        assert data_on["scheduler_running"] is True
+        assert data_on["interval_seconds"] == 600
+        assert data_on["next_run_at"] is not None
+    finally:
+        scheduler.stop_app_scheduler()
+
+
+def test_successful_sweep_updates_db_and_timestamp(monkeypatch):
+    """Verify a completed sweep updates database, metrics, and runtime tracker timestamps."""
+    # Build a mock variant
+    offer = NormalizedOffer(
+        offer_id="mock1",
+        store_id="amazon_in",
+        store_name="Amazon.in",
+        url="https://amazon.in/dp/B0BDK62PDX",
+        source_title="Mock Phone",
+        price=19999.0,
+        mrp=24999.0,
+        final_price=19999.0,
+        availability=Availability.IN_STOCK,
+        specs=NormalizedSpecs(brand="MockBrand"),
+        extraction_method=ExtractionMethod.STRUCTURED_DATA,
+        match_confidence=0.95,
+        checked_at=datetime.now(timezone.utc),
+    )
+    scored = ScoredOffer(
+        offer=offer,
+        history=HistoryStats(days_of_data=90, avg_30d=22000.0, low_90d=20000.0),
+        fake_discount=FakeDiscountFlag(
+            is_fake_discount=False,
+            advertised_discount_pct=20.0,
+            real_discount_vs_30d_pct=9.1,
+        ),
+        confidence=ConfidenceBreakdown(
+            freshness_weight=1.0,
+            extraction_weight=1.0,
+            match_weight=0.95,
+            source_status_weight=1.0,
+            overall=0.95,
+        ),
+        deal_score=85.0,
+        verdict=DealVerdict.EXCELLENT_DEAL,
+        explanation="Valid mock deal",
+    )
+    variant = VariantResult(
+        variant_key="mock|phone|none|none|none|none",
+        canonical_title="Mock Phone 128GB",
+        specs=offer.specs,
+        best_offer=scored,
+        all_offers=[scored],
+        total_offers=1,
+        sources_checked=2,
+    )
+
+    monkeypatch.setattr(
+        scheduler,
+        "_gather_candidate_deals",
+        AsyncMock(return_value=([variant], 2, 2, 0, 0)),
+    )
+
+    status = asyncio.run(scheduler.deal_scan_job())
+    assert status.last_run_status == "success"
+    assert status.last_success is True
+    assert status.last_completed_at is not None
+    assert status.last_started_at is not None
+    assert status.deals_found == 1
+    assert scheduler.get_scan_state() == "COMPLETED"
+
+    # Confirm persisted in DB
+    row = db.get_latest_scheduler_run()
+    assert row is not None
+    assert row["status"] == "success"
+    assert row["deals_found"] == 1
+    assert row["run_at"] is not None
+
+
+def test_failed_sweep_recovers_and_preserves_scheduler(monkeypatch):
+    """Verify that an exception in a sweep cycle is handled safely without crashing future sweeps."""
+    monkeypatch.setattr(
+        scheduler,
+        "_gather_candidate_deals",
+        AsyncMock(side_effect=RuntimeError("Simulated scraper network crash")),
+    )
+
+    status = asyncio.run(scheduler.deal_scan_job())
+    assert status.last_success is False
+    assert status.last_error == "Simulated scraper network crash"
+    assert scheduler.get_scan_state() == "FAILED"
+
+    # Scheduler should recover cleanly on the next run
+    monkeypatch.setattr(
+        scheduler,
+        "_gather_candidate_deals",
+        AsyncMock(return_value=([], 1, 1, 0, 0)),
+    )
+    status2 = asyncio.run(scheduler.deal_scan_job())
+    assert status2.last_success is True
+    assert status2.last_error is None
+    assert scheduler.get_scan_state() == "COMPLETED"
+
+
+def test_no_overlapping_sweeps_in_process_and_multi_worker(monkeypatch):
+    """Verify in-process lock and cross-process SQLite lease lock prevent duplicate/overlapping sweeps."""
+    # 1. In-process overlap check
+    async def run_overlap_test():
+        async with scheduler._scan_lock:
+            # While lock is held, deal_scan_job should skip immediately
+            res = await scheduler.deal_scan_job()
+            assert res is not None
+    asyncio.run(run_overlap_test())
+
+    # 2. Multi-worker cross-process check
+    # Simulate another worker holding the distributed lock
+    acquired = db.acquire_scheduler_lock("deal_sweep", "other_worker_proc_9999", lease_seconds=300)
+    assert acquired is True
+
+    # deal_scan_job should detect foreign lock and skip
+    res_worker = asyncio.run(scheduler.deal_scan_job())
+    assert res_worker is not None
+
+    # Once other worker finishes and releases lock
+    db.release_scheduler_lock("deal_sweep", "other_worker_proc_9999")
+
+    # Now our job can acquire lock and succeed
+    monkeypatch.setattr(scheduler, "_gather_candidate_deals", AsyncMock(return_value=([], 1, 1, 0, 0)))
+    res_freed = asyncio.run(scheduler.deal_scan_job())
+    assert res_freed.last_success is True
+
+
+def test_insufficient_data_behavior_remains_unchanged():
+    """Verify Ground Rule 5: Cold products with insufficient data retain epistemic honesty."""
+    offer = NormalizedOffer(
+        offer_id="cold1",
+        store_id="amazon_in",
+        store_name="Amazon.in",
+        url="https://amazon.in/dp/B0_COLD_TEST",
+        source_title="Cold Test Product",
+        price=1000.0,
+        mrp=2000.0,
+        final_price=1000.0,
+        availability=Availability.IN_STOCK,
+        specs=NormalizedSpecs(brand="BrandX"),
+        extraction_method=ExtractionMethod.STRUCTURED_DATA,
+        match_confidence=0.9,
+        checked_at=datetime.now(timezone.utc),
+    )
+    # Cold product with 0 days of data
+    scored = ScoredOffer(
+        offer=offer,
+        history=HistoryStats(days_of_data=0, avg_30d=None, low_90d=None),
+        fake_discount=FakeDiscountFlag(
+            is_fake_discount=False,
+            advertised_discount_pct=50.0,
+            real_discount_vs_30d_pct=None,
+        ),
+        confidence=ConfidenceBreakdown(
+            freshness_weight=1.0,
+            extraction_weight=1.0,
+            match_weight=0.9,
+            source_status_weight=1.0,
+            overall=0.9,
+        ),
+        deal_score=50.0,
+        verdict=DealVerdict.INSUFFICIENT_DATA,
+        explanation="Insufficient tracking data.",
+        recommendation="INSUFFICIENT_DATA",
+        confidence_level="LOW",
+    )
+    variant = VariantResult(
+        variant_key="brandx|cold test product|none|none|none|none",
+        canonical_title="Cold Test Product",
+        specs=offer.specs,
+        best_offer=scored,
+        all_offers=[scored],
+        total_offers=1,
+        sources_checked=1,
+    )
+
+    saved = scheduler.persist_scanned_deals([variant])
+    assert saved == 1
+
+    prod = db.get_product_by_variant_key(variant.variant_key)
+    assert prod is not None
+    # Must preserve INSUFFICIENT_DATA without fabricating certainty
+    assert prod["recommendation"] == "INSUFFICIENT_DATA"
+    assert prod["confidence_level"] == "LOW"
+

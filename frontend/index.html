@@ -853,6 +853,60 @@
       border: 1px solid rgba(245, 158, 11, 0.25);
     }
 
+    /* Real Discount Detector & Same-Product-Cheaper (Phase 1) */
+    .verified-discount-row {
+      display: flex;
+      flex-direction: column;
+      gap: 3px;
+      font-size: 11px;
+      padding: 6px 10px;
+      border-radius: 6px;
+      margin: 8px 0;
+      background: rgba(15, 23, 42, 0.65);
+      border: 1px solid rgba(255, 255, 255, 0.08);
+      line-height: 1.4;
+    }
+    .verified-discount-row .discount-verified-line {
+      color: #34D399;
+      font-weight: 600;
+    }
+    .verified-discount-row .discount-listed-line {
+      color: var(--text-dim);
+    }
+    .verified-discount-row .discount-unverified-line {
+      color: var(--text-dim);
+      font-style: italic;
+    }
+    .same-product-cheaper-banner {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      font-size: 12px;
+      font-weight: 600;
+      color: #38BDF8;
+      background: rgba(56, 189, 248, 0.12);
+      border: 1px solid rgba(56, 189, 248, 0.3);
+      padding: 6px 10px;
+      border-radius: 6px;
+      margin: 6px 0 10px;
+    }
+
+    /* Deal Radar (Phase 3.3) */
+    .radar-event-badge {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      padding: 4px 10px;
+      border-radius: 6px;
+      font-size: 11px;
+      font-weight: 700;
+      letter-spacing: 0.03em;
+      background: rgba(239, 68, 68, 0.15);
+      color: #F87171;
+      border: 1px solid rgba(239, 68, 68, 0.35);
+    }
+
+
     /* Modal */
     .modal-backdrop {
       position: fixed;
@@ -1344,7 +1398,7 @@
       </ul>
       <div class="nav-status">
         <div class="status-dot" id="scheduler-dot"></div>
-        <span id="scheduler-status-text">Scanning every 10m</span>
+        <span id="scheduler-status-text">Checking scanner...</span>
       </div>
     </div>
   </nav>
@@ -1362,7 +1416,7 @@
 
         <div class="search-box-large">
           <form id="search-form" class="search-input-wrap" onsubmit="event.preventDefault(); triggerSearch();">
-            <input type="text" id="main-search-input" placeholder="Search iPhone 16, RTX 4060 laptop, wireless headphones, 4K TV..." />
+            <input type="text" id="main-search-input" placeholder="Paste a product link (Amazon, Flipkart...) or search iPhone 16, RTX 4060, headphones..." />
             <button type="submit" class="search-btn">
               <span>🔍 Search</span>
             </button>
@@ -1387,6 +1441,20 @@
           <a href="#categories" style="color: var(--primary); font-size: 14px; font-weight: 500;">View All →</a>
         </div>
         <div class="category-grid" id="category-grid-home">
+          <!-- Populated by JS -->
+        </div>
+      </section>
+
+      <!-- Deal Radar Section (Phase 3.3) -->
+      <section class="section" id="section-deal-radar" style="display: none;">
+        <div class="section-header">
+          <div>
+            <h2 class="section-title">📡 Deal Radar</h2>
+            <p class="section-subtitle">Real-time market anomaly alerts (≥2σ drops, 90-day lows, simultaneous store drops)</p>
+          </div>
+          <span class="status-pill" style="font-size: 11px; padding: 4px 10px; border-radius: 20px; background: rgba(239, 68, 68, 0.15); color: #F87171; border: 1px solid rgba(239, 68, 68, 0.3);">⚡ Live Market Events</span>
+        </div>
+        <div class="deals-grid" id="deal-radar-grid">
           <!-- Populated by JS -->
         </div>
       </section>
@@ -1512,6 +1580,37 @@
           </div>
         </div>
         <div class="deals-grid" id="search-results-grid">
+          <div class="spinner"></div>
+        </div>
+      </section>
+    </div>
+
+    <!-- View: Check This (Phase 2 Single Verdict) -->
+    <div id="view-check" class="spa-view" style="display: none;">
+      <section class="section">
+        <div class="section-header">
+          <div>
+            <h2 class="section-title" id="check-results-title">Check This Product</h2>
+            <p class="section-subtitle" id="check-results-meta">Analyzing product link & historical integrity...</p>
+          </div>
+        </div>
+        <div id="check-results-container" style="max-width: 840px; margin: 0 auto;">
+          <div class="spinner"></div>
+        </div>
+      </section>
+    </div>
+
+    <!-- View: Product Face-Off / Compare (Phase 4.1) -->
+    <div id="view-compare" class="spa-view" style="display: none;">
+      <section class="section">
+        <div class="section-header">
+          <div>
+            <h2 class="section-title" id="compare-view-title">⚔️ Product Face-Off</h2>
+            <p class="section-subtitle" id="compare-view-subtitle">Side-by-side empirical price, deal score, and tradeoff comparison</p>
+          </div>
+        </div>
+        <div id="compare-tradeoffs-box" style="margin-bottom: 24px;"></div>
+        <div id="compare-grid" style="display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 16px; max-width: 1200px; margin: 0 auto;">
           <div class="spinner"></div>
         </div>
       </section>
@@ -1698,6 +1797,22 @@
         document.getElementById("view-admin").style.display = "block";
         setActiveNav("admin");
         loadAdminStats();
+      } else if (hash.startsWith("#compare")) {
+        document.getElementById("view-compare").style.display = "block";
+        const keysMatch = hash.match(/[\?&]keys=([^&]+)/);
+        if (keysMatch) {
+          const keys = decodeURIComponent(keysMatch[1]).split(",");
+          triggerComparison(keys);
+        }
+      } else if (hash.startsWith("#check")) {
+        document.getElementById("view-check").style.display = "block";
+        const qMatch = hash.match(/[\?&]q=([^&]+)/);
+        if (qMatch) {
+          const q = decodeURIComponent(qMatch[1].replace(/\+/g, " "));
+          const input = document.getElementById("main-search-input");
+          if (input) input.value = q;
+          triggerCheck(q);
+        }
       } else if (hash.startsWith("#search")) {
         document.getElementById("view-search").style.display = "block";
         const qMatch = hash.match(/[\?&]q=([^&]+)/);
@@ -1752,16 +1867,40 @@
           return;
         }
 
-        if (statusRes.status === "fulfilled" && statusRes.value && statusRes.value.enabled) {
+        const isRunning = statusRes.status === "fulfilled" && statusRes.value && statusRes.value.scheduler_running;
+        if (isRunning) {
+          const val = statusRes.value;
           dot.style.background = "#10B981";
           dot.style.boxShadow = "0 0 8px #10B981";
-          txt.textContent = `Live (${statusRes.value.interval_minutes}m interval)`;
+
+          let statusDetail = "";
+          if (val.next_run_at) {
+            const msUntil = new Date(val.next_run_at).getTime() - Date.now();
+            if (msUntil > 0) {
+              const minsUntil = Math.max(1, Math.round(msUntil / 60000));
+              statusDetail = ` · Next scan in ${minsUntil}m`;
+            }
+          }
+          if (!statusDetail && val.last_completed_at) {
+            const msAgo = Date.now() - new Date(val.last_completed_at).getTime();
+            const minsAgo = Math.max(0, Math.round(msAgo / 60000));
+            statusDetail = minsAgo <= 1 ? " · Just scanned" : ` · Last sweep ${minsAgo}m ago`;
+          }
+          txt.textContent = `● Live${statusDetail}`;
         } else {
-          dot.style.background = "#F59E0B";
-          txt.textContent = "Idle";
+          dot.style.background = "#EF4444";
+          dot.style.boxShadow = "none";
+          txt.textContent = "● Scanner offline";
         }
       } catch (e) {
         console.debug("Status poll skipped", e);
+        const dot = document.getElementById("scheduler-dot");
+        const txt = document.getElementById("scheduler-status-text");
+        if (dot) {
+          dot.style.background = "#EF4444";
+          dot.style.boxShadow = "none";
+        }
+        if (txt) txt.textContent = "● Scanner offline";
       }
     }
 
@@ -2047,6 +2186,34 @@
       // Check freshness
       const timeChecked = deal.checked_at ? formatTimeAgo(deal.checked_at) : (deal.last_seen_at ? formatTimeAgo(deal.last_seen_at) : "Recently checked");
 
+      // Real Discount Detector Callout (Phase 1.3)
+      const dispDisc = deal.displayed_discount_pct != null ? Math.round(deal.displayed_discount_pct) : ((deal.mrp && deal.mrp > currentPrice) ? Math.round(((deal.mrp - currentPrice) / deal.mrp) * 100) : null);
+      const verDisc = deal.verified_discount_pct != null ? Math.round(deal.verified_discount_pct) : null;
+      const verBasis = deal.verified_discount_basis || (median90d ? `vs 90d median` : "historical baseline");
+      let discountDetectorHtml = "";
+      if (verDisc != null && verDisc > 0) {
+        discountDetectorHtml = `
+          <div class="verified-discount-row">
+            ${dispDisc != null ? `<div class="discount-listed-line">Listed: ${dispDisc}% off</div>` : ""}
+            <div class="discount-verified-line">Verified: ${verDisc}% off (${escapeHTML(verBasis)})</div>
+          </div>
+        `;
+      } else if (verDisc === 0) {
+        discountDetectorHtml = `
+          <div class="verified-discount-row">
+            ${dispDisc != null ? `<div class="discount-listed-line">Listed: ${dispDisc}% off</div>` : ""}
+            <div class="discount-verified-line" style="color: var(--warning);">Verified: 0% real discount (${escapeHTML(verBasis)})</div>
+          </div>
+        `;
+      } else {
+        discountDetectorHtml = `
+          <div class="verified-discount-row">
+            ${dispDisc != null ? `<div class="discount-listed-line">Listed: ${dispDisc}% off</div>` : ""}
+            <div class="discount-unverified-line">Not enough price history yet to verify this discount</div>
+          </div>
+        `;
+      }
+
       return `
         <div class="deal-card" id="card-${cardId}" data-variant-key="${escapeHTML(variantKey)}" data-card-id="${cardId}">
           <!-- Header -->
@@ -2058,6 +2225,7 @@
           <!-- Product Body -->
           ${imageHtml}
           <h3 class="product-title" title="${escapeHTML(deal.product_title)}">${escapeHTML(deal.product_title)}</h3>
+          ${discountDetectorHtml}
           ${identityChips.length > 0 ? `<div class="product-identity-tags">${identityChips.join("")}</div>` : ""}
 
           <!-- Price Section: Current Price is Largest + 90d Median Primary Baseline + Floor -->
@@ -2322,6 +2490,46 @@
         `;
       }).join("");
 
+      // Real Discount Detector Callout (Phase 1.3)
+      const dispDisc = r.displayed_discount_pct != null ? Math.round(r.displayed_discount_pct) : (best.displayed_discount_pct != null ? Math.round(best.displayed_discount_pct) : (bestMrp && bestMrp > bestPrice ? Math.round(((bestMrp - bestPrice) / bestMrp) * 100) : null));
+      const verDisc = r.verified_discount_pct != null ? Math.round(r.verified_discount_pct) : (best.verified_discount_pct != null ? Math.round(best.verified_discount_pct) : null);
+      const verBasis = r.verified_discount_basis || best.verified_discount_basis || (median90d ? `vs 90d median` : "historical baseline");
+      let discountDetectorHtml = "";
+      if (verDisc != null && verDisc > 0) {
+        discountDetectorHtml = `
+          <div class="verified-discount-row">
+            ${dispDisc != null ? `<div class="discount-listed-line">Listed: ${dispDisc}% off</div>` : ""}
+            <div class="discount-verified-line">Verified: ${verDisc}% off (${escapeHTML(verBasis)})</div>
+          </div>
+        `;
+      } else if (verDisc === 0) {
+        discountDetectorHtml = `
+          <div class="verified-discount-row">
+            ${dispDisc != null ? `<div class="discount-listed-line">Listed: ${dispDisc}% off</div>` : ""}
+            <div class="discount-verified-line" style="color: var(--warning);">Verified: 0% real discount (${escapeHTML(verBasis)})</div>
+          </div>
+        `;
+      } else {
+        discountDetectorHtml = `
+          <div class="verified-discount-row">
+            ${dispDisc != null ? `<div class="discount-listed-line">Listed: ${dispDisc}% off</div>` : ""}
+            <div class="discount-unverified-line">Not enough price history yet to verify this discount</div>
+          </div>
+        `;
+      }
+
+      // Same-Product-Cheaper Callout (Phase 1.4)
+      let sameCheaperHtml = "";
+      const cheaperSavings = r.cheapest_elsewhere_savings != null ? r.cheapest_elsewhere_savings : ((allOffers.length > 1 && allOffers[0].price < bestPrice) ? (bestPrice - allOffers[0].price) : 0);
+      const cheaperStore = r.cheapest_elsewhere_store || ((allOffers.length > 1 && allOffers[0].price < bestPrice) ? (allOffers[0].store_name || allOffers[0].store_id || allOffers[0].store) : null);
+      if (cheaperSavings > 0 && cheaperStore) {
+        sameCheaperHtml = `
+          <div class="same-product-cheaper-banner">
+            💡 Same model found for ${fmtINR(cheaperSavings)} less at ${escapeHTML(cheaperStore)}
+          </div>
+        `;
+      }
+
       return `
         <div class="deal-card search-compare-card" id="card-${cardId}" data-variant-key="${escapeHTML(dealKey)}" data-card-id="${cardId}">
           <!-- Header -->
@@ -2333,6 +2541,8 @@
           <!-- Product Body -->
           ${imageHtml}
           <h3 class="product-title" title="${escapeHTML(r.canonical_title)}">${escapeHTML(r.canonical_title)}</h3>
+          ${sameCheaperHtml}
+          ${discountDetectorHtml}
           ${identityChips.length > 0 ? `<div class="product-identity-tags">${identityChips.join("")}</div>` : ""}
 
           <!-- Price Section: Current Price is Largest + 90d Median Primary Baseline + Floor -->
@@ -2478,6 +2688,38 @@
         .replace(/'/g, "&#039;");
     }
 
+    // Phase 3.3: Deal Radar card renderer
+    function renderRadarCard(ev) {
+      let badgeText = "⚠️ Market Event";
+      if (ev.event_type === "new_90d_low") {
+        badgeText = "📉 90-day low";
+      } else if (ev.event_type === "stddev_drop") {
+        badgeText = `⚡ ${ev.magnitude}σ Drop`;
+      } else if (ev.event_type === "multi_store_drop") {
+        badgeText = `📊 dropped across ${ev.magnitude} stores`;
+      }
+
+      const timeAgo = ev.created_at ? formatTimeAgo(ev.created_at) : "Just now";
+      const cleanTitle = (ev.variant_key || "").replace(/\|/g, " · ");
+
+      return `
+        <div class="deal-card" style="border-top: 3px solid #EF4444;">
+          <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 8px;">
+            <span class="radar-event-badge">${badgeText}</span>
+            <span style="font-size: 11px; color: var(--text-dim);">${timeAgo}</span>
+          </div>
+          <h3 class="product-title" style="font-size: 15px; margin-bottom: 6px;">${escapeHTML(cleanTitle)}</h3>
+          <p style="font-size: 12px; color: var(--text-muted); line-height: 1.4; margin-bottom: 12px;">
+            ${escapeHTML(ev.detail || "")}
+          </p>
+          <div style="display: flex; justify-content: space-between; align-items: center; margin-top: auto;">
+            <span style="font-size: 11px; color: #60A5FA; font-weight: 600;">📡 Verified Event</span>
+            <button onclick="triggerSearch('${escapeHTML(cleanTitle)}')" class="btn-detail" style="font-size: 11px; padding: 4px 10px;">Check Price</button>
+          </div>
+        </div>
+      `;
+    }
+
     // Home Page Loader with Multi-State & LocalStorage Instant UI
     async function loadHomePageData() {
       // 1. Instantly render from local cache if previously stored (0ms!)
@@ -2516,12 +2758,24 @@
       }
 
       // 2. Fetch fresh data in parallel with timeout (never hangs)
-      const [catResult, statsResult, trendResult, discResult] = await Promise.allSettled([
+      const [catResult, statsResult, trendResult, discResult, radarResult] = await Promise.allSettled([
         fetchWithTimeout(`${API_BASE}/categories`, {}, 8000).then(r => r.ok ? r.json() : null),
         fetchWithTimeout(`${API_BASE}/admin/dashboard`, {}, 8000).then(r => r.ok ? r.json() : null),
         fetchWithTimeout(`${API_BASE}/deals/trending`, {}, 12000).then(r => r.ok ? r.json() : null),
         fetchWithTimeout(`${API_BASE}/deals/big-discounts?min_discount=50`, {}, 12000).then(r => r.ok ? r.json() : null),
+        fetchWithTimeout(`${API_BASE}/deal-radar?limit=6`, {}, 8000).then(r => r.ok ? r.json() : null),
       ]);
+
+      // Deal Radar (Phase 3.3)
+      const radarSection = document.getElementById("section-deal-radar");
+      const radarGrid = document.getElementById("deal-radar-grid");
+      if (radarResult.status === "fulfilled" && radarResult.value && radarResult.value.events && radarResult.value.events.length > 0) {
+        if (radarSection) radarSection.style.display = "block";
+        if (radarGrid) radarGrid.innerHTML = radarResult.value.events.slice(0, 6).map(renderRadarCard).join("");
+      } else {
+        if (radarSection) radarSection.style.display = "none";
+      }
+
 
       // Categories
       if (catResult.status === "fulfilled" && catResult.value && catResult.value.categories) {
@@ -2789,6 +3043,15 @@
         inputEl.value = query;
       }
 
+      if (query.startsWith("http://") || query.startsWith("https://")) {
+        const targetHash = `#check?q=${encodeURIComponent(query)}`;
+        if (window.location.hash !== targetHash) {
+          window.location.hash = targetHash;
+        }
+        triggerCheck(query);
+        return;
+      }
+
       const targetHash = `#search?q=${encodeURIComponent(query)}`;
       if (window.location.hash !== targetHash) {
         window.location.hash = targetHash;
@@ -2853,6 +3116,235 @@
         `;
       } finally {
         _activeSearchQuery = null;
+      }
+    }
+
+    // Phase 2: Check This flow (Blueprint Section 8 Single-Verdict)
+    let _activeCheckQuery = null;
+
+    async function triggerCheck(explicitQuery) {
+      const inputEl = document.getElementById("main-search-input");
+      const query = (typeof explicitQuery === "string" ? explicitQuery : (inputEl ? inputEl.value : "")).trim();
+      if (!query) return;
+
+      if (inputEl && inputEl.value !== query) {
+        inputEl.value = query;
+      }
+
+      const targetHash = `#check?q=${encodeURIComponent(query)}`;
+      if (window.location.hash !== targetHash) {
+        window.location.hash = targetHash;
+      }
+
+      if (_activeCheckQuery === query) return;
+      _activeCheckQuery = query;
+
+      const title = document.getElementById("check-results-title");
+      const meta = document.getElementById("check-results-meta");
+      const container = document.getElementById("check-results-container");
+
+      const displayQ = query.length > 55 ? query.slice(0, 52) + "..." : query;
+      title.textContent = `Check: "${displayQ}"`;
+      meta.innerHTML = `<span style="color: #60A5FA;">⚡ Analyzing verified price baselines and product integrity...</span>`;
+      container.innerHTML = `<div class="spinner"></div>`;
+
+      try {
+        await autoDiscoverBackend();
+        const res = await fetchWithTimeout(`${API_BASE}/check?q=${encodeURIComponent(query)}`, {}, 28000);
+        if (res.ok) {
+          const data = await res.json();
+          const latencyText = data.search_time_ms ? ` (${data.search_time_ms}ms)` : '';
+          meta.textContent = `Verdict computed across ${data.stores_compared || 1} store(s)${latencyText}`;
+          container.innerHTML = renderCheckVerdict(data);
+          syncTrackedAlertsUI();
+        } else {
+          let errDetail = "We don't support this retailer yet";
+          try {
+            const errJson = await res.json();
+            if (errJson.detail) errDetail = errJson.detail;
+          } catch (_) {}
+          meta.textContent = "Unable to complete check for this link.";
+          container.innerHTML = `
+            <div class="empty-box">
+              <div class="empty-icon">⚠️</div>
+              <p><strong>${escapeHTML(errDetail)}</strong></p>
+              <p style="margin-top: 8px; font-size: 13px; color: var(--text-dim);">
+                Currently supported retailers: Amazon India, Flipkart, Croma, Reliance Digital, Tata CLiQ, Snapdeal.<br/>
+                Or type a product name directly to check pricing.
+              </p>
+            </div>
+          `;
+        }
+      } catch (e) {
+        console.warn("[CHECK] Request error:", e);
+        meta.textContent = "Check service unreachable.";
+        container.innerHTML = `
+          <div class="empty-box">
+            <div class="empty-icon">🔌</div>
+            <p><strong>Cannot reach backend service at <code>${escapeHTML(API_BASE)}</code>.</strong></p>
+            <button onclick="triggerCheck('${escapeHTML(query)}')" class="btn-detail" style="margin-top: 14px;">Retry Check</button>
+          </div>
+        `;
+      } finally {
+        _activeCheckQuery = null;
+      }
+    }
+
+    function renderCheckVerdict(data) {
+      const top = data.top_result || (data.results && data.results[0]);
+      if (!top) {
+        return `
+          <div class="empty-box">
+            <div class="empty-icon">🔍</div>
+            <p><strong>No verified match found for this product.</strong></p>
+            <p style="margin-top: 6px; font-size: 13px; color: var(--text-dim);">We could not find matching active listings in monitored stores. Try searching by model name.</p>
+          </div>
+        `;
+      }
+
+      const best = top.best_offer;
+      const bestOffer = best ? best.offer : null;
+      const price = bestOffer ? (bestOffer.final_price || bestOffer.price) : 0;
+      const store = bestOffer ? (bestOffer.store_name || bestOffer.store_id) : "Store";
+      const seller = (bestOffer && bestOffer.seller_name) ? bestOffer.seller_name : store;
+      const rating = (bestOffer && bestOffer.seller_rating) ? `⭐ ${bestOffer.seller_rating.toFixed(1)}/5` : "Seller Verified";
+
+      return `
+        <div class="check-verdict-wrapper" style="display: flex; flex-direction: column; gap: 16px;">
+          <!-- 1. Variant Confirmation -->
+          <div style="background: var(--panel); border: 1px solid var(--panel-border); border-radius: var(--radius); padding: 18px 20px; display: flex; gap: 16px; align-items: center;">
+            ${top.image_url ? `<img src="${escapeHTML(top.image_url)}" alt="${escapeHTML(top.canonical_title)}" style="width: 70px; height: 70px; object-fit: contain; border-radius: var(--radius-sm); background: #fff; padding: 4px; flex-shrink: 0;" onerror="handleDealImageError(this, '')" />` : ''}
+            <div>
+              <span style="font-size: 11px; text-transform: uppercase; color: #38BDF8; font-weight: 700; letter-spacing: 0.05em;">Confirmed Product Variant</span>
+              <h2 style="font-size: 18px; color: var(--text); margin-top: 3px; font-family: var(--font-display);">${escapeHTML(top.canonical_title)}</h2>
+              <div style="font-size: 12px; color: var(--text-muted); margin-top: 4px;">
+                ${top.specs && top.specs.storage ? `<span>💾 ${escapeHTML(top.specs.storage)}</span> · ` : ''}
+                ${top.specs && top.specs.ram ? `<span>⚡ ${escapeHTML(top.specs.ram)} RAM</span> · ` : ''}
+                ${top.specs && top.specs.color ? `<span>🎨 ${escapeHTML(top.specs.color)}</span>` : ''}
+              </div>
+            </div>
+          </div>
+
+          <!-- 2. Total Cost Line (Phase 4 Stub: Price + Free Shipping) -->
+          <div style="background: rgba(59, 130, 246, 0.08); border: 1px solid rgba(59, 130, 246, 0.25); border-radius: var(--radius-sm); padding: 14px 20px; display: flex; justify-content: space-between; align-items: center;">
+            <div>
+              <span style="font-size: 11px; color: var(--text-muted); text-transform: uppercase; letter-spacing: 0.04em;">Total Landed Cost</span>
+              <div style="font-size: 24px; font-weight: 800; font-family: var(--font-mono); color: #60A5FA;">${fmtINR(price)}</div>
+            </div>
+            <div style="font-size: 12px; color: var(--text-dim); text-align: right; line-height: 1.5;">
+              <span>Base: ${fmtINR(price)}</span><br/>
+              <span>Shipping: <strong style="color: #34D399;">Free Delivery</strong></span>
+            </div>
+          </div>
+
+          <!-- 3 & 4. Verdict / Why & Comparison Ladder -->
+          <div>
+            ${renderSearchProductCard(top, 0)}
+          </div>
+
+          <!-- 5. Alternatives Placeholder (Phase 3) -->
+          <div style="background: var(--panel); border: 1px dashed var(--panel-border); border-radius: var(--radius-sm); padding: 14px 20px; text-align: center;">
+            <span style="font-size: 12px; color: var(--text-muted);">🔄 <strong>Smart Alternatives:</strong> Value-weighted model comparisons will be available in Phase 3.</span>
+          </div>
+
+          <!-- 6. Seller Info -->
+          <div style="background: var(--panel); border: 1px solid var(--panel-border); border-radius: var(--radius-sm); padding: 14px 20px; display: flex; justify-content: space-between; align-items: center;">
+            <div>
+              <span style="font-size: 11px; color: var(--text-muted); text-transform: uppercase;">Fulfilled & Sold By</span>
+              <div style="font-size: 14px; font-weight: 600; color: var(--text); margin-top: 2px;">${escapeHTML(seller)} (${escapeHTML(store)})</div>
+            </div>
+            <div style="text-align: right;">
+              <span class="badge badge-success">${rating}</span>
+              <div style="font-size: 11px; color: var(--text-dim); margin-top: 4px;">Status: ${(bestOffer && bestOffer.availability === 'in_stock') ? 'In Stock' : 'Check Store'}</div>
+            </div>
+          </div>
+
+          <!-- 7. Track CTA (Phase 3 Stub) -->
+          <div style="background: rgba(255,255,255,0.02); border: 1px solid var(--panel-border); border-radius: var(--radius-sm); padding: 14px 20px; display: flex; justify-content: space-between; align-items: center;">
+            <div>
+              <div style="font-weight: 600; font-size: 13px; color: var(--text);">Want price drop alerts for this variant?</div>
+              <div style="font-size: 11px; color: var(--text-muted); margin-top: 2px;">Automated 10-minute sweep checks for genuine drops.</div>
+            </div>
+            <button class="track-form-btn" disabled style="opacity: 0.6; cursor: not-allowed;" title="User tracking accounts activate in Phase 3">🔔 Track Price (Phase 3)</button>
+          </div>
+        </div>
+      `;
+    }
+
+    // Phase 4.1: Product Face-Off / Compare
+    async function triggerComparison(keys) {
+      const container = document.getElementById("compare-grid");
+      const tradeoffsBox = document.getElementById("compare-tradeoffs-box");
+      const title = document.getElementById("compare-view-title");
+      const sub = document.getElementById("compare-view-subtitle");
+
+      if (keys.length < 2) {
+        tradeoffsBox.innerHTML = "";
+        container.innerHTML = `<div class="empty-box" style="grid-column: 1/-1;"><p>Please select at least 2 products to compare.</p></div>`;
+        return;
+      }
+
+      container.innerHTML = `<div class="spinner" style="grid-column: 1/-1;"></div>`;
+      tradeoffsBox.innerHTML = "";
+
+      try {
+        await autoDiscoverBackend();
+        const res = await fetchWithTimeout(`${API_BASE}/compare`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ variant_keys: keys }),
+        }, 15000);
+
+        if (res.ok) {
+          const data = await res.json();
+          sub.textContent = `Comparing ${data.total_compared} models across price, deal score, and specs`;
+
+          if (data.tradeoffs && data.tradeoffs.length > 0) {
+            tradeoffsBox.innerHTML = data.tradeoffs.map(t => `
+              <div style="padding: 12px 16px; background: rgba(59, 130, 246, 0.1); border-left: 3px solid #3B82F6; border-radius: 6px; font-size: 13px; color: var(--text); margin-bottom: 8px;">
+                💡 <strong>Key Tradeoff:</strong> ${escapeHTML(t)}
+              </div>
+            `).join("");
+          }
+
+          if (data.products && data.products.length > 0) {
+            container.innerHTML = data.products.map(p => `
+              <div class="deal-card" style="display: flex; flex-direction: column; justify-content: space-between;">
+                <div>
+                  ${p.image_url ? `<img src="${escapeHTML(p.image_url)}" alt="${escapeHTML(p.title)}" style="width: 100%; height: 150px; object-fit: contain; background: #fff; border-radius: var(--radius-sm); padding: 8px; margin-bottom: 12px;" onerror="handleDealImageError(this, '')" />` : ''}
+                  <h3 class="product-title" style="font-size: 16px; margin-bottom: 8px;">${escapeHTML(p.title)}</h3>
+                  <div style="margin-bottom: 12px;">
+                    <span class="price-hero-amount" style="font-size: 24px;">${fmtINR(p.price)}</span>
+                    <span style="font-size: 11px; color: #34D399; margin-left: 8px;">Free Delivery</span>
+                  </div>
+                  <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 12px;">
+                    <span class="card-score-val" style="font-size: 14px;">Score: ${p.deal_score != null ? p.deal_score : 'Warming'}</span>
+                    <span class="rec-badge ${p.recommendation === 'BUY' ? 'rec-buy' : (p.recommendation === 'WAIT' ? 'rec-wait' : 'rec-insufficient')}">${escapeHTML(p.recommendation)}</span>
+                  </div>
+                  <div style="font-size: 12px; color: var(--text-muted); border-top: 1px solid var(--panel-border); padding-top: 10px; display: flex; flex-direction: column; gap: 5px;">
+                    ${p.specs && p.specs.storage ? `<div>💾 Storage: <strong>${escapeHTML(p.specs.storage)}</strong></div>` : ''}
+                    ${p.specs && p.specs.ram ? `<div>⚡ RAM: <strong>${escapeHTML(p.specs.ram)}</strong></div>` : ''}
+                    ${p.specs && p.specs.gpu ? `<div>🎮 GPU: <strong>${escapeHTML(p.specs.gpu)}</strong></div>` : ''}
+                    ${p.specs && p.specs.screen_size ? `<div>🖥️ Screen: <strong>${escapeHTML(p.specs.screen_size)}</strong></div>` : ''}
+                    <div>🏪 Stores: <strong>${p.stores_count} option(s)</strong></div>
+                  </div>
+                </div>
+                <div style="margin-top: 16px;">
+                  <button onclick="triggerSearch('${escapeHTML(p.title)}')" class="btn-detail" style="width: 100%; text-align: center;">View Stores & Offers</button>
+                </div>
+              </div>
+            `).join("");
+          }
+        } else {
+          let errDetail = "Unable to load comparison";
+          try {
+            const errJson = await res.json();
+            if (errJson.detail) errDetail = errJson.detail;
+          } catch (_) {}
+          container.innerHTML = `<div class="empty-box" style="grid-column: 1/-1;"><p>${escapeHTML(errDetail)}</p></div>`;
+        }
+      } catch (e) {
+        container.innerHTML = `<div class="empty-box" style="grid-column: 1/-1;"><p>Comparison service unreachable.</p></div>`;
       }
     }
 

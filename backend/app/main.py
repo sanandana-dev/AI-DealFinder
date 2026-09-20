@@ -2,10 +2,11 @@ from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
 from typing import Dict, List, Optional
+import re
 
 from pathlib import Path
 
-from fastapi import FastAPI, HTTPException, Query
+from fastapi import Depends, FastAPI, HTTPException, Query
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
 
@@ -16,12 +17,25 @@ from .models import SchedulerStatus, SearchResponse, VariantResult
 from .pricing import compute_history_stats
 
 import urllib.parse
+from contextlib import asynccontextmanager
 from fastapi import Header
+from pydantic import BaseModel
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    # Initialize SQLite database and migrations
+    db.init_db()
+    # Start background deal discovery scheduler
+    from .services.scheduler import start_app_scheduler, stop_app_scheduler
+    start_app_scheduler()
+    yield
+    stop_app_scheduler()
 
 app = FastAPI(
     title="DealFinder API",
     description="Search engine focused on finding genuinely-verified best deals across stores.",
     version="0.1.0",
+    lifespan=lifespan,
 )
 
 origins = [
@@ -41,6 +55,9 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
+
+from .auth import get_current_user, router as auth_router
+app.include_router(auth_router)
 
 ALLOWED_DOMAINS = {
     "amazon.in",
@@ -75,9 +92,6 @@ def validate_product_url(url: str) -> str:
 _last_results_index: Dict[str, VariantResult] = {}
 
 
-@app.on_event("startup")
-def _startup() -> None:
-    db.init_db()
 
 
 import time
@@ -112,7 +126,11 @@ async def search(
     elif sort_by == "freshness_desc":
         results = sorted(results, key=lambda r: r.best_offer.offer.checked_at, reverse=True)
     else:
-        results = sorted(results, key=lambda r: r.best_offer.deal_score if r.best_offer.deal_score is not None else -1.0, reverse=True)
+        from .value_ranking import is_category_shaped_query, rank_by_value
+        if is_category_shaped_query(response.parsed_intent) and response.parsed_intent.category:
+            results = rank_by_value(results, response.parsed_intent.category)
+        else:
+            results = sorted(results, key=lambda r: r.best_offer.deal_score if r.best_offer.deal_score is not None else -1.0, reverse=True)
 
     response.results = results
     response.total_matches = len(results)
@@ -132,6 +150,189 @@ async def search(
         _last_results_index[r.variant_key] = r
 
     return response
+
+
+@app.get("/api/v1/check", response_model=SearchResponse)
+async def check(
+    q: str = Query(..., min_length=2, description="Product URL or product name to check"),
+):
+    search_query = q.strip()
+    if search_query.startswith("http://") or search_query.startswith("https://"):
+        parsed = urllib.parse.urlparse(search_query)
+        hostname = (parsed.hostname or "").lower()
+        if not any(hostname == d or hostname.endswith("." + d) for d in ALLOWED_DOMAINS):
+            raise HTTPException(status_code=400, detail="We don't support this retailer yet")
+        
+        # Derive product search terms from URL slug if available
+        path_segments = [s for s in parsed.path.split("/") if s and s.lower() not in ("dp", "p", "gp", "product", "item", "buy", "pd")]
+        derived = ""
+        if path_segments:
+            slug = path_segments[0]
+            derived = re.sub(r"[-_+]+", " ", slug).strip()
+            derived = re.sub(r"\b[A-Z0-9]{10}\b", "", derived).strip()
+        if len(derived) >= 3:
+            search_query = derived
+
+    start_time = time.perf_counter()
+    response = await run_search_with_fallback(search_query)
+    response.search_time_ms = int((time.perf_counter() - start_time) * 1000)
+
+    if response.results:
+        top_variant = response.results[0]
+        response.top_result = top_variant
+        response.results = [top_variant]
+        response.total_matches = 1
+        from .orchestrator import _build_unified_products
+        response.products = _build_unified_products(response.results)
+        if response.products:
+            response.best_price = response.products[0].best_price
+            response.stores_compared = response.products[0].stores_compared
+        for r in response.results:
+            _last_results_index[r.variant_key] = r
+    else:
+        response.top_result = None
+        response.results = []
+        response.total_matches = 0
+        response.products = []
+        response.best_price = None
+        response.stores_compared = 0
+
+    return response
+
+
+# ---------------------------------------------------------------------------
+# Tracking & Watchlist API (Phase 3.2)
+# ---------------------------------------------------------------------------
+
+class UserTrackRequest(BaseModel):
+    variant_key: str
+    target_price: Optional[float] = None
+
+
+@app.post("/api/v1/track")
+def track_product(req: UserTrackRequest, current_user: dict = Depends(get_current_user)):
+    res = db.add_tracked_product(
+        user_id=current_user["user_id"],
+        variant_key=req.variant_key,
+        target_price=req.target_price,
+    )
+    return {"status": "tracked", "data": res}
+
+
+@app.delete("/api/v1/track/{variant_key}")
+def untrack_product(variant_key: str, current_user: dict = Depends(get_current_user)):
+    removed = db.remove_tracked_product(
+        user_id=current_user["user_id"],
+        variant_key=variant_key,
+    )
+    if not removed:
+        raise HTTPException(status_code=404, detail="Tracked product not found")
+    return {"status": "untracked", "variant_key": variant_key}
+
+
+@app.get("/api/v1/track/mine")
+def get_my_tracked_products(current_user: dict = Depends(get_current_user)):
+    items = db.get_tracked_products_by_user(user_id=current_user["user_id"])
+    return {"tracked": items, "total": len(items)}
+
+
+# ---------------------------------------------------------------------------
+# Deal Radar Feed API (Phase 3.3)
+# ---------------------------------------------------------------------------
+
+@app.get("/api/v1/deal-radar")
+def get_deal_radar(
+    limit: int = Query(50, ge=1, le=100),
+    offset: int = Query(0, ge=0),
+):
+    events = db.get_recent_deal_events(limit=limit, offset=offset)
+    return {"events": events, "total": len(events), "limit": limit, "offset": offset}
+
+
+# ---------------------------------------------------------------------------
+# Product Face-Off & Comparison API (Phase 4.1)
+# ---------------------------------------------------------------------------
+
+class CompareRequest(BaseModel):
+    variant_keys: List[str]
+
+
+@app.post("/api/v1/compare")
+def compare_products(req: CompareRequest):
+    if len(req.variant_keys) < 2 or len(req.variant_keys) > 4:
+        raise HTTPException(status_code=400, detail="Comparison requires 2 to 4 variant keys")
+
+    from .comparison import format_faceoff_comparison
+
+    compared_items = []
+    for v_key in req.variant_keys:
+        # Check in-memory search index first
+        in_mem = _last_results_index.get(v_key)
+        if in_mem:
+            best = in_mem.best_offer
+            price = best.offer.final_price
+            mrp = best.offer.mrp
+            disc = best.offer.displayed_discount_pct or (round(((mrp - price) / mrp) * 100) if mrp and mrp > price else None)
+            ver_disc = best.offer.verified_discount_pct
+            compared_items.append({
+                "variant_key": v_key,
+                "title": in_mem.canonical_title,
+                "price": price,
+                "mrp": mrp,
+                "displayed_discount_pct": disc,
+                "verified_discount_pct": ver_disc,
+                "deal_score": best.deal_score,
+                "recommendation": best.recommendation or best.verdict.value,
+                "stores_count": in_mem.total_offers,
+                "stores": [so.offer.store_name for so in in_mem.all_offers],
+                "total_cost": price,
+                "shipping": 0.0,
+                "availability": best.offer.availability.value,
+                "image_url": in_mem.image_url,
+                "specs": in_mem.specs.model_dump(),
+            })
+            continue
+
+        # Look up in persistent DB catalog
+        prod = db.get_product_by_variant_key(v_key)
+        if prod:
+            offers = db.get_offers_by_product(prod["product_id"])
+            best_offer = offers[0] if offers else None
+            price = best_offer["current_price"] if best_offer else (prod["median_90d"] or 0.0)
+            mrp = best_offer["mrp"] if best_offer else None
+            compared_items.append({
+                "variant_key": v_key,
+                "title": prod["canonical_title"],
+                "price": price,
+                "mrp": mrp,
+                "displayed_discount_pct": round(((mrp - price) / mrp) * 100) if mrp and price and mrp > price else None,
+                "verified_discount_pct": None,
+                "deal_score": prod["deal_score"],
+                "recommendation": prod["recommendation"] or "INSUFFICIENT_DATA",
+                "stores_count": len(offers),
+                "stores": [o["store_name"] for o in offers],
+                "total_cost": price,
+                "shipping": 0.0,
+                "availability": best_offer["availability"] if best_offer else "in_stock",
+                "image_url": prod["image_url"],
+                "specs": {
+                    "brand": prod["brand"],
+                    "category": prod["category"],
+                    "storage": prod["storage"],
+                    "ram": prod["ram"],
+                    "color": prod["color"],
+                    "gpu": prod["gpu"],
+                    "screen_size": prod["screen_size"],
+                },
+            })
+
+    if len(compared_items) < 2:
+        raise HTTPException(status_code=400, detail="Could not find sufficient product data to compare those variants")
+
+    return format_faceoff_comparison(compared_items)
+
+
+
 
 
 @app.get("/api/v1/products/verify-url")

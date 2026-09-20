@@ -38,13 +38,24 @@ from .affiliate import get_affiliate_url
 from .broadcast import deals_ready_to_broadcast, mark_results_seen
 
 import asyncio
+import os
 
 logger = logging.getLogger("dealfinder.scheduler")
 
-# Module-level status cache for quick reads within the same process
+# Module-level status cache and lifecycle state
+_scheduler_instance: Optional[AsyncIOScheduler] = None
+_last_started_at: Optional[str] = None
+_last_completed_at: Optional[str] = None
+_last_success: Optional[bool] = None
+_last_error: Optional[str] = None
+
 _current_status: Optional[SchedulerStatus] = None
 _scan_lock = asyncio.Lock()
 _scan_state: str = "IDLE"  # IDLE, RUNNING, COMPLETED, FAILED
+
+
+def is_scheduler_running() -> bool:
+    return _scheduler_instance is not None and getattr(_scheduler_instance, "running", False)
 
 
 def get_scan_state() -> str:
@@ -144,14 +155,36 @@ def persist_scanned_deals(results: list[VariantResult]) -> int:
 
 
 def get_scheduler_status() -> SchedulerStatus:
-    """Read the latest scheduler status from SQLite or in-memory fallback."""
+    """Read the latest scheduler status combining live runtime state and SQLite metrics."""
+    running = is_scheduler_running()
+    interval_mins = settings.deal_scan_interval_minutes
+    interval_secs = interval_mins * 60
+
+    next_run_val = None
+    if running and _scheduler_instance:
+        job = _scheduler_instance.get_job("deal_scan")
+        if job and getattr(job, "next_run_time", None):
+            next_run_val = job.next_run_time.isoformat()
+
     row = db.get_latest_scheduler_run()
     if row:
+        if not next_run_val:
+            next_run_val = row["next_run"]
+        last_started = _last_started_at or row["run_at"]
+        last_completed = _last_completed_at or row["run_at"]
+        last_succ = _last_success if _last_success is not None else (row["status"] in ("success", "partial"))
         return SchedulerStatus(
+            scheduler_running=running,
+            interval_seconds=interval_secs,
+            last_started_at=last_started,
+            last_completed_at=last_completed,
+            last_success=last_succ,
+            next_run_at=next_run_val,
+            last_error=_last_error,
             enabled=True,
-            interval_minutes=settings.deal_scan_interval_minutes,
+            interval_minutes=interval_mins,
             last_run=row["run_at"],
-            next_run=row["next_run"],
+            next_run=next_run_val,
             last_run_status=row["status"],
             stores_checked=row["stores_checked"],
             stores_successful=row["stores_successful"],
@@ -162,10 +195,17 @@ def get_scheduler_status() -> SchedulerStatus:
             telegram_sent=row["telegram_sent"],
         )
     return SchedulerStatus(
+        scheduler_running=running,
+        interval_seconds=interval_secs,
+        last_started_at=_last_started_at,
+        last_completed_at=_last_completed_at,
+        last_success=_last_success,
+        next_run_at=next_run_val,
+        last_error=_last_error,
         enabled=True,
-        interval_minutes=settings.deal_scan_interval_minutes,
+        interval_minutes=interval_mins,
         last_run=None,
-        next_run=None,
+        next_run=next_run_val,
         last_run_status="never_run",
     )
 
@@ -296,15 +336,23 @@ async def _broadcast(bot: Optional[Bot], results: list[VariantResult]) -> int:
 
 async def deal_scan_job(bot: Optional[Bot] = None) -> SchedulerStatus:
     """Execute a single deal scan cycle, broadcast qualifying deals, and record metrics."""
-    global _scan_state
+    global _scan_state, _last_started_at, _last_completed_at, _last_success, _last_error, _current_status
     if _scan_lock.locked():
-        logger.warning("[SCAN] Previous scan still in progress — skipping to prevent overlap.")
+        logger.warning("[SCAN] Previous in-process scan still in progress — skipping to prevent overlap.")
+        return get_scheduler_status()
+
+    worker_id = f"pid-{os.getpid()}"
+    lease_secs = max(600, settings.deal_scan_interval_minutes * 60 + 300)
+    if not db.acquire_scheduler_lock("deal_sweep", worker_id, lease_seconds=lease_secs):
+        logger.warning("[SCAN] Another worker holds the deal_sweep lock — skipping sweep in worker %s.", worker_id)
         return get_scheduler_status()
 
     async with _scan_lock:
         _scan_state = "RUNNING"
         start_time = datetime.now(timezone.utc)
+        _last_started_at = start_time.isoformat()
         logger.info("[SCAN] Starting deal discovery cycle at %s", start_time.isoformat())
+        logger.info("[DEALFINDER SCHEDULER] Sweep started: %s", start_time.isoformat())
         try:
             # Initialize categories in DB from matrix
             try:
@@ -319,6 +367,40 @@ async def deal_scan_job(bot: Optional[Bot] = None) -> SchedulerStatus:
             
             # Persist discovered candidate deals
             persist_scanned_deals(candidates)
+
+            # Phase 3.2: Check user tracked products & enqueue notifications
+            try:
+                candidate_map = {c.variant_key: c for c in candidates}
+                for tracked in db.get_all_tracked_products():
+                    v_key = tracked["variant_key"]
+                    if v_key in candidate_map:
+                        cand = candidate_map[v_key]
+                        curr_p = cand.best_offer.offer.final_price
+                        tgt = tracked.get("target_price")
+                        if tgt is not None and curr_p <= tgt:
+                            msg = f"Price drop alert: {cand.canonical_title} dropped to ₹{curr_p:,.0f} at {cand.best_offer.offer.store_name} (your target: ₹{tgt:,.0f})"
+                            db.enqueue_notification(user_id=tracked["user_id"], variant_key=v_key, message=msg)
+            except Exception as e:
+                logger.debug("Failed checking tracked products: %s", e)
+
+            # Phase 3.3: Deal Radar event detection
+            try:
+                from .deal_radar import detect_events
+                for cand in candidates:
+                    v_key = cand.variant_key
+                    curr_p = cand.best_offer.offer.final_price
+                    hist = cand.best_offer.history
+                    store_prices = {so.offer.store_id: so.offer.final_price for so in cand.all_offers}
+                    event = detect_events(v_key, curr_p, hist, store_prices=store_prices)
+                    if event:
+                        db.record_deal_event(
+                            variant_key=v_key,
+                            event_type=event.event_type,
+                            magnitude=event.magnitude,
+                            detail=event.detail,
+                        )
+            except Exception as e:
+                logger.debug("Failed detecting Deal Radar events: %s", e)
 
             # Update category deal counts
             try:
@@ -360,33 +442,29 @@ async def deal_scan_job(bot: Optional[Bot] = None) -> SchedulerStatus:
                 next_run=next_time.isoformat(),
             )
 
+            _last_completed_at = now.isoformat()
+            _last_success = (failed == 0 or successful > 0)
+            _last_error = None
+
             logger.info(
                 "[SCAN] Completed in %.1fs: stores_checked=%d successful=%d failed=%d "
                 "rate_limited=%d deals_found=%d qualified_deals=%d telegram_sent=%d",
                 duration_s, checked, successful, failed, rate_limited, deals_found, qualified_deals, telegram_sent,
             )
+            logger.info("[DEALFINDER SCHEDULER] Sweep completed: %s", now.isoformat())
+            logger.info("[DEALFINDER SCHEDULER] Next sweep: %s", next_time.isoformat())
 
-            global _current_status
-            _current_status = SchedulerStatus(
-                enabled=True,
-                interval_minutes=settings.deal_scan_interval_minutes,
-                last_run=now.isoformat(),
-                next_run=next_time.isoformat(),
-                last_run_status=run_status,
-                stores_checked=checked,
-                stores_successful=successful,
-                stores_failed=failed,
-                stores_rate_limited=rate_limited,
-                deals_found=deals_found,
-                qualified_deals=qualified_deals,
-                telegram_sent=telegram_sent,
-            )
             _scan_state = "COMPLETED"
-            return _current_status
+            return get_scheduler_status()
         except Exception as exc:
             _scan_state = "FAILED"
-            logger.exception("[SCAN] Scan cycle failed: %s", exc)
-            raise
+            _last_completed_at = datetime.now(timezone.utc).isoformat()
+            _last_success = False
+            _last_error = str(exc)
+            logger.exception("[DEALFINDER SCHEDULER] Sweep failed: %s", exc)
+            return get_scheduler_status()
+        finally:
+            db.release_scheduler_lock("deal_sweep", worker_id)
 
 
 # Alias for backwards compatibility
@@ -405,3 +483,32 @@ def build_scheduler(bot: Optional[Bot] = None) -> AsyncIOScheduler:
         max_instances=1,
     )
     return scheduler
+
+
+def start_app_scheduler(bot: Optional[Bot] = None) -> AsyncIOScheduler:
+    """Start the application-level AsyncIOScheduler if not already running."""
+    global _scheduler_instance
+    if _scheduler_instance is not None and getattr(_scheduler_instance, "running", False):
+        logger.info("[DEALFINDER SCHEDULER] Already running")
+        return _scheduler_instance
+
+    _scheduler_instance = build_scheduler(bot)
+    _scheduler_instance.start()
+    logger.info("[DEALFINDER SCHEDULER] Started")
+    job = _scheduler_instance.get_job("deal_scan")
+    if job and getattr(job, "next_run_time", None):
+        logger.info("[DEALFINDER SCHEDULER] Next sweep: %s", job.next_run_time.isoformat())
+    return _scheduler_instance
+
+
+def stop_app_scheduler() -> None:
+    """Cleanly shut down the application-level AsyncIOScheduler."""
+    global _scheduler_instance
+    if _scheduler_instance is not None and getattr(_scheduler_instance, "running", False):
+        logger.info("[DEALFINDER SCHEDULER] Shutting down...")
+        try:
+            _scheduler_instance.shutdown(wait=False)
+        except Exception as e:
+            logger.debug("[DEALFINDER SCHEDULER] Shutdown notice: %s", e)
+        _scheduler_instance = None
+        logger.info("[DEALFINDER SCHEDULER] Stopped")

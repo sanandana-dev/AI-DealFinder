@@ -157,6 +157,7 @@ class HistoryStats(BaseModel):
     q1_90d: Optional[float] = None
     q3_90d: Optional[float] = None
     trend: str = "insufficient_data"   # "rising", "falling", "flat", "insufficient_data"
+    std_90d: Optional[float] = None
 
 
 class FakeDiscountFlag(BaseModel):
@@ -241,6 +242,11 @@ class UnifiedProductOffer(BaseModel):
     seller_name: Optional[str] = None
     seller_rating: Optional[float] = None
     last_checked: str
+    match_confidence: Optional[float] = None
+    match_method: Optional[str] = None
+    displayed_discount_pct: Optional[float] = None
+    verified_discount_pct: Optional[float] = None
+    verified_discount_basis: Optional[str] = None
 
 
 class UnifiedProductItem(BaseModel):
@@ -272,6 +278,13 @@ class UnifiedProductItem(BaseModel):
     evidence: Optional[Dict[str, Any]] = None
     summary_rationale: Optional[str] = None
     score_updated_at: Optional[str] = None
+    match_confidence: Optional[float] = None
+    match_method: Optional[str] = None
+    displayed_discount_pct: Optional[float] = None
+    verified_discount_pct: Optional[float] = None
+    verified_discount_basis: Optional[str] = None
+    cheapest_elsewhere_savings: Optional[float] = None
+    cheapest_elsewhere_store: Optional[str] = None
 
 
 class SearchResponse(BaseModel):
@@ -287,6 +300,7 @@ class SearchResponse(BaseModel):
     source_errors: List[str] = Field(default_factory=list)
     total_matches: int
     results: List[VariantResult]
+    top_result: Optional[VariantResult] = None
     warnings: List[str] = Field(default_factory=list)
 
 
@@ -338,8 +352,18 @@ class DealRecord(BaseModel):
 
 
 class SchedulerStatus(BaseModel):
-    enabled: bool
-    interval_minutes: int
+    # Live runtime state (Task 8)
+    scheduler_running: bool = False
+    interval_seconds: int = 600
+    last_started_at: Optional[str] = None
+    last_completed_at: Optional[str] = None
+    last_success: Optional[bool] = None
+    next_run_at: Optional[str] = None
+    last_error: Optional[str] = None
+
+    # Backwards-compatible fields
+    enabled: bool = False
+    interval_minutes: int = 10
     last_run: Optional[str] = None
     next_run: Optional[str] = None
     last_run_status: str = "never_run"  # "success" | "partial" | "failed" | "never_run"

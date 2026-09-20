@@ -161,6 +161,15 @@ async def test_multi_store_matching_and_price_comparison():
     assert len(prod.all_store_offers) == 2
     assert resp.stores_compared == 2
 
+    # Phase 1: verify match & discount fields
+    assert prod.match_confidence is not None
+    assert prod.match_method is not None
+    assert prod.displayed_discount_pct is not None
+    assert prod.cheapest_elsewhere_savings is None  # Store A is already the lowest
+    store_b_offer = next(o for o in prod.all_store_offers if o.store_id == "store_b")
+    assert store_b_offer.match_confidence is not None
+    assert store_b_offer.displayed_discount_pct is not None
+
 
 def test_telegram_natural_language_cleanup():
     assert _clean_natural_query("find samsung m17 5g") == "samsung m17 5g"
@@ -215,3 +224,156 @@ def test_scheduler_safe_status_without_crash():
     assert state in ("IDLE", "RUNNING", "COMPLETED", "FAILED")
     status = get_scheduler_status()
     assert status.enabled is True
+
+
+def test_affiliate_neutrality_invariant():
+    """Assert that _pick_best_offer ignores affiliate_url / has_affiliate_link completely."""
+    from app.models import (
+        NormalizedOffer, NormalizedSpecs, ScoredOffer, Availability,
+        ExtractionMethod, HistoryStats, FakeDiscountFlag, ConfidenceBreakdown, DealVerdict
+    )
+    from app.orchestrator import _pick_best_offer
+    from datetime import datetime, timezone
+
+    now = datetime.now(timezone.utc)
+    specs = NormalizedSpecs(brand="Apple", model="iPhone 15")
+    hist = HistoryStats(days_of_data=30, avg_30d=70000.0, low_90d=68000.0)
+    fake_flag = FakeDiscountFlag(is_fake_discount=False, advertised_discount_pct=0.0, real_discount_vs_30d_pct=None)
+    conf = ConfidenceBreakdown(freshness_weight=1.0, extraction_weight=1.0, match_weight=1.0, source_status_weight=1.0, overall=0.9)
+
+    # Offer A: Lower deal score, but HAS an affiliate link
+    offer_a = NormalizedOffer(
+        offer_id="offer_a_1",
+        store_id="store_a",
+        store_name="Store A",
+        source_title="iPhone 15",
+        url="https://storea.com/item",
+        price=71000.0,
+        final_price=71000.0,
+        availability=Availability.IN_STOCK,
+        specs=specs,
+        extraction_method=ExtractionMethod.STRUCTURED_DATA,
+        checked_at=now,
+        affiliate_url="https://storea.com/affiliate",
+    )
+    scored_a = ScoredOffer(
+        offer=offer_a,
+        history=hist,
+        fake_discount=fake_flag,
+        confidence=conf,
+        deal_score=60.0,
+        verdict=DealVerdict.WAIT,
+        explanation="Okay deal",
+    )
+
+    # Offer B: Higher deal score, NO affiliate link
+    offer_b = NormalizedOffer(
+        offer_id="offer_b_1",
+        store_id="store_b",
+        store_name="Store B",
+        source_title="iPhone 15",
+        url="https://storeb.com/item",
+        price=67000.0,
+        final_price=67000.0,
+        availability=Availability.IN_STOCK,
+        specs=specs,
+        extraction_method=ExtractionMethod.STRUCTURED_DATA,
+        checked_at=now,
+        affiliate_url=None,
+    )
+    scored_b = ScoredOffer(
+        offer=offer_b,
+        history=hist,
+        fake_discount=fake_flag,
+        confidence=conf,
+        deal_score=88.0,
+        verdict=DealVerdict.BUY,
+        explanation="Great deal",
+    )
+
+    best = _pick_best_offer([scored_a, scored_b])
+    # Must pick Offer B on merits, not monetization
+    assert best.offer.store_id == "store_b"
+    assert best.deal_score == 88.0
+
+
+def test_same_product_cheaper_savings():
+    """Assert cheapest_elsewhere_savings is computed when primary offer is not the cheapest."""
+    from app.models import (
+        NormalizedOffer, NormalizedSpecs, ScoredOffer, Availability,
+        ExtractionMethod, VariantResult, HistoryStats, FakeDiscountFlag, ConfidenceBreakdown, DealVerdict
+    )
+    from app.orchestrator import _build_unified_products
+    from datetime import datetime, timezone
+
+    now = datetime.now(timezone.utc)
+    specs = NormalizedSpecs(brand="Sony", model="WH-1000XM5")
+    hist = HistoryStats(days_of_data=30, avg_30d=28000.0, low_90d=24990.0)
+    fake_flag = FakeDiscountFlag(is_fake_discount=False, advertised_discount_pct=0.0, real_discount_vs_30d_pct=None)
+    conf = ConfidenceBreakdown(freshness_weight=1.0, extraction_weight=1.0, match_weight=1.0, source_status_weight=1.0, overall=0.9)
+
+    # Offer A: Current store price ₹29,990
+    offer_a = NormalizedOffer(
+        offer_id="offer_a_sony",
+        store_id="store_a",
+        store_name="Store A",
+        source_title="Sony WH-1000XM5",
+        url="https://storea.com/item",
+        price=29990.0,
+        final_price=29990.0,
+        availability=Availability.IN_STOCK,
+        specs=specs,
+        extraction_method=ExtractionMethod.STRUCTURED_DATA,
+        checked_at=now,
+    )
+    scored_a = ScoredOffer(
+        offer=offer_a,
+        history=hist,
+        fake_discount=fake_flag,
+        confidence=conf,
+        deal_score=80.0,
+        verdict=DealVerdict.BUY,
+        explanation="Best verified offer",
+    )
+
+    # Offer B: Cheaper price ₹24,990 at Store B
+    offer_b = NormalizedOffer(
+        offer_id="offer_b_sony",
+        store_id="store_b",
+        store_name="Store B",
+        source_title="Sony WH-1000XM5",
+        url="https://storeb.com/item",
+        price=24990.0,
+        final_price=24990.0,
+        availability=Availability.IN_STOCK,
+        specs=specs,
+        extraction_method=ExtractionMethod.STRUCTURED_DATA,
+        checked_at=now,
+    )
+    scored_b = ScoredOffer(
+        offer=offer_b,
+        history=hist,
+        fake_discount=fake_flag,
+        confidence=conf,
+        deal_score=75.0,
+        verdict=DealVerdict.WAIT,
+        explanation="Cheaper offer",
+    )
+
+    vr = VariantResult(
+        variant_key="sony|wh1000xm5|none|none|black|none",
+        canonical_title="Sony WH-1000XM5",
+        specs=specs,
+        best_offer=scored_a,
+        all_offers=[scored_a, scored_b],
+        total_offers=2,
+        sources_checked=2,
+    )
+
+    items = _build_unified_products([vr])
+    assert len(items) == 1
+    prod = items[0]
+    assert prod.price == 29990.0
+    assert prod.best_price == 24990.0
+    assert prod.cheapest_elsewhere_savings == 5000.0
+    assert prod.cheapest_elsewhere_store == "Store B"
