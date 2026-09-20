@@ -1943,7 +1943,6 @@
 
       const conf = deal.confidence || deal.confidence_level || (isInsufficient ? "NONE" : "MEDIUM");
       const confScore = deal.confidenceScore != null ? deal.confidenceScore : (deal.confidence_score != null ? deal.confidence_score : 0.8);
-      const obsDays = (deal.evidence && deal.evidence.observationDays) || deal.observation_days || 47;
 
       const buyUrl = deal.affiliate_url || deal.url || "#";
       const storeName = deal.store_name || deal.store_id || "Online Store";
@@ -1985,11 +1984,7 @@
       if (deal.model && deal.model !== deal.brand) identityChips.push(`<span class="identity-tag">${escapeHTML(deal.model)}</span>`);
       if (deal.category) identityChips.push(`<span class="identity-tag">${escapeHTML(deal.category)}</span>`);
 
-      // Empirical Baselines: 90d Median & Historical Floor
-      const median90d = (deal.evidence && deal.evidence.rollingMedian90d) || deal.median_90d;
-      const floor90d = (deal.evidence && deal.evidence.historicalMin90d) || deal.min_90d;
-      const currentPrice = deal.current_price || 0;
-
+      // Empirical Baselines & Signals
       let signalHtml = "";
       if (isInsufficient || !median90d) {
         signalHtml = `<span class="historical-signal-chip signal-warming">⏳ Baseline warming (${obsDays}/${reqDays} days)</span>`;
@@ -2240,11 +2235,6 @@
       // Prices & Baselines
       const bestPrice = bestOffer.final_price || bestOffer.current_price || 0;
       const bestMrp = bestOffer.mrp || r.mrp;
-      const ev = (best && best.evidence) || {};
-      const median90d = ev.rolling_median_90d || ev.rollingMedian90d;
-      const floor90d = ev.historical_min_90d || ev.historicalMin90d;
-      const obsDays = ev.observation_days || ev.observationDays || 30;
-
       let signalHtml = "";
       if (isInsufficient || !median90d) {
         signalHtml = `<span class="historical-signal-chip signal-warming">⏳ Baseline warming (${obsDays}/${reqDays} days)</span>`;
