@@ -27,6 +27,7 @@ from .models import (
     ParsedIntent,
     PricePoint,
     ScoredOffer,
+    ScrapeResult,
     SearchResponse,
     StoreStatus,
     UnifiedProductItem,

@@ -142,7 +142,9 @@ CREATE TABLE IF NOT EXISTS products (
     max_90d REAL,
     q1_price REAL,
     q3_price REAL,
-    score_updated_at TEXT
+    score_updated_at TEXT,
+    primary_category TEXT,
+    subcategory TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_products_brand ON products(brand);
 CREATE INDEX IF NOT EXISTS idx_products_category ON products(category);
@@ -373,6 +375,8 @@ def init_db() -> None:
                 ("cross_store_score", "REAL"),
                 ("reference_price_score", "REAL"),
                 ("score_updated_at", "TEXT"),
+                ("primary_category", "TEXT"),
+                ("subcategory", "TEXT"),
             ]
             for col_name, col_type in deal_columns_to_add:
                 if col_name not in existing_cols:
@@ -392,6 +396,8 @@ def init_db() -> None:
                 ("q1_price", "REAL"),
                 ("q3_price", "REAL"),
                 ("score_updated_at", "TEXT"),
+                ("primary_category", "TEXT"),
+                ("subcategory", "TEXT"),
             ]
             for col_name, col_type in product_columns_to_add:
                 if col_name not in existing_prod_cols:
@@ -414,10 +420,13 @@ def init_db() -> None:
                 conn.execute("ALTER TABLE price_alerts ADD COLUMN last_alerted_at TEXT")
 
             conn.execute("CREATE INDEX IF NOT EXISTS idx_deals_category ON deals(category)")
+            conn.execute("CREATE INDEX IF NOT EXISTS idx_deals_category_subcat ON deals(primary_category, subcategory)")
+            conn.execute("CREATE INDEX IF NOT EXISTS idx_products_category_subcat ON products(primary_category, subcategory)")
             conn.execute("CREATE INDEX IF NOT EXISTS idx_deals_score_discount ON deals(deal_score DESC, verified_discount_pct DESC)")
             conn.execute("CREATE INDEX IF NOT EXISTS idx_deals_discounts ON deals(verified_discount_pct, displayed_discount_pct)")
             conn.execute("CREATE INDEX IF NOT EXISTS idx_deals_last_seen ON deals(last_seen_at DESC)")
             conn.execute("CREATE INDEX IF NOT EXISTS idx_deals_price ON deals(current_price)")
+            conn.execute("CREATE VIEW IF NOT EXISTS canonical_products AS SELECT * FROM products")
             conn.execute("CREATE INDEX IF NOT EXISTS idx_deals_recommendation ON deals(recommendation)")
             conn.execute("CREATE INDEX IF NOT EXISTS idx_offers_product_price ON offers(product_id, current_price ASC)")
             conn.execute("CREATE INDEX IF NOT EXISTS idx_price_history_pid_time ON price_history(product_id, timestamp DESC)")
@@ -1081,14 +1090,24 @@ def get_deals_paginated(
     min_score: Optional[float] = None,
     sort_by: str = "deal_score_desc",
     verified_only: bool = False,
+    primary_category: Optional[str] = None,
+    subcategory: Optional[str] = None,
 ) -> List[sqlite3.Row]:
     offset = max(0, (page - 1) * per_page)
     clauses = ["current_price > 0"]
     params: List[object] = []
 
-    if category:
-        clauses.append("(category = ? OR category LIKE ?)")
-        params.extend([category, f"%{category}%"])
+    if primary_category:
+        clauses.append("(primary_category = ? OR category = ? OR category LIKE ?)")
+        params.extend([primary_category, primary_category, f"%{primary_category}%"])
+    elif category:
+        clauses.append("(category = ? OR category LIKE ? OR primary_category = ?)")
+        params.extend([category, f"%{category}%", category])
+
+    if subcategory:
+        clauses.append("(subcategory = ? OR category = ? OR category LIKE ? OR product_title LIKE ?)")
+        params.extend([subcategory, subcategory, f"%{subcategory}%", f"%{subcategory}%"])
+
     if min_discount is not None:
         clauses.append("(verified_discount_pct >= ? OR displayed_discount_pct >= ?)")
         params.extend([min_discount, min_discount])
@@ -1126,13 +1145,23 @@ def count_deals(
     min_discount: Optional[float] = None,
     min_score: Optional[float] = None,
     verified_only: bool = False,
+    primary_category: Optional[str] = None,
+    subcategory: Optional[str] = None,
 ) -> int:
     clauses = ["current_price > 0"]
     params: List[object] = []
 
-    if category:
-        clauses.append("(category = ? OR category LIKE ?)")
-        params.extend([category, f"%{category}%"])
+    if primary_category:
+        clauses.append("(primary_category = ? OR category = ? OR category LIKE ?)")
+        params.extend([primary_category, primary_category, f"%{primary_category}%"])
+    elif category:
+        clauses.append("(category = ? OR category LIKE ? OR primary_category = ?)")
+        params.extend([category, f"%{category}%", category])
+
+    if subcategory:
+        clauses.append("(subcategory = ? OR category = ? OR category LIKE ? OR product_title LIKE ?)")
+        params.extend([subcategory, subcategory, f"%{subcategory}%", f"%{subcategory}%"])
+
     if min_discount is not None:
         clauses.append("(verified_discount_pct >= ? OR displayed_discount_pct >= ?)")
         params.extend([min_discount, min_discount])

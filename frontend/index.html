@@ -141,58 +141,58 @@
         <div class="category-grid">
           <!-- Electronics -->
           <div class="cat-card cat-electronics" onclick="navigateToCategory('electronics')">
-            <div class="cat-card-icon">💻</div>
+            <div class="cat-card-icon">📱</div>
             <h3 class="cat-card-title">Electronics</h3>
             <p class="cat-card-desc">Mobiles, Laptops, TVs</p>
           </div>
 
-          <!-- Smartphones -->
-          <div class="cat-card cat-fashion" onclick="navigateToCategory('smartphones')">
-            <div class="cat-card-icon">📱</div>
-            <h3 class="cat-card-title">Smartphones</h3>
-            <p class="cat-card-desc">Apple, Samsung, 5G</p>
-          </div>
-
-          <!-- Laptops -->
-          <div class="cat-card cat-gaming" onclick="navigateToCategory('laptops')">
-            <div class="cat-card-icon">💻</div>
-            <h3 class="cat-card-title">Laptops & PC</h3>
-            <p class="cat-card-desc">Gaming, Ultrabooks</p>
-          </div>
-
-          <!-- Audio -->
-          <div class="cat-card cat-beauty" onclick="navigateToCategory('audio')">
-            <div class="cat-card-icon">🎧</div>
-            <h3 class="cat-card-title">Audio</h3>
-            <p class="cat-card-desc">Headphones, Earbuds</p>
-          </div>
-
-          <!-- TVs -->
-          <div class="cat-card cat-home" onclick="navigateToCategory('tvs')">
-            <div class="cat-card-icon">📺</div>
-            <h3 class="cat-card-title">Displays & TVs</h3>
-            <p class="cat-card-desc">4K OLED, QLED, Smart</p>
-          </div>
-
-          <!-- Watches -->
-          <div class="cat-card cat-sports" onclick="navigateToCategory('watches')">
-            <div class="cat-card-icon">⌚</div>
-            <h3 class="cat-card-title">Smartwatches</h3>
-            <p class="cat-card-desc">Fitness, Cellular</p>
-          </div>
-
-          <!-- Home Appliances -->
-          <div class="cat-card cat-groceries" onclick="navigateToCategory('home_appliances')">
-            <div class="cat-card-icon">🏠</div>
-            <h3 class="cat-card-title">Appliances</h3>
-            <p class="cat-card-desc">Refrigerators, ACs</p>
-          </div>
-
           <!-- Fashion -->
-          <div class="cat-card cat-books" onclick="navigateToCategory('fashion')">
+          <div class="cat-card cat-fashion" onclick="navigateToCategory('fashion')">
             <div class="cat-card-icon">👕</div>
             <h3 class="cat-card-title">Fashion</h3>
-            <p class="cat-card-desc">Clothing, Shoes</p>
+            <p class="cat-card-desc">Men, Women, Kids, Shoes</p>
+          </div>
+
+          <!-- Home & Living -->
+          <div class="cat-card cat-home" onclick="navigateToCategory('home-living')">
+            <div class="cat-card-icon">🛋️</div>
+            <h3 class="cat-card-title">Home & Living</h3>
+            <p class="cat-card-desc">Furniture, Kitchen, Decor</p>
+          </div>
+
+          <!-- Gaming -->
+          <div class="cat-card cat-gaming" onclick="navigateToCategory('gaming')">
+            <div class="cat-card-icon">🎮</div>
+            <h3 class="cat-card-title">Gaming</h3>
+            <p class="cat-card-desc">Laptops, GPUs, Consoles</p>
+          </div>
+
+          <!-- Beauty -->
+          <div class="cat-card cat-beauty" onclick="navigateToCategory('beauty')">
+            <div class="cat-card-icon">🧴</div>
+            <h3 class="cat-card-title">Beauty & Care</h3>
+            <p class="cat-card-desc">Skincare, Fragrance, Makeup</p>
+          </div>
+
+          <!-- Automotive -->
+          <div class="cat-card cat-groceries" onclick="navigateToCategory('automotive')">
+            <div class="cat-card-icon">🚗</div>
+            <h3 class="cat-card-title">Automotive</h3>
+            <p class="cat-card-desc">Car & Bike Gear, Parts</p>
+          </div>
+
+          <!-- Sports & Fitness -->
+          <div class="cat-card cat-sports" onclick="navigateToCategory('sports-fitness')">
+            <div class="cat-card-icon">🏋️</div>
+            <h3 class="cat-card-title">Sports & Fitness</h3>
+            <p class="cat-card-desc">Gym, Running, Outdoor</p>
+          </div>
+
+          <!-- Books & Stationery -->
+          <div class="cat-card cat-books" onclick="navigateToCategory('books-stationery')">
+            <div class="cat-card-icon">📚</div>
+            <h3 class="cat-card-title">Books & Stationery</h3>
+            <p class="cat-card-desc">Books, Office, Art Supplies</p>
           </div>
         </div>
       </section>
@@ -309,6 +309,21 @@
             <span id="category-metric-count" class="metric-badge">... products</span>
             <span class="metric-badge">6 stores tracked</span>
             <span class="metric-badge">90-Day Empirical Audit</span>
+          </div>
+
+          <!-- Secondary In-Page Search Bar -->
+          <div style="margin-top: 16px; max-width: 580px;">
+            <form id="category-search-form" class="hero-search-box" style="box-shadow: var(--shadow-subtle);">
+              <span class="hero-search-icon">🔍</span>
+              <input 
+                type="text" 
+                id="category-search-input" 
+                class="hero-search-input" 
+                placeholder="Search products, brands, or paste store URLs..." 
+                autocomplete="off"
+              />
+              <button type="submit" class="hero-search-btn">Search</button>
+            </form>
           </div>
         </div>
       </div>

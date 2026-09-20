@@ -3,7 +3,30 @@
  * Client-Side Router, Dynamic Category Engine, API Orchestrator & UI Controllers
  */
 
-const API_BASE = window.location.origin + "/api/v1";
+let API_BASE = (window.location.protocol === 'file:' || (window.location.port !== '8000' && window.location.port !== '8080' && window.location.port !== ''))
+  ? (localStorage.getItem('dealfinder_backend_url') || 'http://127.0.0.1:8000/api/v1')
+  : window.location.origin + '/api/v1';
+
+// Auto-discover backend port if on Live Server (5500)
+async function autoDiscoverBackend() {
+  if (window.location.protocol === 'http:' && window.location.port !== '8000' && window.location.port !== '8080' && window.location.port !== '') {
+    for (const port of [8000, 8080]) {
+      try {
+        const ctrl = new AbortController();
+        const tm = setTimeout(() => ctrl.abort(), 1200);
+        const r = await fetch(`http://127.0.0.1:${port}/api/v1/health`, { signal: ctrl.signal });
+        clearTimeout(tm);
+        if (r.ok) {
+          API_BASE = `http://127.0.0.1:${port}/api/v1`;
+          localStorage.setItem('dealfinder_backend_url', API_BASE);
+          console.log(`[DEALFINDER] Connected to backend on port ${port}`);
+          break;
+        }
+      } catch (_) {}
+    }
+  }
+}
+autoDiscoverBackend();
 
 // Application State
 const AppState = {
@@ -25,10 +48,53 @@ const AppState = {
 const CATEGORY_META = {
   electronics: {
     name: "Electronics",
-    icon: "⚡",
+    icon: "📱",
     desc: "Mobiles, laptops, tablets, smart accessories, and computing gear cross-verified against 90-day history.",
-    subcategories: ["All", "Mobiles", "Laptops", "Tablets", "Accessories", "Storage"],
+    subcategories: ["All", "Mobiles", "Laptops & PCs", "Audio", "TVs & Displays", "Cameras", "Tablets", "Smartwatches", "Accessories", "Components"],
   },
+  fashion: {
+    name: "Fashion",
+    icon: "👕",
+    desc: "Verified drops on top branded apparel, footwear, jackets, and curated styles with authentic discounts.",
+    subcategories: ["All", "Men", "Women", "Kids", "Shoes", "Bags", "Accessories", "Sportswear"],
+  },
+  "home-living": {
+    name: "Home & Living",
+    icon: "🛋️",
+    desc: "Furniture, kitchenware, appliances, decor, and bedroom essentials cross-verified across top retailers.",
+    subcategories: ["All", "Furniture", "Kitchen", "Appliances", "Home Decor", "Lighting", "Bedroom", "Bathroom", "Storage"],
+  },
+  gaming: {
+    name: "Gaming",
+    icon: "🎮",
+    desc: "Gaming laptops, custom PCs, GPUs, PlayStation, Xbox, and high-precision mechanical peripherals.",
+    subcategories: ["All", "Gaming Laptops", "Gaming PCs", "GPUs", "Consoles", "Games", "Controllers", "Peripherals"],
+  },
+  beauty: {
+    name: "Beauty & Personal Care",
+    icon: "🧴",
+    desc: "Skincare, cosmetics, haircare, and fragrances with verified pricing against inflated reference MRPs.",
+    subcategories: ["All", "Skincare", "Makeup", "Haircare", "Fragrance", "Personal Care"],
+  },
+  automotive: {
+    name: "Automotive",
+    icon: "🚗",
+    desc: "Certified car accessories, riding gear, spare parts, tools, and auto maintenance gear.",
+    subcategories: ["All", "Car Accessories", "Bike Accessories", "Parts", "Tools", "Car Care"],
+  },
+  "sports-fitness": {
+    name: "Sports & Fitness",
+    icon: "🏋️",
+    desc: "Home gym equipment, running gear, cycling accessories, and active performance wear.",
+    subcategories: ["All", "Gym Equipment", "Running", "Cycling", "Outdoor", "Sportswear"],
+  },
+  "books-stationery": {
+    name: "Books & Stationery",
+    icon: "📚",
+    desc: "Bestselling literature, academic textbooks, office supplies, and premium art materials.",
+    subcategories: ["All", "Books", "School", "College", "Office", "Art Supplies"],
+  },
+  // Backward-compatible aliases
   smartphones: {
     name: "Smartphones",
     icon: "📱",
@@ -60,28 +126,10 @@ const CATEGORY_META = {
     subcategories: ["All", "Apple Watch", "WearOS", "Fitness Bands", "Under ₹3,000"],
   },
   home_appliances: {
-    name: "Home Appliances",
+    name: "Appliances",
     icon: "🏠",
     desc: "Smart washing machines, double-door refrigerators, inverter ACs, and microwaves.",
     subcategories: ["All", "Refrigerators", "Washing Machines", "Air Conditioners", "Microwaves"],
-  },
-  fashion: {
-    name: "Fashion & Clothing",
-    icon: "👕",
-    desc: "Verified drops on top branded apparel, footwear, jackets, and accessories.",
-    subcategories: ["All", "Men", "Women", "Footwear", "Watches", "Winterwear"],
-  },
-  groceries: {
-    name: "Groceries & Essentials",
-    icon: "🛒",
-    desc: "Daily staples, gourmet beverages, personal care, and household bulk deals.",
-    subcategories: ["All", "Daily Essentials", "Beverages", "Snacks", "Household"],
-  },
-  gaming: {
-    name: "Gaming Gear",
-    icon: "🎮",
-    desc: "PlayStation, Xbox, Nintendo, controllers, and mechanical gaming accessories.",
-    subcategories: ["All", "Consoles", "Controllers", "Keyboards", "Gaming Mice", "Headsets"],
   },
   sports: {
     name: "Sports & Fitness",
@@ -136,19 +184,49 @@ document.addEventListener("DOMContentLoaded", () => {
 // ==========================================================================
 // Client-Side Routing (Dual-View: Dashboard vs Dedicated Category View)
 // ==========================================================================
+function getQueryParamFromHash(param) {
+  const hash = window.location.hash || "";
+  const qIndex = hash.indexOf("?");
+  if (qIndex === -1) {
+    const parts = hash.split("/");
+    if (parts.length > 2 && parts[1] === "search") {
+      return decodeURIComponent(parts.slice(2).join("/"));
+    }
+    return "";
+  }
+  const searchParams = new URLSearchParams(hash.substring(qIndex));
+  return searchParams.get(param) || "";
+}
+
 function initRouting() {
   window.addEventListener("hashchange", handleRouteChange);
+
+  // Check if loaded with query params in URL query string (e.g. /search?q=... or /?q=...)
+  const urlParams = new URLSearchParams(window.location.search);
+  const searchQ = urlParams.get("q");
+  if (searchQ && !window.location.hash.startsWith("#/search")) {
+    window.location.hash = `#/search?q=${encodeURIComponent(searchQ)}`;
+    return;
+  }
+
   handleRouteChange();
 }
 
 function handleRouteChange() {
   const hash = window.location.hash || "#dashboard";
 
-  if (hash.startsWith("#/category/")) {
-    const slug = hash.replace("#/category/", "").trim().toLowerCase();
+  if (hash.startsWith("#/search")) {
+    const rawQuery = getQueryParamFromHash("q") || "";
+    showSearchView(rawQuery);
+  } else if (hash.startsWith("#/category/")) {
+    const slug = hash.replace("#/category/", "").split("?")[0].trim().toLowerCase();
     showCategoryView(slug);
   } else if (hash.startsWith("#/check")) {
+    const rawQuery = getQueryParamFromHash("q") || "";
     showCheckView();
+    if (rawQuery) {
+      loadCheckVerdict(rawQuery);
+    }
   } else if (hash.startsWith("#/compare")) {
     showCompareView();
   } else if (hash.startsWith("#/watchlist")) {
@@ -171,6 +249,85 @@ function showDashboardView() {
   if (vComp) vComp.style.display = "none";
 
   window.scrollTo({ top: 0, behavior: "smooth" });
+}
+
+function showSearchView(query) {
+  const vDash = document.getElementById("view-dashboard");
+  const vCat = document.getElementById("view-category");
+  const vCheck = document.getElementById("view-check");
+  const vComp = document.getElementById("view-compare");
+
+  if (vDash) vDash.style.display = "none";
+  if (vCat) vCat.style.display = "block";
+  if (vCheck) vCheck.style.display = "none";
+  if (vComp) vComp.style.display = "none";
+
+  AppState.activeCategory = "search";
+  AppState.activeSubcategory = "all";
+  AppState.activePriceBracket = "all";
+
+  // Sync search input boxes
+  const heroInput = document.getElementById("hero-search-input");
+  if (heroInput) heroInput.value = query;
+  const catInput = document.getElementById("category-search-input");
+  if (catInput) catInput.value = query;
+
+  renderSearchShell(query);
+
+  if (query && query.trim()) {
+    executeNaturalSearch(query.trim());
+  } else {
+    const countEl = document.getElementById("category-metric-count");
+    if (countEl) countEl.textContent = "0 products";
+    const container = document.getElementById("category-products-grid");
+    if (container) {
+      container.innerHTML = renderEmptyState("Please enter a product name, model, or brand to search.");
+    }
+  }
+
+  window.scrollTo({ top: 0, behavior: "smooth" });
+}
+
+function renderSearchShell(query) {
+  const breadcrumbEl = document.getElementById("category-breadcrumb-current");
+  const iconEl = document.getElementById("category-header-icon");
+  const titleEl = document.getElementById("category-header-title");
+  const descEl = document.getElementById("category-header-desc");
+  const countEl = document.getElementById("category-metric-count");
+
+  if (breadcrumbEl) breadcrumbEl.textContent = query ? `Search: "${query}"` : "Search";
+  if (iconEl) iconEl.textContent = "🔍";
+  if (titleEl) titleEl.textContent = query ? `Results for "${query}"` : "Product Search";
+  if (descEl) descEl.textContent = "Cross-checking 6 active shopping stores with empirical 90-day history.";
+  if (countEl) countEl.textContent = "Searching...";
+
+  // Render Electronics subcategories for filtering search results:
+  const pillsWrap = document.getElementById("category-subcategories-bar");
+  if (pillsWrap) {
+    const subcats = [
+      "All", "Mobiles", "Laptops & PCs", "Audio", "TVs & Displays", 
+      "Cameras", "Tablets", "Smartwatches", "Accessories", "Components"
+    ];
+    pillsWrap.innerHTML = subcats.map(sub => `
+      <button class="subcat-pill ${sub.toLowerCase() === AppState.activeSubcategory ? 'active' : ''}" onclick="filterSubcategory('${sub.toLowerCase()}')">
+        ${sub}
+      </button>
+    `).join("");
+  }
+
+  // Reset price brackets UI
+  const btns = document.querySelectorAll(".price-bracket-btn");
+  btns.forEach(b => {
+    if (b.getAttribute("data-bracket") === "all") {
+      b.classList.add("active");
+    } else {
+      b.classList.remove("active");
+    }
+  });
+
+  // Reset sort dropdown
+  const sortSelect = document.getElementById("category-sort-select");
+  if (sortSelect) sortSelect.value = AppState.activeSort || "deal_score_desc";
 }
 
 function showCategoryView(slug) {
@@ -392,6 +549,120 @@ function filterPriceBracket(bracket) {
   applyCategoryFiltersAndRender();
 }
 
+const SUBCAT_KEYWORDS = {
+  "mobiles": ["mobile", "phone", "smartphone", "iphone", "galaxy", "pixel", "oneplus", "xiaomi", "redmi", "realme", "motorola", "5g"],
+  "laptops & pcs": ["laptop", "pc", "desktop", "macbook", "computer", "notebook", "thinkpad", "ideapad", "pavilion", "rog", "tuf", "gaming", "chromebook"],
+  "audio": ["audio", "headphone", "earphone", "earbud", "airpod", "soundbar", "speaker", "tws", "anc", "wh-1000", "bass", "wireless"],
+  "tvs & displays": ["tv", "television", "display", "monitor", "oled", "qled", "led", "screen", "4k"],
+  "cameras": ["camera", "dslr", "mirrorless", "lens", "action cam", "gopro", "tripod"],
+  "tablets": ["tablet", "ipad", "tab", "kindle", "surface", "pad"],
+  "smartwatches": ["watch", "smartwatch", "fitness band", "tracker", "band"],
+  "accessories": ["case", "cover", "charger", "cable", "adapter", "stand", "mouse", "keyboard", "power bank"],
+  "components": ["processor", "graphics card", "gpu", "cpu", "motherboard", "ram", "ssd", "rtx", "gtx", "intel", "amd", "ryzen"],
+};
+
+function matchesSubcategory(product, subcategorySlug) {
+  if (!subcategorySlug || subcategorySlug === "all") return true;
+  const sub = subcategorySlug.toLowerCase().trim();
+  const title = (product.product_title || product.title || "").toLowerCase();
+  const brand = (product.brand || "").toLowerCase();
+  const vkey = (product.variant_key || "").toLowerCase();
+  const combined = `${title} ${brand} ${vkey}`;
+
+  const keywords = SUBCAT_KEYWORDS[sub];
+  if (keywords && keywords.length > 0) {
+    if (keywords.some(kw => combined.includes(kw))) {
+      return true;
+    }
+  }
+  return combined.includes(sub);
+}
+
+function normalizeProductToCard(item) {
+  if (!item) return {};
+
+  const isVariantResult = Boolean(item.canonical_title || item.best_offer);
+
+  let title = "";
+  let price = 0;
+  let mrp = null;
+  let store = "Store";
+  let url = "#";
+  let imageUrl = null;
+  let dispPct = 0;
+  let verPct = null;
+  let dealScore = null;
+  let recommendation = "INSUFFICIENT_DATA";
+  let confidenceLevel = "NONE";
+  let variantKey = item.variant_key || "";
+  let brand = item.brand || "";
+  let savings = item.cheapest_elsewhere_savings || null;
+  let altStore = item.cheapest_elsewhere_store || null;
+
+  if (isVariantResult) {
+    title = item.canonical_title || item.title || "Verified Deal";
+    brand = (item.specs && item.specs.brand) || item.brand || "";
+    if (item.best_offer && item.best_offer.offer) {
+      const off = item.best_offer.offer;
+      price = off.final_price !== undefined ? off.final_price : 0;
+      mrp = off.original_price || (price ? Math.round(price * 1.25) : null);
+      store = off.store_name || "Store";
+      url = off.url || "#";
+      imageUrl = off.image_url || null;
+    }
+    if (item.best_offer) {
+      dealScore = item.best_offer.deal_score !== undefined ? item.best_offer.deal_score : null;
+      recommendation = item.best_offer.recommendation || "INSUFFICIENT_DATA";
+      confidenceLevel = item.best_offer.confidence_level || "NONE";
+      if (item.best_offer.verified_discount) {
+        dispPct = item.best_offer.verified_discount.displayed_discount_pct || 0;
+        verPct = item.best_offer.verified_discount.verified_discount_pct || null;
+      }
+    }
+  } else {
+    // UnifiedProductItem
+    title = item.title || item.canonical_title || item.product_title || "Verified Deal";
+    brand = item.brand || "";
+    price = item.price !== undefined ? item.price : (item.current_price !== undefined ? item.current_price : 0);
+    mrp = item.mrp || (price ? Math.round(price * 1.25) : null);
+    store = item.store || item.store_name || "Store";
+    url = item.store_url || item.url || item.affiliate_url || "#";
+    imageUrl = item.image_url || null;
+    dispPct = item.displayed_discount_pct !== undefined ? item.displayed_discount_pct : (item.discount_percent !== undefined ? item.discount_percent : 0);
+    verPct = item.verified_discount_pct !== undefined ? item.verified_discount_pct : null;
+    dealScore = item.deal_score !== undefined ? item.deal_score : null;
+    recommendation = item.recommendation || "INSUFFICIENT_DATA";
+    confidenceLevel = item.confidence_level || "NONE";
+  }
+
+  if (!dispPct && mrp && price && mrp > price) {
+    dispPct = Math.round(((mrp - price) / mrp) * 100);
+  }
+
+  return {
+    product_title: title,
+    title: title,
+    brand: brand,
+    current_price: price,
+    price: price,
+    mrp: mrp,
+    store_name: store,
+    store: store,
+    url: url,
+    store_url: url,
+    affiliate_url: url,
+    image_url: imageUrl,
+    displayed_discount_pct: dispPct,
+    verified_discount_pct: verPct,
+    deal_score: dealScore,
+    recommendation: recommendation,
+    confidence_level: confidenceLevel,
+    variant_key: variantKey,
+    cheapest_elsewhere_savings: savings,
+    cheapest_elsewhere_store: altStore,
+  };
+}
+
 function handleSortChange(sortVal) {
   AppState.activeSort = sortVal;
   applyCategoryFiltersAndRender();
@@ -407,18 +678,13 @@ function applyCategoryFiltersAndRender() {
 
   // 1. Subcategory filter
   if (AppState.activeSubcategory !== "all") {
-    const sub = AppState.activeSubcategory.toLowerCase();
-    filtered = filtered.filter(d => {
-      const title = (d.product_title || "").toLowerCase();
-      const brand = (d.brand || "").toLowerCase();
-      return title.includes(sub) || brand.includes(sub);
-    });
+    filtered = filtered.filter(d => matchesSubcategory(d, AppState.activeSubcategory));
   }
 
   // 2. Price Bracket filter
   if (AppState.activePriceBracket !== "all") {
     filtered = filtered.filter(d => {
-      const p = d.current_price || 0;
+      const p = d.current_price !== undefined ? d.current_price : (d.price || 0);
       if (AppState.activePriceBracket === "under_2k") return p < 2000;
       if (AppState.activePriceBracket === "2k_10k") return p >= 2000 && p <= 10000;
       if (AppState.activePriceBracket === "10k_50k") return p > 10000 && p <= 50000;
@@ -431,9 +697,9 @@ function applyCategoryFiltersAndRender() {
   if (AppState.activeSort === "deal_score_desc") {
     filtered.sort((a, b) => (b.deal_score || 0) - (a.deal_score || 0));
   } else if (AppState.activeSort === "price_asc") {
-    filtered.sort((a, b) => (a.current_price || 0) - (b.current_price || 0));
+    filtered.sort((a, b) => (a.current_price || a.price || 0) - (b.current_price || b.price || 0));
   } else if (AppState.activeSort === "price_desc") {
-    filtered.sort((a, b) => (b.current_price || 0) - (a.current_price || 0));
+    filtered.sort((a, b) => (b.current_price || b.price || 0) - (a.current_price || a.price || 0));
   } else if (AppState.activeSort === "discount_desc") {
     filtered.sort((a, b) => (b.displayed_discount_pct || 0) - (a.displayed_discount_pct || 0));
   }
@@ -446,7 +712,7 @@ function applyCategoryFiltersAndRender() {
     container.innerHTML = filtered.map(renderDealCard).join("");
   } else {
     container.innerHTML = renderEmptyState(
-      `No verified deals match the selected filters in this category. Try adjusting the price bracket or subcategory.`
+      `No verified deals match the selected filters. Try adjusting the price bracket or subcategory.`
     );
   }
 }
@@ -455,13 +721,13 @@ function applyCategoryFiltersAndRender() {
 // Card Renderers (Preserving Real Discount & Epistemic Honesty)
 // ==========================================================================
 function renderDealCard(deal) {
-  const title = deal.product_title || "Verified Deal";
+  const title = deal.product_title || deal.title || "Verified Deal";
   const price = deal.current_price !== undefined ? deal.current_price : deal.price;
   const mrp = deal.mrp || (price ? price * 1.25 : null);
-  const dispPct = deal.displayed_discount_pct || (mrp && price ? Math.round(((mrp - price) / mrp) * 100) : 0);
+  const dispPct = deal.displayed_discount_pct !== undefined ? deal.displayed_discount_pct : (mrp && price ? Math.round(((mrp - price) / mrp) * 100) : 0);
   const verPct = deal.verified_discount_pct;
-  const store = deal.store_name || "Amazon";
-  const url = deal.affiliate_url || deal.url || "#";
+  const store = deal.store_name || deal.store || "Amazon";
+  const url = deal.affiliate_url || deal.url || deal.store_url || "#";
   const vKey = deal.variant_key || "";
   const savings = deal.cheapest_elsewhere_savings;
   const altStore = deal.cheapest_elsewhere_store;
@@ -602,13 +868,21 @@ function renderEmptyState(message, retryFn = null) {
 // Search & URL Paste Engine
 // ==========================================================================
 function initSearch() {
-  const form = document.getElementById("hero-search-form");
-  const input = document.getElementById("hero-search-input");
-
-  if (form && input) {
-    form.addEventListener("submit", (e) => {
+  const heroForm = document.getElementById("hero-search-form");
+  const heroInput = document.getElementById("hero-search-input");
+  if (heroForm && heroInput) {
+    heroForm.addEventListener("submit", (e) => {
       e.preventDefault();
-      triggerSearch(input.value);
+      triggerSearch(heroInput.value);
+    });
+  }
+
+  const catForm = document.getElementById("category-search-form");
+  const catInput = document.getElementById("category-search-input");
+  if (catForm && catInput) {
+    catForm.addEventListener("submit", (e) => {
+      e.preventDefault();
+      triggerSearch(catInput.value);
     });
   }
 }
@@ -619,26 +893,27 @@ async function triggerSearch(rawQuery) {
 
   // If raw URL entered -> Route to single verdict Check flow
   if (query.startsWith("http://") || query.startsWith("https://")) {
-    window.location.hash = `#/check?q=${encodeURIComponent(query)}`;
-    loadCheckVerdict(query);
+    const targetHash = `#/check?q=${encodeURIComponent(query)}`;
+    if (window.location.hash === targetHash) {
+      loadCheckVerdict(query);
+    } else {
+      window.location.hash = targetHash;
+    }
     return;
   }
 
-  // Plain natural-language query -> Execute search & navigate to search view
-  window.location.hash = `#/search?q=${encodeURIComponent(query)}`;
-  executeNaturalSearch(query);
+  // Plain natural-language query -> Update hash route
+  const targetHash = `#/search?q=${encodeURIComponent(query)}`;
+  if (window.location.hash === targetHash) {
+    showSearchView(query);
+  } else {
+    window.location.hash = targetHash;
+  }
 }
 
 async function executeNaturalSearch(query) {
-  showCategoryView("electronics"); // Fallback view container for results
-  const titleEl = document.getElementById("category-header-title");
-  const descEl = document.getElementById("category-header-desc");
-  const breadcrumbEl = document.getElementById("category-breadcrumb-current");
   const container = document.getElementById("category-products-grid");
-
-  if (breadcrumbEl) breadcrumbEl.textContent = `Search: "${query}"`;
-  if (titleEl) titleEl.textContent = `Results for "${query}"`;
-  if (descEl) descEl.textContent = `Cross-checking 6 active shopping stores with empirical 90-day history.`;
+  const countEl = document.getElementById("category-metric-count");
 
   if (container) {
     container.innerHTML = `
@@ -650,38 +925,35 @@ async function executeNaturalSearch(query) {
   }
 
   try {
-    const res = await fetchWithTimeout(`${API_BASE}/search?q=${encodeURIComponent(query)}`, {}, 12000);
-    if (!res.ok) throw new Error("Search request failed");
+    const res = await fetchWithTimeout(`${API_BASE}/search?q=${encodeURIComponent(query)}`, {}, 15000);
+    if (!res.ok) {
+      throw new Error(`Search API error (HTTP ${res.status})`);
+    }
     const data = await res.json();
-    const products = data.products || [];
+    const rawItems = data.products || data.results || [];
 
-    if (products.length > 0) {
-      container.innerHTML = products.map(p => {
-        // Map UnifiedProductItem to card schema
-        return renderDealCard({
-          product_title: p.canonical_title,
-          current_price: p.price,
-          mrp: p.price ? p.price * 1.25 : null,
-          store_name: p.store_name,
-          displayed_discount_pct: p.displayed_discount_pct,
-          verified_discount_pct: p.verified_discount_pct,
-          deal_score: p.deal_score,
-          recommendation: p.recommendation,
-          confidence_level: p.confidence_level,
-          variant_key: p.variant_key,
-          image_url: p.image_url,
-          url: p.best_offer_url,
-          cheapest_elsewhere_savings: p.cheapest_elsewhere_savings,
-          cheapest_elsewhere_store: p.cheapest_elsewhere_store,
-        });
-      }).join("");
+    if (rawItems.length > 0) {
+      const normalized = rawItems.map(normalizeProductToCard);
+      AppState.categoryDealsCache["search"] = normalized;
+      applyCategoryFiltersAndRender();
     } else {
-      container.innerHTML = renderEmptyState(`No store offers found matching "${query}". Try searching iPhone 16, RTX 4060, or Sony WH-1000XM5.`);
+      AppState.categoryDealsCache["search"] = [];
+      if (countEl) countEl.textContent = "0 products";
+      if (container) {
+        container.innerHTML = renderEmptyState(
+          `No products found matching "${query}". Try searching iPhone 16, Samsung Galaxy, or Sony WH-1000XM5.`
+        );
+      }
     }
   } catch (err) {
     console.error("Search failed:", err);
+    AppState.categoryDealsCache["search"] = [];
+    if (countEl) countEl.textContent = "--";
     if (container) {
-      container.innerHTML = renderEmptyState(`Search service temporarily busy. Please try again in a moment.`);
+      container.innerHTML = renderEmptyState(
+        `Search is temporarily unavailable. Please try again.`,
+        `executeNaturalSearch('${escapeHTML(query)}')`
+      );
     }
   }
 }

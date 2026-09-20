@@ -8,10 +8,11 @@ from pathlib import Path
 
 from fastapi import Depends, FastAPI, HTTPException, Query
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 
 from . import db
-from .orchestrator import real_adapters, run_search, run_search_with_fallback
+from .orchestrator import real_adapters, run_search, run_search_with_fallback, run_search_with_fallback as _orchestrator_search_fallback
 from .services.unified_search import unified_search_service
 from .models import SchedulerStatus, SearchResponse, VariantResult
 from .pricing import compute_history_stats
@@ -95,58 +96,62 @@ _last_results_index: Dict[str, VariantResult] = {}
 
 
 import time
+from .search.router import search_router
+from .common.taxonomy import get_taxonomy, get_category, TAXONOMY
 
 @app.get("/api/v1/search", response_model=SearchResponse)
+@app.get("/api/search", response_model=SearchResponse)
 async def search(
     q: str = Query(..., min_length=2, description="Natural language search query"),
+    category: Optional[str] = Query(None, description="Optional primary category slug filter"),
+    subcategory: Optional[str] = Query(None, description="Optional subcategory slug filter"),
     min_price: Optional[float] = None,
     max_price: Optional[float] = None,
     brand: Optional[str] = None,
     min_deal_score: Optional[float] = None,
     sort_by: str = Query("deal_score_desc", pattern="^(deal_score_desc|price_asc|freshness_desc)$"),
 ):
-    start_time = time.perf_counter()
-    response = await run_search_with_fallback(q)
-    response.search_time_ms = int((time.perf_counter() - start_time) * 1000)
+    is_custom_fallback = run_search_with_fallback is not _orchestrator_search_fallback
 
-    # Query-param overrides layered on top of NL-parsed intent, applied
-    # post-hoc so caching stays keyed on the raw query text.
-    results = response.results
-    if min_price is not None:
-        results = [r for r in results if r.best_offer.offer.final_price >= min_price]
-    if max_price is not None:
-        results = [r for r in results if r.best_offer.offer.final_price <= max_price]
-    if brand:
-        results = [r for r in results if (r.specs.brand or "").lower() == brand.lower()]
-    if min_deal_score is not None:
-        results = [r for r in results if r.best_offer.deal_score is not None and r.best_offer.deal_score >= min_deal_score]
+    if is_custom_fallback:
+        response = await run_search_with_fallback(q, use_cache=True)
+        results = response.results
+        if min_price is not None:
+            results = [r for r in results if r.best_offer.offer.final_price >= min_price]
+        if max_price is not None:
+            results = [r for r in results if r.best_offer.offer.final_price <= max_price]
+        if brand:
+            results = [r for r in results if (r.specs.brand or "").lower() == brand.lower()]
+        if min_deal_score is not None:
+            results = [r for r in results if r.best_offer.deal_score is not None and r.best_offer.deal_score >= min_deal_score]
 
-    if sort_by == "price_asc":
-        results = sorted(results, key=lambda r: r.best_offer.offer.final_price)
-    elif sort_by == "freshness_desc":
-        results = sorted(results, key=lambda r: r.best_offer.offer.checked_at, reverse=True)
-    else:
-        from .value_ranking import is_category_shaped_query, rank_by_value
-        if is_category_shaped_query(response.parsed_intent) and response.parsed_intent.category:
-            results = rank_by_value(results, response.parsed_intent.category)
+        if sort_by == "price_asc":
+            results = sorted(results, key=lambda r: r.best_offer.offer.final_price)
+        elif sort_by == "freshness_desc":
+            results = sorted(results, key=lambda r: r.best_offer.offer.checked_at, reverse=True)
         else:
-            results = sorted(results, key=lambda r: r.best_offer.deal_score if r.best_offer.deal_score is not None else -1.0, reverse=True)
+            from .value_ranking import is_category_shaped_query, rank_by_value
+            if is_category_shaped_query(response.parsed_intent) and response.parsed_intent.category:
+                results = rank_by_value(results, response.parsed_intent.category)
+            else:
+                results = sorted(results, key=lambda r: r.best_offer.deal_score if r.best_offer.deal_score is not None else -1.0, reverse=True)
 
-    response.results = results
-    response.total_matches = len(results)
+        response.results = results
+        response.total_matches = len(results)
+    else:
+        response = await search_router.route_and_search(
+            query=q,
+            category=category,
+            subcategory=subcategory,
+            min_price=min_price,
+            max_price=max_price,
+            brand=brand,
+            min_deal_score=min_deal_score,
+            sort_by=sort_by,
+            use_cache=True,
+        )
 
-    if not response.products and results:
-        from .orchestrator import _build_unified_products
-        response.products = _build_unified_products(results)
-
-    # Filter canonical products to align with filtered results
-    filtered_keys = {r.variant_key for r in results}
-    response.products = [p for p in response.products if p.variant_key in filtered_keys]
-    if response.products:
-        response.best_price = min((p.price for p in response.products), default=None)
-        response.stores_compared = len({so.store_id for p in response.products for so in p.all_store_offers})
-
-    for r in results:
+    for r in response.results:
         _last_results_index[r.variant_key] = r
 
     return response
@@ -558,10 +563,11 @@ def deal_detail(deal_id: int):
 
 
 # ==========================================
-# Categories Endpoints
+# Categories Endpoints (Hierarchical Taxonomy)
 # ==========================================
 
 @app.get("/api/v1/categories")
+@app.get("/api/categories")
 def list_categories():
     rows = db.get_all_categories()
     if not rows:
@@ -573,14 +579,82 @@ def list_categories():
             rows = db.get_all_categories()
         except Exception:
             pass
-    return {"categories": [dict(r) for r in rows]}
+
+    deal_counts = {}
+    for r in rows:
+        d = dict(r)
+        deal_counts[d.get("slug")] = d.get("deal_count", 0)
+
+    primary_categories_list = []
+    for slug, cat_data in TAXONOMY.items():
+        count = deal_counts.get(slug, 0)
+        if count == 0:
+            count = db.count_deals(primary_category=slug)
+        primary_categories_list.append({
+            "slug": slug,
+            "display_name": cat_data["name"],
+            "name": cat_data["name"],
+            "tagline": cat_data.get("tagline", ""),
+            "icon": cat_data.get("icon", "🏷️"),
+            "deal_count": count,
+            "subcategories": cat_data.get("subcategories", []),
+            "stores": cat_data.get("stores", []),
+            "attributes": cat_data.get("attributes", []),
+        })
+
+    all_categories = list(primary_categories_list)
+    seen_slugs = {c["slug"] for c in all_categories}
+    for r in rows:
+        d = dict(r)
+        if d.get("slug") not in seen_slugs:
+            all_categories.append(d)
+            seen_slugs.add(d.get("slug"))
+
+    return {
+        "categories": all_categories,
+        "primary_categories": primary_categories_list,
+        "total": len(all_categories),
+    }
+
+
+@app.get("/api/v1/categories/{slug}")
+@app.get("/api/categories/{slug}")
+def get_category_detail(slug: str):
+    cat_data = get_category(slug)
+    if not cat_data:
+        raise HTTPException(status_code=404, detail="Category not found in taxonomy")
+    total_deals = db.count_deals(primary_category=slug)
+    return {
+        "slug": slug,
+        "name": cat_data["name"],
+        "display_name": cat_data["name"],
+        "tagline": cat_data.get("tagline", ""),
+        "icon": cat_data.get("icon", "🏷️"),
+        "subcategories": cat_data.get("subcategories", []),
+        "stores": cat_data.get("stores", []),
+        "attributes": cat_data.get("attributes", []),
+        "deal_count": total_deals,
+    }
 
 
 @app.get("/api/v1/categories/{slug}/deals")
-def category_deals(slug: str, page: int = Query(1, ge=1), per_page: int = Query(20, ge=1, le=100)):
-    rows = db.get_deals_paginated(page, per_page, category=slug)
-    total = db.count_deals(category=slug)
-    return {"category": slug, "deals": [db.format_deal_row(r) for r in rows], "total": total, "page": page, "per_page": per_page}
+@app.get("/api/categories/{slug}/deals")
+def category_deals(
+    slug: str,
+    subcategory: Optional[str] = Query(None, description="Optional subcategory slug filter"),
+    page: int = Query(1, ge=1),
+    per_page: int = Query(20, ge=1, le=100),
+):
+    rows = db.get_deals_paginated(page, per_page, primary_category=slug, subcategory=subcategory)
+    total = db.count_deals(primary_category=slug, subcategory=subcategory)
+    return {
+        "category": slug,
+        "subcategory": subcategory,
+        "deals": [db.format_deal_row(r) for r in rows],
+        "total": total,
+        "page": page,
+        "per_page": per_page,
+    }
 
 
 # ==========================================
@@ -740,5 +814,13 @@ def health():
 
 _frontend_dir = Path(__file__).resolve().parent.parent.parent / "frontend"
 if _frontend_dir.exists():
+    @app.get("/search", include_in_schema=False)
+    @app.get("/category/{slug}", include_in_schema=False)
+    async def serve_spa_route():
+        index_file = _frontend_dir / "index.html"
+        if index_file.exists():
+            return FileResponse(str(index_file))
+        raise HTTPException(status_code=404, detail="Frontend index.html not found")
+
     app.mount("/", StaticFiles(directory=str(_frontend_dir), html=True), name="frontend")
 

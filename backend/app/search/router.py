@@ -1,0 +1,189 @@
+"""
+Search Router: Coordinates Intent Classification, Category Strategy Selection,
+Single-Flight Request Coalescing, LRU Caching, and Targeted Store Routing.
+"""
+from __future__ import annotations
+
+import logging
+import time
+from typing import Any, Dict, List, Optional
+
+from ..adapters.base import BaseStoreAdapter
+from ..common.taxonomy import get_category, detect_category_from_text, TAXONOMY
+from ..models import SearchResponse, VariantResult
+from ..orchestrator import real_adapters, run_search, _build_unified_products
+from .cache import search_lru_cache
+from .intent import QueryIntent, QueryIntentType, classify_intent
+from .single_flight import single_flight_coalescer
+from .strategies import get_strategy_for_category
+
+logger = logging.getLogger("dealfinder.search.router")
+
+
+class SearchRouter:
+    """
+    Unified entry point for search execution across all categories and intents.
+    """
+
+    def __init__(self) -> None:
+        self.coalescer = single_flight_coalescer
+        self.cache = search_lru_cache
+
+    async def route_and_search(
+        self,
+        query: str,
+        category: Optional[str] = None,
+        subcategory: Optional[str] = None,
+        min_price: Optional[float] = None,
+        max_price: Optional[float] = None,
+        brand: Optional[str] = None,
+        min_deal_score: Optional[float] = None,
+        sort_by: str = "deal_score_desc",
+        use_cache: bool = True,
+    ) -> SearchResponse:
+        """
+        Execute search through the category-specialized pipeline.
+        """
+        start_time = time.perf_counter()
+
+        # 1. Classify Query Intent and Extract Entities
+        intent: QueryIntent = classify_intent(
+            query_str=query,
+            category_override=category,
+            subcategory_override=subcategory,
+        )
+
+        # Merge parameter overrides into intent
+        if min_price is not None:
+            intent.min_price = min_price
+        if max_price is not None:
+            intent.max_price = max_price
+        if brand:
+            intent.brand = brand
+
+        # Determine target primary category
+        primary_cat = intent.primary_category or "electronics"
+        sub_cat = intent.subcategory
+
+        # 2. Select Category Strategy
+        strategy = get_strategy_for_category(primary_cat)
+
+        # 3. Check Cache (Sync with DB cache for invalidation consistency)
+        cache_key = self.cache.build_key(query, primary_cat, sub_cat)
+        if use_cache:
+            # Verify DB cache hasn't been cleared
+            from datetime import timedelta
+            from .. import db as db_module
+            db_cached = db_module.cache_get(cache_key, timedelta(minutes=15))
+            if db_cached:
+                cached_resp = await self.cache.get(cache_key)
+                if cached_resp is not None:
+                    logger.info(f"[SearchRouter] Cache hit for '{query}' (cat={primary_cat})")
+                    return self._post_process_response(
+                        cached_resp, intent, min_deal_score, sort_by, int((time.perf_counter() - start_time) * 1000)
+                    )
+
+        # 4. Filter Store Adapters based on Category Strategy
+        all_adapters = real_adapters()
+        targeted_adapters = strategy.filter_adapters(all_adapters)
+
+        logger.info(
+            f"[SearchRouter] Routing '{query}' -> Intent={intent.intent_type.value}, "
+            f"Category={primary_cat}/{sub_cat}, Stores={[a.store_id for a in targeted_adapters]}"
+        )
+
+        # 5. Execute Scrapers through Single-Flight Deduplicator
+        coalesce_key = f"{cache_key}:{':'.join(sorted(a.store_id for a in targeted_adapters))}"
+
+        async def _execute_search_job() -> SearchResponse:
+            from .. import db as db_module
+            # Run search with targeted stores
+            search_query = intent.normalized_query or query
+            resp = await run_search(search_query, targeted_adapters, use_cache=False)
+
+            # Strategy-specific attribute extraction and facet annotation
+            extracted_attrs = strategy.extract_attributes(search_query)
+            if extracted_attrs and resp.parsed_intent:
+                resp.parsed_intent.required_specs.update(extracted_attrs)
+
+            # Strategy-specific result ranking
+            resp.results = strategy.rank_results(resp.results, intent)
+
+            # Store in both in-memory LRU cache and persistent DB cache
+            await self.cache.set(cache_key, resp, ttl_seconds=900)
+            try:
+                db_module.cache_set(cache_key, resp.model_dump_json())
+            except Exception:
+                pass
+            return resp
+
+        # Coalesce concurrent identical executions
+        response: SearchResponse = await self.coalescer.execute(coalesce_key, _execute_search_job)
+
+        # 6. Apply post-filters and return
+        elapsed_ms = int((time.perf_counter() - start_time) * 1000)
+        return self._post_process_response(response, intent, min_deal_score, sort_by, elapsed_ms)
+
+    def _post_process_response(
+        self,
+        response: SearchResponse,
+        intent: QueryIntent,
+        min_deal_score: Optional[float],
+        sort_by: str,
+        elapsed_ms: int,
+    ) -> SearchResponse:
+        """
+        Apply budget, brand, min_deal_score filters and sorting on results.
+        """
+        results = list(response.results)
+
+        if intent.min_price is not None:
+            results = [r for r in results if r.best_offer.offer.final_price >= intent.min_price]
+        if intent.max_price is not None:
+            results = [r for r in results if r.best_offer.offer.final_price <= intent.max_price]
+        if intent.brand:
+            results = [r for r in results if (r.specs.brand or "").lower() == intent.brand.lower()]
+        if min_deal_score is not None:
+            results = [r for r in results if r.best_offer.deal_score is not None and r.best_offer.deal_score >= min_deal_score]
+
+        # Sorting
+        if sort_by == "price_asc":
+            results = sorted(results, key=lambda r: r.best_offer.offer.final_price)
+        elif sort_by == "freshness_desc":
+            results = sorted(results, key=lambda r: r.best_offer.offer.checked_at, reverse=True)
+        else:  # deal_score_desc
+            results = sorted(
+                results,
+                key=lambda r: r.best_offer.deal_score if r.best_offer.deal_score is not None else -1.0,
+                reverse=True,
+            )
+
+        # For EXACT_PRODUCT intent with exact SKU or URL, top result is isolated
+        top_res = results[0] if results else None
+
+        # Build unified products if needed
+        products = _build_unified_products(results) if results else []
+        filtered_keys = {r.variant_key for r in results}
+        products = [p for p in products if p.variant_key in filtered_keys]
+
+        best_price = min((p.price for p in products), default=None)
+        stores_compared = len({so.store_id for p in products for so in p.all_store_offers}) if products else 0
+
+        # Create enriched clone
+        enriched = response.model_copy(
+            update={
+                "results": results,
+                "total_matches": len(results),
+                "products": products,
+                "top_result": top_res if intent.intent_type == QueryIntentType.EXACT_PRODUCT else response.top_result,
+                "best_price": best_price,
+                "stores_compared": stores_compared or response.stores_compared,
+                "search_time_ms": elapsed_ms,
+            }
+        )
+
+        return enriched
+
+
+# Global search router singleton
+search_router = SearchRouter()
