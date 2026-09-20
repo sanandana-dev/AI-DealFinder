@@ -253,12 +253,16 @@ function showDashboardView() {
   const vCheck = document.getElementById("view-check");
   const vComp = document.getElementById("view-compare");
 
+  const wasInDash = vDash && vDash.style.display === "block";
+
   if (vDash) vDash.style.display = "block";
   if (vCat) vCat.style.display = "none";
   if (vCheck) vCheck.style.display = "none";
   if (vComp) vComp.style.display = "none";
 
-  window.scrollTo({ top: 0, behavior: "smooth" });
+  if (!wasInDash) {
+    window.scrollTo(0, 0);
+  }
 }
 
 function showSearchView(query) {
@@ -266,6 +270,8 @@ function showSearchView(query) {
   const vCat = document.getElementById("view-category");
   const vCheck = document.getElementById("view-check");
   const vComp = document.getElementById("view-compare");
+
+  const wasAlreadyInCat = vCat && vCat.style.display === "block";
 
   if (vDash) vDash.style.display = "none";
   if (vCat) vCat.style.display = "block";
@@ -278,9 +284,9 @@ function showSearchView(query) {
 
   // Sync search input boxes
   const heroInput = document.getElementById("hero-search-input");
-  if (heroInput) heroInput.value = query;
+  if (heroInput && heroInput.value !== query) heroInput.value = query;
   const catInput = document.getElementById("category-search-input");
-  if (catInput) catInput.value = query;
+  if (catInput && catInput.value !== query) catInput.value = query;
 
   renderSearchShell(query);
 
@@ -295,7 +301,10 @@ function showSearchView(query) {
     }
   }
 
-  window.scrollTo({ top: 0, behavior: "smooth" });
+  // Only reset scroll if navigating into category/search view from dashboard
+  if (!wasAlreadyInCat) {
+    window.scrollTo(0, 0);
+  }
 }
 
 function renderSearchShell(query) {
@@ -346,6 +355,8 @@ function showCategoryView(slug) {
   const vCheck = document.getElementById("view-check");
   const vComp = document.getElementById("view-compare");
 
+  const wasAlreadyInCat = vCat && vCat.style.display === "block" && AppState.activeCategory === slug;
+
   if (vDash) vDash.style.display = "none";
   if (vCat) vCat.style.display = "block";
   if (vCheck) vCheck.style.display = "none";
@@ -358,7 +369,9 @@ function showCategoryView(slug) {
   renderCategoryShell(slug);
   loadCategoryProducts(slug);
 
-  window.scrollTo({ top: 0, behavior: "smooth" });
+  if (!wasAlreadyInCat) {
+    window.scrollTo(0, 0);
+  }
 }
 
 function showCheckView() {
@@ -962,9 +975,9 @@ async function executeNaturalSearch(query) {
 
   if (container) {
     container.innerHTML = `
-      <div style="grid-column: 1/-1; text-align: center; padding: 60px 0;">
+      <div class="search-loading-wrapper">
         <div class="loading-spinner"></div>
-        <p id="search-progress-text" style="margin-top: 14px; font-weight: 600; color: var(--text-muted); font-size: 14px;">${searchSteps[0]}</p>
+        <p id="search-progress-text" class="search-progress-label">${searchSteps[0]}</p>
       </div>
     `;
   }
