@@ -170,7 +170,7 @@ class DealFeedAdapter(BaseStoreAdapter):
             return offers, 200
 
         # HTML page
-        offers = _html_to_offers(body)
+        offers = await asyncio.to_thread(_html_to_offers, body)
         return offers, 200
 
     async def fetch_all(self, max_results: int = 40) -> ScrapeResult:

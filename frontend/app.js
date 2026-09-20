@@ -40,6 +40,9 @@ const AppState = {
   radarEvents: [],
   selectedForCompare: new Set(),
   authToken: localStorage.getItem("dealfinder_auth_token") || null,
+  currentSearchQuery: null,
+  searchAbortController: null,
+  searchProgressTimer: null,
 };
 
 // ==========================================================================
@@ -151,6 +154,13 @@ const CATEGORY_META = {
 async function fetchWithTimeout(resource, options = {}, timeoutMs = 8000) {
   const controller = new AbortController();
   const id = setTimeout(() => controller.abort(), timeoutMs);
+  if (options.signal) {
+    if (options.signal.aborted) {
+      controller.abort();
+    } else {
+      options.signal.addEventListener("abort", () => controller.abort(), { once: true });
+    }
+  }
   try {
     const headers = options.headers || {};
     if (AppState.authToken) {
@@ -796,7 +806,7 @@ function renderDealCard(deal) {
       </div>
 
       <div class="card-img-wrap">
-        <img src="${escapeHTML(imgUrl)}" alt="${escapeHTML(title)}" loading="lazy" onerror="this.src='https://images.unsplash.com/photo-1526170375885-4d8ecf77b99f?auto=format&fit=crop&w=400&q=80'" />
+        <img src="${escapeHTML(imgUrl)}" alt="${escapeHTML(title)}" loading="lazy" onerror="this.onerror=null;this.src='https://images.unsplash.com/photo-1526170375885-4d8ecf77b99f?auto=format&fit=crop&w=400&q=80'" />
       </div>
 
       <h3 class="card-title" title="${escapeHTML(title)}">${escapeHTML(title)}</h3>
@@ -914,18 +924,71 @@ async function triggerSearch(rawQuery) {
 async function executeNaturalSearch(query) {
   const container = document.getElementById("category-products-grid");
   const countEl = document.getElementById("category-metric-count");
+  const normalizedQuery = (query || "").trim().toLowerCase();
+
+  // 1. Cancel previous in-flight search if active
+  if (AppState.searchAbortController) {
+    try {
+      AppState.searchAbortController.abort();
+    } catch (_) {}
+    AppState.searchAbortController = null;
+  }
+  if (AppState.searchProgressTimer) {
+    clearInterval(AppState.searchProgressTimer);
+    AppState.searchProgressTimer = null;
+  }
+
+  // 2. Return cached search results if exact same query already completed
+  if (
+    AppState.currentSearchQuery === normalizedQuery &&
+    AppState.categoryDealsCache["search"] &&
+    AppState.categoryDealsCache["search"].length > 0
+  ) {
+    applyCategoryFiltersAndRender();
+    return;
+  }
+
+  AppState.currentSearchQuery = normalizedQuery;
+  const currentController = new AbortController();
+  AppState.searchAbortController = currentController;
+
+  const searchSteps = [
+    "Auditing prices across stores...",
+    "Scanning live product offers...",
+    "Cross-referencing 90-day price history...",
+    "Evaluating deal score & value rating..."
+  ];
+  let stepIdx = 0;
 
   if (container) {
     container.innerHTML = `
       <div style="grid-column: 1/-1; text-align: center; padding: 60px 0;">
-        <div style="display: inline-block; width: 36px; height: 36px; border: 3px solid var(--border-subtle); border-top-color: var(--brand-orange); border-radius: 50%; animation: spin 0.8s linear infinite;"></div>
-        <p style="margin-top: 14px; font-weight: 600; color: var(--text-muted); font-size: 14px;">Auditing prices across stores...</p>
+        <div class="loading-spinner"></div>
+        <p id="search-progress-text" style="margin-top: 14px; font-weight: 600; color: var(--text-muted); font-size: 14px;">${searchSteps[0]}</p>
       </div>
     `;
   }
 
+  AppState.searchProgressTimer = setInterval(() => {
+    stepIdx = (stepIdx + 1) % searchSteps.length;
+    const progressEl = document.getElementById("search-progress-text");
+    if (progressEl) {
+      progressEl.textContent = searchSteps[stepIdx];
+    }
+  }, 900);
+
   try {
-    const res = await fetchWithTimeout(`${API_BASE}/search?q=${encodeURIComponent(query)}`, {}, 15000);
+    const res = await fetchWithTimeout(
+      `${API_BASE}/search?q=${encodeURIComponent(query)}`,
+      { signal: currentController.signal },
+      15000
+    );
+
+    if (AppState.searchProgressTimer) {
+      clearInterval(AppState.searchProgressTimer);
+      AppState.searchProgressTimer = null;
+    }
+
     if (!res.ok) {
       throw new Error(`Search API error (HTTP ${res.status})`);
     }
@@ -941,11 +1004,19 @@ async function executeNaturalSearch(query) {
       if (countEl) countEl.textContent = "0 products";
       if (container) {
         container.innerHTML = renderEmptyState(
-          `No products found matching "${query}". Try searching iPhone 16, Samsung Galaxy, or Sony WH-1000XM5.`
+          `No products found matching "${escapeHTML(query)}". Try searching iPhone 16, Samsung Galaxy, or Sony WH-1000XM5.`
         );
       }
     }
   } catch (err) {
+    if (AppState.searchProgressTimer) {
+      clearInterval(AppState.searchProgressTimer);
+      AppState.searchProgressTimer = null;
+    }
+    if (err.name === "AbortError" || currentController.signal.aborted) {
+      // Ignored: superseded by newer search
+      return;
+    }
     console.error("Search failed:", err);
     AppState.categoryDealsCache["search"] = [];
     if (countEl) countEl.textContent = "--";
@@ -954,6 +1025,10 @@ async function executeNaturalSearch(query) {
         `Search is temporarily unavailable. Please try again.`,
         `executeNaturalSearch('${escapeHTML(query)}')`
       );
+    }
+  } finally {
+    if (AppState.searchAbortController === currentController) {
+      AppState.searchAbortController = null;
     }
   }
 }

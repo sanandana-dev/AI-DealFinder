@@ -169,10 +169,11 @@ async def fetch_html(
     params: Optional[dict] = None,
     use_cache: bool = True,
     referer: Optional[str] = None,
+    skip_delay: bool = False,
 ) -> tuple[Optional[str], Optional[int]]:
     """Fetch HTML with:
     1. Cache check (SQLite TTL cache).
-    2. Polite jitter delay.
+    2. Polite jitter delay (skippable for interactive real-time queries).
     3. Single honest fetch attempt with realistic browser headers.
     4. Honest status reporting (no bot-evasion retries or session resets).
     """
@@ -182,9 +183,10 @@ async def fetch_html(
         if cached:
             return cached, 200
 
-    await polite_delay()
+    if not skip_delay:
+        await polite_delay()
     headers = random_headers(referer=referer)
-    timeout = settings.scrape_timeout_seconds
+    timeout = min(settings.scrape_timeout_seconds, 6.0)
 
     html, status = await _fetch_single_attempt(url, params, headers, timeout)
 
