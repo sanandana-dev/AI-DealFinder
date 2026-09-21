@@ -146,6 +146,8 @@ class NormalizedOffer(BaseModel):
     match_method: str = "unmatched"
 
     checked_at: datetime
+    verified_discount_pct: Optional[float] = 0.0
+    discount_pct: Optional[float] = 0.0
 
 
 class PricePoint(BaseModel):

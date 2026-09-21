@@ -7,6 +7,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import time
+from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional
 
 from ..adapters.base import BaseStoreAdapter
@@ -145,26 +146,41 @@ class SearchRouter:
         """
         results = list(response.results)
 
+        def _get_price(r: VariantResult) -> float:
+            best = getattr(r, "best_offer", None)
+            offer = getattr(best, "offer", None)
+            return float(getattr(offer, "final_price", 0.0) or 0.0)
+
+        def _get_brand(r: VariantResult) -> str:
+            specs = getattr(r, "specs", None)
+            return str(getattr(specs, "brand", "") or "").lower()
+
+        def _get_deal_score(r: VariantResult) -> float:
+            best = getattr(r, "best_offer", None)
+            score = getattr(best, "deal_score", None)
+            return float(score) if score is not None else -1.0
+
+        def _get_checked_at(r: VariantResult):
+            best = getattr(r, "best_offer", None)
+            offer = getattr(best, "offer", None)
+            return getattr(offer, "checked_at", None) or datetime.min.replace(tzinfo=timezone.utc)
+
         if intent.min_price is not None:
-            results = [r for r in results if r.best_offer.offer.final_price >= intent.min_price]
+            results = [r for r in results if _get_price(r) >= intent.min_price]
         if intent.max_price is not None:
-            results = [r for r in results if r.best_offer.offer.final_price <= intent.max_price]
+            results = [r for r in results if _get_price(r) <= intent.max_price]
         if intent.brand:
-            results = [r for r in results if (r.specs.brand or "").lower() == intent.brand.lower()]
+            results = [r for r in results if _get_brand(r) == intent.brand.lower()]
         if min_deal_score is not None:
-            results = [r for r in results if r.best_offer.deal_score is not None and r.best_offer.deal_score >= min_deal_score]
+            results = [r for r in results if _get_deal_score(r) >= min_deal_score]
 
         # Sorting
         if sort_by == "price_asc":
-            results = sorted(results, key=lambda r: r.best_offer.offer.final_price)
+            results = sorted(results, key=_get_price)
         elif sort_by == "freshness_desc":
-            results = sorted(results, key=lambda r: r.best_offer.offer.checked_at, reverse=True)
+            results = sorted(results, key=_get_checked_at, reverse=True)
         else:  # deal_score_desc
-            results = sorted(
-                results,
-                key=lambda r: r.best_offer.deal_score if r.best_offer.deal_score is not None else -1.0,
-                reverse=True,
-            )
+            results = sorted(results, key=_get_deal_score, reverse=True)
 
         # For EXACT_PRODUCT intent with exact SKU or URL, top result is isolated
         top_res = results[0] if results else None

@@ -171,16 +171,27 @@ def rank_by_value(results: List[VariantResult], category: str) -> List[VariantRe
     """Rank category results by their value-for-money composite score."""
     if not results:
         return results
-    prices = [r.best_offer.offer.final_price for r in results]
-    min_p = min(prices)
-    max_p = max(prices)
+
+    def _get_price(r: VariantResult) -> float:
+        best = getattr(r, "best_offer", None)
+        offer = getattr(best, "offer", None)
+        return float(getattr(offer, "final_price", 0.0) or 0.0)
+
+    prices = [_get_price(r) for r in results if _get_price(r) > 0.0]
+    min_p = min(prices) if prices else 0.0
+    max_p = max(prices) if prices else 0.0
 
     def sort_key(r: VariantResult):
+        best = getattr(r, "best_offer", None)
+        offer = getattr(best, "offer", None)
+        price = float(getattr(offer, "final_price", 0.0) or 0.0)
+        deal_score = getattr(best, "deal_score", None)
+        specs = getattr(r, "specs", None)
         return calculate_value_score(
-            specs=r.specs,
-            price=r.best_offer.offer.final_price,
+            specs=specs,
+            price=price,
             category=category,
-            deal_score=r.best_offer.deal_score,
+            deal_score=deal_score,
             min_category_price=min_p,
             max_category_price=max_p,
         )

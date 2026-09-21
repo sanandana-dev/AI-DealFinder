@@ -46,11 +46,17 @@ class BaseCategoryStrategy(ABC):
         """
         Default ranking: prioritizes empirical deal score and verified discount.
         """
-        return sorted(
-            results,
-            key=lambda r: (
-                r.best_offer.deal_score if r.best_offer.deal_score is not None else -1.0,
-                r.best_offer.offer.verified_discount_pct or 0.0,
-            ),
-            reverse=True,
-        )
+        def _sort_key(r: VariantResult):
+            best = getattr(r, 'best_offer', None)
+            offer = getattr(best, 'offer', None)
+            score = getattr(best, 'deal_score', None)
+            deal_score = score if score is not None else -1.0
+            verified_discount = (
+                getattr(offer, 'verified_discount_pct', None)
+                or getattr(offer, 'discount_pct', None)
+                or getattr(getattr(best, 'fake_discount', None), 'advertised_discount_pct', None)
+                or 0.0
+            )
+            return (deal_score, verified_discount)
+
+        return sorted(results, key=_sort_key, reverse=True)

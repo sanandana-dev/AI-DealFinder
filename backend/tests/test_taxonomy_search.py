@@ -239,3 +239,53 @@ def test_database_schema_migration():
         assert cur_view.fetchone() is not None
     finally:
         conn.close()
+
+
+def test_base_strategy_rank_results_defensive():
+    """Verify base strategy ranking handles missing verified_discount_pct or partial offers cleanly."""
+    from app.search.strategies.base import BaseCategoryStrategy
+    from app.search.intent import QueryIntent, QueryIntentType
+    from app.models import VariantResult, ScoredOffer, NormalizedOffer, NormalizedSpecs, Availability, ExtractionMethod, HistoryStats, FakeDiscountFlag, ConfidenceBreakdown, DealVerdict
+    from datetime import datetime, timezone
+
+    strategy = BaseCategoryStrategy()
+    intent = QueryIntent(raw_query="test", normalized_query="test", intent_type=QueryIntentType.DISCOVERY)
+
+    specs = NormalizedSpecs(brand="Test", model="ModelX")
+    offer = NormalizedOffer(
+        offer_id="1",
+        store_id="store_a",
+        store_name="Store A",
+        url="https://example.com/1",
+        source_title="Test Product",
+        price=1000.0,
+        final_price=1000.0,
+        availability=Availability.IN_STOCK,
+        specs=specs,
+        extraction_method=ExtractionMethod.CSS_SELECTOR,
+        checked_at=datetime.now(timezone.utc),
+        # verified_discount_pct and discount_pct default to 0.0
+    )
+    scored = ScoredOffer(
+        offer=offer,
+        history=HistoryStats(days_of_data=10),
+        fake_discount=FakeDiscountFlag(is_fake_discount=False, advertised_discount_pct=15.0, real_discount_vs_30d_pct=None),
+        confidence=ConfidenceBreakdown(freshness_weight=1.0, extraction_weight=1.0, match_weight=1.0, source_status_weight=1.0, overall=1.0),
+        deal_score=85.0,
+        verdict=DealVerdict.BUY,
+        explanation="Great deal",
+    )
+    vr = VariantResult(
+        variant_key="test|modelx",
+        canonical_title="Test Product",
+        specs=specs,
+        best_offer=scored,
+        all_offers=[scored],
+        total_offers=1,
+        sources_checked=1,
+    )
+
+    ranked = strategy.rank_results([vr], intent)
+    assert len(ranked) == 1
+    assert ranked[0].variant_key == "test|modelx"
+
