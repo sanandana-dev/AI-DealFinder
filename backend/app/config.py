@@ -22,7 +22,9 @@ class Settings(BaseSettings):
     scrape_timeout_seconds: float = 15.0
     scrape_min_delay_seconds: float = 0.5
     scrape_max_delay_seconds: float = 1.5
-    scrape_cache_ttl_hours: float = 1.0  # 60-minute TTL; balances freshness vs rate-limit risk
+    scrape_cache_ttl_hours: float = 1.0  # fallback general TTL
+    interactive_cache_ttl_minutes: int = 15  # For user-facing searches: balances speed vs freshness
+    scheduled_cache_ttl_minutes: int = 2  # For background scanner: ensures fresh retailer data
 
     # --- DesiDime Feed / Caching ---
     desidime_feed_url: str = "https://www.desidime.com/deals"
@@ -30,8 +32,9 @@ class Settings(BaseSettings):
     desidime_min_interval_seconds: float = 5.0
 
     # --- Automated Scheduler ---
-    run_scheduler: bool = True
-    deal_scan_interval_minutes: int = 10  # interval between automated discovery scans (changed from 20 to 10)
+    run_scheduler: bool = True  # Backward-compatible toggle
+    scheduler_enabled: Optional[bool] = None  # Explicit override: if set, overrides run_scheduler
+    deal_scan_interval_minutes: int = 10  # interval between automated discovery scans
     daily_scan_hour: int = 9
     daily_scan_minute: int = 0
     scheduler_timezone: str = "Asia/Kolkata"
@@ -88,6 +91,12 @@ class Settings(BaseSettings):
     @property
     def watched_query_list(self) -> List[str]:
         return [q.strip() for q in self.watched_queries.split(",") if q.strip()]
+
+    @property
+    def is_scheduler_enabled(self) -> bool:
+        if self.scheduler_enabled is not None:
+            return self.scheduler_enabled
+        return self.run_scheduler
 
 
 settings = Settings()

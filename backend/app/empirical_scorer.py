@@ -277,41 +277,52 @@ def build_summary_rationale(
     distinct_stores: int,
     market_min_price: Optional[float] = None,
 ) -> str:
-    """Build factual, non-marketing explainable rationale."""
+    """Build factual, non-marketing explainable rationale (Phase 11)."""
     if recommendation == DealRecommendation.INSUFFICIENT_DATA:
         return (
             f"DealFinder is still accumulating price history for this product "
-            f"({observation_days} of {MIN_OBSERVATION_DAYS} required observation days). "
+            f"({observation_days} of {MIN_OBSERVATION_DAYS} required observation days across {distinct_stores} store(s)). "
             f"Not enough reliable historical observations are available to make a recommendation. "
             f"No empirical BUY/WAIT/AVOID recommendation is issued."
         )
 
+    delta_low_pct = round(((current_price - min_90d) / min_90d) * 100, 1) if min_90d > 0 else 0.0
+    delta_med_pct = round(((median_90d - current_price) / median_90d) * 100, 1) if median_90d > 0 else 0.0
+
+    market_cmp = ""
+    if market_min_price and market_min_price > 0:
+        if current_price <= market_min_price:
+            market_cmp = f" It is currently the lowest verified price among the {distinct_stores} checked store(s)."
+        else:
+            diff = round(current_price - market_min_price, 0)
+            market_cmp = f" Another store offers this product for ₹{market_min_price:,.0f} (₹{diff:,.0f} less)."
+
     if recommendation == DealRecommendation.BUY:
         if current_price <= min_90d:
             return (
-                f"Current price (₹{current_price:,.0f}) is at or below the verified 90-day low "
-                f"(₹{min_90d:,.0f}) and is competitive across stores."
+                f"Current price is ₹{current_price:,.0f}. The verified 90-day median is ₹{median_90d:,.0f} and the historical low is ₹{min_90d:,.0f}. "
+                f"Current price matches or beats the historical low ({abs(delta_low_pct)}% below baseline).{market_cmp}"
             )
         return (
-            f"Current price of ₹{current_price:,.0f} is within 3% of the 90-day historical low "
-            f"(₹{min_90d:,.0f}) and is competitive with verified stores."
+            f"Current price is ₹{current_price:,.0f}. The verified 90-day median is ₹{median_90d:,.0f} and the historical low is ₹{min_90d:,.0f}. "
+            f"Current price is within {delta_low_pct}% of the 90-day historical low and {delta_med_pct}% below the 90-day median.{market_cmp}"
         )
 
     if recommendation == DealRecommendation.AVOID:
         if current_price > q3:
             return (
-                f"Current price of ₹{current_price:,.0f} is above the 75th percentile (₹{q3:,.0f}) "
-                f"of the 90-day price distribution. This is historically expensive."
+                f"Current price is ₹{current_price:,.0f}. The verified 90-day median is ₹{median_90d:,.0f} and 75th percentile is ₹{q3:,.0f}. "
+                f"Current price is historically elevated above 75% of past observations.{market_cmp}"
             )
         return (
-            f"Current price of ₹{current_price:,.0f} yields a low composite score compared to "
-            f"recent historical and market pricing."
+            f"Current price is ₹{current_price:,.0f}. The verified 90-day median is ₹{median_90d:,.0f} and historical low is ₹{min_90d:,.0f}. "
+            f"Current price is uncompetitive against historical benchmarks.{market_cmp}"
         )
 
     # WAIT
     return (
-        f"Current price of ₹{current_price:,.0f} is within the normal historical range "
-        f"(90-day median: ₹{median_90d:,.0f}) and is not near the 90-day low."
+        f"Current price is ₹{current_price:,.0f}. The verified 90-day median is ₹{median_90d:,.0f} and historical low is ₹{min_90d:,.0f}. "
+        f"Current price is {delta_low_pct}% above the historical low, remaining within the typical middle pricing tier.{market_cmp}"
     )
 
 

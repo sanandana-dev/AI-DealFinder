@@ -30,9 +30,12 @@ CREATE TABLE IF NOT EXISTS price_history (
     mrp REAL,
     observed_at TEXT NOT NULL,
     product_id TEXT,
-    timestamp TEXT
+    timestamp TEXT,
+    availability TEXT DEFAULT 'in_stock',
+    seller_name TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_history_variant ON price_history(variant_key, observed_at);
+CREATE INDEX IF NOT EXISTS idx_history_variant_store ON price_history(variant_key, store_id, observed_at);
 
 CREATE TABLE IF NOT EXISTS search_cache (
     query_key TEXT PRIMARY KEY,
@@ -177,7 +180,19 @@ CREATE TABLE IF NOT EXISTS source_health (
     last_failure_at TEXT,
     consecutive_failures INTEGER DEFAULT 0,
     is_paused INTEGER DEFAULT 0,
-    pause_until TEXT
+    pause_until TEXT,
+    total_requests INTEGER DEFAULT 0,
+    successful_requests INTEGER DEFAULT 0,
+    failed_requests INTEGER DEFAULT 0,
+    blocked_requests INTEGER DEFAULT 0,
+    captcha_responses INTEGER DEFAULT 0,
+    parser_errors INTEGER DEFAULT 0,
+    timeout_count INTEGER DEFAULT 0,
+    rate_limit_count INTEGER DEFAULT 0,
+    avg_latency_ms REAL DEFAULT 0.0,
+    health_status TEXT DEFAULT 'UNKNOWN',
+    last_successful_scan TEXT,
+    last_failed_scan TEXT
 );
 
 -- Category registry
@@ -241,17 +256,22 @@ CREATE INDEX IF NOT EXISTS idx_users_email ON users(email);
 CREATE TABLE IF NOT EXISTS user_sessions (
     token TEXT PRIMARY KEY,
     user_id TEXT NOT NULL REFERENCES users(user_id),
-    created_at TEXT NOT NULL
+    created_at TEXT NOT NULL,
+    expires_at TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_sessions_user ON user_sessions(user_id);
 
--- User tracked products (Phase 3.2)
+-- User tracked products (Phase 3.2 & Phase 9)
 CREATE TABLE IF NOT EXISTS tracked_products (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     user_id TEXT NOT NULL,
     variant_key TEXT NOT NULL,
     target_price REAL,
     created_at TEXT NOT NULL,
+    last_alerted_price REAL,
+    last_alerted_at TEXT,
+    cooldown_minutes INTEGER DEFAULT 1440,
+    priority TEXT DEFAULT 'high',
     UNIQUE(user_id, variant_key)
 );
 CREATE INDEX IF NOT EXISTS idx_tracked_user ON tracked_products(user_id);
@@ -410,6 +430,50 @@ def init_db() -> None:
                 conn.execute("ALTER TABLE price_history ADD COLUMN product_id TEXT")
             if "timestamp" not in existing_hist_cols:
                 conn.execute("ALTER TABLE price_history ADD COLUMN timestamp TEXT")
+            if "availability" not in existing_hist_cols:
+                conn.execute("ALTER TABLE price_history ADD COLUMN availability TEXT DEFAULT 'in_stock'")
+            if "seller_name" not in existing_hist_cols:
+                conn.execute("ALTER TABLE price_history ADD COLUMN seller_name TEXT")
+
+            # Check/add columns to source_health (Phase 4)
+            cur_sh = conn.execute("PRAGMA table_info(source_health)")
+            existing_sh_cols = {row["name"] for row in cur_sh.fetchall()}
+            sh_columns_to_add = [
+                ("total_requests", "INTEGER DEFAULT 0"),
+                ("successful_requests", "INTEGER DEFAULT 0"),
+                ("failed_requests", "INTEGER DEFAULT 0"),
+                ("blocked_requests", "INTEGER DEFAULT 0"),
+                ("captcha_responses", "INTEGER DEFAULT 0"),
+                ("parser_errors", "INTEGER DEFAULT 0"),
+                ("timeout_count", "INTEGER DEFAULT 0"),
+                ("rate_limit_count", "INTEGER DEFAULT 0"),
+                ("avg_latency_ms", "REAL DEFAULT 0.0"),
+                ("health_status", "TEXT DEFAULT 'UNKNOWN'"),
+                ("last_successful_scan", "TEXT"),
+                ("last_failed_scan", "TEXT"),
+            ]
+            for col_name, col_type in sh_columns_to_add:
+                if col_name not in existing_sh_cols:
+                    conn.execute(f"ALTER TABLE source_health ADD COLUMN {col_name} {col_type}")
+
+            # Check/add columns to tracked_products (Phase 9)
+            cur_tp = conn.execute("PRAGMA table_info(tracked_products)")
+            existing_tp_cols = {row["name"] for row in cur_tp.fetchall()}
+            tp_columns_to_add = [
+                ("last_alerted_price", "REAL"),
+                ("last_alerted_at", "TEXT"),
+                ("cooldown_minutes", "INTEGER DEFAULT 1440"),
+                ("priority", "TEXT DEFAULT 'high'"),
+            ]
+            for col_name, col_type in tp_columns_to_add:
+                if col_name not in existing_tp_cols:
+                    conn.execute(f"ALTER TABLE tracked_products ADD COLUMN {col_name} {col_type}")
+
+            # Check/add columns to user_sessions (Phase 15)
+            cur_us = conn.execute("PRAGMA table_info(user_sessions)")
+            existing_us_cols = {row["name"] for row in cur_us.fetchall()}
+            if "expires_at" not in existing_us_cols:
+                conn.execute("ALTER TABLE user_sessions ADD COLUMN expires_at TEXT")
 
             # Check/add columns to price_alerts
             cur_alerts = conn.execute("PRAGMA table_info(price_alerts)")
@@ -430,9 +494,12 @@ def init_db() -> None:
             conn.execute("CREATE INDEX IF NOT EXISTS idx_deals_recommendation ON deals(recommendation)")
             conn.execute("CREATE INDEX IF NOT EXISTS idx_offers_product_price ON offers(product_id, current_price ASC)")
             conn.execute("CREATE INDEX IF NOT EXISTS idx_price_history_pid_time ON price_history(product_id, timestamp DESC)")
+            conn.execute("CREATE INDEX IF NOT EXISTS idx_price_history_variant_store ON price_history(variant_key, store_id, observed_at)")
             conn.execute("CREATE INDEX IF NOT EXISTS idx_products_cat_score ON products(category, deal_score)")
             conn.execute("CREATE INDEX IF NOT EXISTS idx_price_alerts_lookup ON price_alerts(session_id, variant_key)")
             conn.execute("CREATE INDEX IF NOT EXISTS idx_watchlist_lookup ON watchlist(session_id, product_id)")
+            conn.execute("CREATE INDEX IF NOT EXISTS idx_tracked_user_variant ON tracked_products(user_id, variant_key)")
+            conn.execute("CREATE INDEX IF NOT EXISTS idx_tracked_priority ON tracked_products(priority)")
             conn.commit()
 
         finally:
@@ -441,14 +508,26 @@ def init_db() -> None:
     purge_mock_urls()
 
 
-def record_price_observation(variant_key: str, store_id: str, price: float, mrp: Optional[float], observed_at: datetime) -> None:
+def record_price_observation(
+    variant_key: str,
+    store_id: str,
+    price: float,
+    mrp: Optional[float],
+    observed_at: datetime,
+    availability: str = "in_stock",
+    seller_name: Optional[str] = None,
+) -> None:
     with _lock:
         conn = get_conn()
         try:
             iso_ts = observed_at.isoformat()
             conn.execute(
-                "INSERT INTO price_history (variant_key, store_id, price, mrp, observed_at, product_id, timestamp) VALUES (?, ?, ?, ?, ?, ?, ?)",
-                (variant_key, store_id, price, mrp, iso_ts, variant_key, iso_ts),
+                """
+                INSERT INTO price_history (
+                    variant_key, store_id, price, mrp, observed_at, product_id, timestamp, availability, seller_name
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (variant_key, store_id, price, mrp, iso_ts, variant_key, iso_ts, availability, seller_name),
             )
             conn.commit()
         finally:
@@ -471,7 +550,9 @@ def get_empirical_price_observations(
                     store_id,
                     MIN(price) as daily_floor,
                     AVG(mrp) as daily_mrp,
-                    observed_at
+                    observed_at,
+                    availability,
+                    seller_name
                 FROM price_history 
                 WHERE variant_key = ? 
                   AND price > 0 
@@ -491,7 +572,7 @@ def get_history(variant_key: str) -> List[sqlite3.Row]:
         conn = get_conn()
         try:
             cur = conn.execute(
-                "SELECT price, mrp, observed_at FROM price_history WHERE variant_key = ? ORDER BY observed_at ASC",
+                "SELECT price, mrp, observed_at, store_id, availability, seller_name FROM price_history WHERE variant_key = ? ORDER BY observed_at ASC",
                 (variant_key,),
             )
             return cur.fetchall()
@@ -1194,55 +1275,157 @@ def get_deal_by_id(deal_id: int) -> Optional[sqlite3.Row]:
             conn.close()
 
 
-def update_source_health(store_id: str, success: bool) -> None:
+STORE_DISPLAY_NAMES = {
+    "amazon": "Amazon India",
+    "flipkart": "Flipkart",
+    "croma": "Croma",
+    "reliancedigital": "Reliance Digital",
+    "tatacliq": "Tata CLiQ",
+    "snapdeal": "Snapdeal",
+}
+
+
+def update_source_health_metrics(
+    store_id: str,
+    status: str = "success",
+    latency_ms: float = 0.0,
+) -> None:
+    """Record a scrape attempt with granular status and latency metrics (Phase 4)."""
     now_iso = datetime.now(timezone.utc).isoformat()
+    status_lower = (status or "network_error").lower()
+    is_success = status_lower in ("success", "no_results")
+
     with _lock:
         conn = get_conn()
         try:
             cur = conn.execute("SELECT * FROM source_health WHERE store_id = ?", (store_id,))
             existing = cur.fetchone()
             if not existing:
-                consecutive = 0 if success else 1
+                total = 1
+                succ = 1 if is_success else 0
+                failed = 0 if is_success else 1
+                blocked = 1 if status_lower in ("blocked", "captcha") else 0
+                captcha = 1 if status_lower == "captcha" else 0
+                parser_err = 1 if status_lower == "parser_error" else 0
+                timeout = 1 if status_lower == "timeout" else 0
+                rate_limit = 1 if status_lower == "rate_limited" else 0
+                consecutive = 0 if is_success else 1
+                avg_lat = latency_ms if latency_ms > 0 else 0.0
+
+                health_status = "HEALTHY" if is_success else ("BLOCKED" if blocked else "DEGRADED")
+
                 conn.execute(
                     """
                     INSERT INTO source_health (
-                        store_id, last_success_at, last_failure_at, consecutive_failures, is_paused, pause_until
-                    ) VALUES (?, ?, ?, ?, 0, NULL)
+                        store_id, last_success_at, last_failure_at, consecutive_failures,
+                        is_paused, pause_until, total_requests, successful_requests,
+                        failed_requests, blocked_requests, captcha_responses, parser_errors,
+                        timeout_count, rate_limit_count, avg_latency_ms, health_status,
+                        last_successful_scan, last_failed_scan
+                    ) VALUES (?, ?, ?, ?, 0, NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     """,
                     (
                         store_id,
-                        now_iso if success else None,
-                        None if success else now_iso,
+                        now_iso if is_success else None,
+                        None if is_success else now_iso,
                         consecutive,
+                        total,
+                        succ,
+                        failed,
+                        blocked,
+                        captcha,
+                        parser_err,
+                        timeout,
+                        rate_limit,
+                        avg_lat,
+                        health_status,
+                        now_iso if is_success else None,
+                        None if is_success else now_iso,
                     ),
                 )
             else:
-                consecutive = 0 if success else existing["consecutive_failures"] + 1
-                if success:
-                    conn.execute(
-                        """
-                        UPDATE source_health SET
-                            last_success_at = ?,
-                            consecutive_failures = 0,
-                            is_paused = 0,
-                            pause_until = NULL
-                        WHERE store_id = ?
-                        """,
-                        (now_iso, store_id),
-                    )
+                total = (existing["total_requests"] or 0) + 1
+                succ = (existing["successful_requests"] or 0) + (1 if is_success else 0)
+                failed = (existing["failed_requests"] or 0) + (0 if is_success else 1)
+                blocked = (existing["blocked_requests"] or 0) + (1 if status_lower in ("blocked", "captcha") else 0)
+                captcha = (existing["captcha_responses"] or 0) + (1 if status_lower == "captcha" else 0)
+                parser_err = (existing["parser_errors"] or 0) + (1 if status_lower == "parser_error" else 0)
+                timeout = (existing["timeout_count"] or 0) + (1 if status_lower == "timeout" else 0)
+                rate_limit = (existing["rate_limit_count"] or 0) + (1 if status_lower == "rate_limited" else 0)
+                consecutive = 0 if is_success else (existing["consecutive_failures"] or 0) + 1
+
+                curr_avg = existing["avg_latency_ms"] or 0.0
+                if latency_ms > 0:
+                    avg_lat = round((curr_avg * (total - 1) + latency_ms) / total, 2)
                 else:
-                    conn.execute(
-                        """
-                        UPDATE source_health SET
-                            last_failure_at = ?,
-                            consecutive_failures = ?
-                        WHERE store_id = ?
-                        """,
-                        (now_iso, consecutive, store_id),
-                    )
+                    avg_lat = curr_avg
+
+                success_rate = succ / max(1, total)
+                is_paused = bool(existing["is_paused"])
+                if is_paused:
+                    health_status = "DOWN" if status_lower not in ("blocked", "captcha") else "BLOCKED"
+                elif consecutive >= 3:
+                    health_status = "DEGRADED"
+                elif total >= 5 and success_rate < 0.5:
+                    health_status = "DEGRADED"
+                elif total >= 5 and blocked / total > 0.4:
+                    health_status = "BLOCKED"
+                else:
+                    health_status = "HEALTHY"
+
+                last_succ = now_iso if is_success else existing["last_success_at"]
+                last_succ_scan = now_iso if is_success else existing["last_successful_scan"]
+                last_fail = existing["last_failure_at"] if is_success else now_iso
+                last_fail_scan = existing["last_failed_scan"] if is_success else now_iso
+
+                conn.execute(
+                    """
+                    UPDATE source_health SET
+                        last_success_at = ?,
+                        last_failure_at = ?,
+                        consecutive_failures = ?,
+                        total_requests = ?,
+                        successful_requests = ?,
+                        failed_requests = ?,
+                        blocked_requests = ?,
+                        captcha_responses = ?,
+                        parser_errors = ?,
+                        timeout_count = ?,
+                        rate_limit_count = ?,
+                        avg_latency_ms = ?,
+                        health_status = ?,
+                        last_successful_scan = ?,
+                        last_failed_scan = ?
+                    WHERE store_id = ?
+                    """,
+                    (
+                        last_succ,
+                        last_fail,
+                        consecutive,
+                        total,
+                        succ,
+                        failed,
+                        blocked,
+                        captcha,
+                        parser_err,
+                        timeout,
+                        rate_limit,
+                        avg_lat,
+                        health_status,
+                        last_succ_scan,
+                        last_fail_scan,
+                        store_id,
+                    ),
+                )
             conn.commit()
         finally:
             conn.close()
+
+
+def update_source_health(store_id: str, success: bool) -> None:
+    """Backwards-compatible update calling update_source_health_metrics."""
+    status = "success" if success else "network_error"
+    update_source_health_metrics(store_id, status=status)
 
 
 def get_source_health(store_id: str) -> Optional[dict]:
@@ -1256,12 +1439,25 @@ def get_source_health(store_id: str) -> Optional[dict]:
             conn.close()
 
 
-def get_source_health_all() -> List[sqlite3.Row]:
+def get_source_health_all() -> List[dict]:
+    """Return all source health records formatted as dictionaries."""
     with _lock:
         conn = get_conn()
         try:
             cur = conn.execute("SELECT * FROM source_health ORDER BY store_id ASC")
-            return cur.fetchall()
+            rows = [dict(r) for r in cur.fetchall()]
+            for r in rows:
+                sid = r.get("store_id", "")
+                r["store_name"] = STORE_DISPLAY_NAMES.get(sid, sid.title())
+                total = r.get("total_requests") or 0
+                succ = r.get("successful_requests") or 0
+                parser_errs = r.get("parser_errors") or 0
+                r["success_rate"] = round(succ / max(1, total), 3) if total > 0 else 0.0
+                r["parser_success_rate"] = round((total - parser_errs) / max(1, total), 3) if total > 0 else 1.0
+                r["circuit_breaker_state"] = "OPEN" if r.get("is_paused") else "CLOSED"
+                r["average_latency_ms"] = round(r.get("avg_latency_ms") or 0.0, 1)
+                r["current_health_status"] = r.get("health_status") or "UNKNOWN"
+            return rows
         finally:
             conn.close()
 
@@ -1857,14 +2053,16 @@ def get_user_by_id(user_id: str) -> Optional[dict]:
             conn.close()
 
 
-def create_session(token: str, user_id: str) -> None:
-    created_at = datetime.now(timezone.utc).isoformat()
+def create_session(token: str, user_id: str, duration_days: int = 7) -> None:
+    now = datetime.now(timezone.utc)
+    created_at = now.isoformat()
+    expires_at = (now + timedelta(days=duration_days)).isoformat()
     with _lock:
         conn = get_conn()
         try:
             conn.execute(
-                "INSERT INTO user_sessions (token, user_id, created_at) VALUES (?, ?, ?)",
-                (token, user_id, created_at),
+                "INSERT INTO user_sessions (token, user_id, created_at, expires_at) VALUES (?, ?, ?, ?)",
+                (token, user_id, created_at, expires_at),
             )
             conn.commit()
         finally:
@@ -1872,20 +2070,27 @@ def create_session(token: str, user_id: str) -> None:
 
 
 def get_user_by_token(token: str) -> Optional[dict]:
+    now_iso = datetime.now(timezone.utc).isoformat()
     with _lock:
         conn = get_conn()
         try:
             cur = conn.execute(
                 """
-                SELECT u.user_id, u.email, u.created_at
+                SELECT u.user_id, u.email, u.created_at, s.expires_at
                 FROM user_sessions s
                 JOIN users u ON s.user_id = u.user_id
-                WHERE s.token = ?
+                WHERE s.token = ? AND (s.expires_at IS NULL OR s.expires_at > ?)
                 """,
-                (token,),
+                (token, now_iso),
             )
             row = cur.fetchone()
-            return dict(row) if row else None
+            if not row:
+                return None
+            return {
+                "user_id": row["user_id"],
+                "email": row["email"],
+                "created_at": row["created_at"],
+            }
         finally:
             conn.close()
 
@@ -1901,28 +2106,45 @@ def delete_session(token: str) -> None:
 
 
 # ---------------------------------------------------------------------------
-# Tracking & Notifications DB Operations (Phase 3.2)
+# Tracking & Notifications DB Operations (Phase 3.2 & Phase 9)
 # ---------------------------------------------------------------------------
 
-def add_tracked_product(user_id: str, variant_key: str, target_price: Optional[float] = None) -> dict:
+def add_tracked_product(
+    user_id: str,
+    variant_key: str,
+    target_price: Optional[float] = None,
+    priority: str = "high",
+    cooldown_minutes: int = 1440,
+) -> dict:
     created_at = datetime.now(timezone.utc).isoformat()
     with _lock:
         conn = get_conn()
         try:
             conn.execute(
                 """
-                INSERT INTO tracked_products (user_id, variant_key, target_price, created_at)
-                VALUES (?, ?, ?, ?)
+                INSERT INTO tracked_products (
+                    user_id, variant_key, target_price, created_at, priority, cooldown_minutes
+                )
+                VALUES (?, ?, ?, ?, ?, ?)
                 ON CONFLICT(user_id, variant_key) DO UPDATE SET
                     target_price = excluded.target_price,
-                    created_at = excluded.created_at
+                    created_at = excluded.created_at,
+                    priority = excluded.priority,
+                    cooldown_minutes = excluded.cooldown_minutes
                 """,
-                (user_id, variant_key, target_price, created_at),
+                (user_id, variant_key, target_price, created_at, priority, cooldown_minutes),
             )
             conn.commit()
         finally:
             conn.close()
-    return {"user_id": user_id, "variant_key": variant_key, "target_price": target_price, "created_at": created_at}
+    return {
+        "user_id": user_id,
+        "variant_key": variant_key,
+        "target_price": target_price,
+        "created_at": created_at,
+        "priority": priority,
+        "cooldown_minutes": cooldown_minutes,
+    }
 
 
 def remove_tracked_product(user_id: str, variant_key: str) -> bool:
@@ -1939,13 +2161,33 @@ def remove_tracked_product(user_id: str, variant_key: str) -> bool:
             conn.close()
 
 
+def update_tracked_alert(user_id: str, variant_key: str, alerted_price: float) -> None:
+    """Update last alerted price and timestamp to prevent repeated duplicate alerts."""
+    now_iso = datetime.now(timezone.utc).isoformat()
+    with _lock:
+        conn = get_conn()
+        try:
+            conn.execute(
+                """
+                UPDATE tracked_products
+                SET last_alerted_price = ?, last_alerted_at = ?
+                WHERE user_id = ? AND variant_key = ?
+                """,
+                (alerted_price, now_iso, user_id, variant_key),
+            )
+            conn.commit()
+        finally:
+            conn.close()
+
+
 def get_tracked_products_by_user(user_id: str) -> List[dict]:
     with _lock:
         conn = get_conn()
         try:
             cur = conn.execute(
                 """
-                SELECT id, user_id, variant_key, target_price, created_at
+                SELECT id, user_id, variant_key, target_price, created_at,
+                       last_alerted_price, last_alerted_at, cooldown_minutes, priority
                 FROM tracked_products
                 WHERE user_id = ?
                 ORDER BY created_at DESC
@@ -1962,9 +2204,24 @@ def get_all_tracked_products() -> List[dict]:
         conn = get_conn()
         try:
             cur = conn.execute(
-                "SELECT id, user_id, variant_key, target_price, created_at FROM tracked_products"
+                """
+                SELECT id, user_id, variant_key, target_price, created_at,
+                       last_alerted_price, last_alerted_at, cooldown_minutes, priority
+                FROM tracked_products
+                """
             )
             return [dict(r) for r in cur.fetchall()]
+        finally:
+            conn.close()
+
+
+def get_tracked_variant_keys() -> List[str]:
+    """Return distinct variant keys currently tracked by any user (Phase 8 scan priority)."""
+    with _lock:
+        conn = get_conn()
+        try:
+            cur = conn.execute("SELECT DISTINCT variant_key FROM tracked_products")
+            return [r["variant_key"] for r in cur.fetchall() if r["variant_key"]]
         finally:
             conn.close()
 
@@ -2026,20 +2283,43 @@ def mark_notification_sent(notification_id: int) -> None:
 
 
 # ---------------------------------------------------------------------------
-# Deal Radar Events DB Operations (Phase 3.3)
+# Deal Radar Events DB Operations (Phase 3.3 & Phase 12)
 # ---------------------------------------------------------------------------
 
-def record_deal_event(variant_key: str, event_type: str, magnitude: float, detail: str) -> int:
-    created_at = datetime.now(timezone.utc).isoformat()
+def record_deal_event(
+    variant_key: str,
+    event_type: str,
+    magnitude: float,
+    detail: str,
+    cooldown_hours: float = 6.0,
+) -> Optional[int]:
+    """Record a deal radar event with cooldown deduplication (Phase 12)."""
+    now = datetime.now(timezone.utc)
+    now_iso = now.isoformat()
+    cutoff_iso = (now - timedelta(hours=cooldown_hours)).isoformat()
+
     with _lock:
         conn = get_conn()
         try:
+            # Check for recent identical event type for this variant
+            cur = conn.execute(
+                """
+                SELECT id FROM deal_events
+                WHERE variant_key = ? AND event_type = ? AND created_at >= ?
+                ORDER BY created_at DESC LIMIT 1
+                """,
+                (variant_key, event_type, cutoff_iso),
+            )
+            recent = cur.fetchone()
+            if recent:
+                return None  # Suppressed due to cooldown deduplication
+
             cur = conn.execute(
                 """
                 INSERT INTO deal_events (variant_key, event_type, magnitude, detail, created_at)
                 VALUES (?, ?, ?, ?, ?)
                 """,
-                (variant_key, event_type, magnitude, detail, created_at),
+                (variant_key, event_type, magnitude, detail, now_iso),
             )
             conn.commit()
             return cur.lastrowid

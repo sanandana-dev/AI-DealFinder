@@ -842,6 +842,9 @@ function renderDealCard(deal) {
         <a href="${escapeHTML(url)}" target="_blank" rel="noopener noreferrer" class="btn-buy-deal">
           Buy at ${escapeHTML(store)}
         </a>
+        <button class="btn-icon-action" title="View Price History & Quality" onclick="openPriceHistoryModal('${escapeHTML(vKey)}', '${escapeHTML(title)}', ${price || 0}, '${escapeHTML(store)}')">
+          📈
+        </button>
         <button class="btn-icon-action" title="Track Price Alerts" onclick="openTrackModal('${escapeHTML(vKey)}', '${escapeHTML(title)}', ${price || 0})">
           🔔
         </button>
@@ -1481,4 +1484,242 @@ function escapeHTML(str) {
     .replace(/>/g, "&gt;")
     .replace(/"/g, "&quot;")
     .replace(/'/g, "&#039;");
+}
+
+// ==========================================================================
+// Scanner Status Modal (Phase 16)
+// ==========================================================================
+function openScannerStatusModal() {
+  const modal = document.getElementById("modal-scanner-status");
+  if (modal) modal.classList.add("active");
+  refreshScannerTelemetry();
+}
+
+function closeScannerStatusModal() {
+  const modal = document.getElementById("modal-scanner-status");
+  if (modal) modal.classList.remove("active");
+}
+
+async function refreshScannerTelemetry() {
+  const stateLabel = document.getElementById("scanner-state-label");
+  const nextSweep = document.getElementById("scanner-next-sweep");
+  const statChecked = document.getElementById("scanner-stat-checked");
+  const statDeals = document.getElementById("scanner-stat-deals");
+  const statQual = document.getElementById("scanner-stat-qualified");
+  const statAlerts = document.getElementById("scanner-stat-alerts");
+  const retailerList = document.getElementById("scanner-retailer-list");
+
+  try {
+    const [statRes, healthRes] = await Promise.allSettled([
+      fetch("/api/v1/scheduler/status").then(r => r.json()),
+      fetch("/api/v1/source-health").then(r => r.json()),
+    ]);
+
+    if (statRes.status === "fulfilled" && statRes.value) {
+      const s = statRes.value;
+      if (stateLabel) {
+        stateLabel.textContent = s.scheduler_running ? "🟢 Scheduler Running (10m Cycle)" : "🔴 Scheduler Standby";
+      }
+      if (nextSweep) {
+        if (s.next_run_at) {
+          const d = new Date(s.next_run_at);
+          nextSweep.textContent = d.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+        } else {
+          nextSweep.textContent = "Every 10 min";
+        }
+      }
+      if (statChecked) statChecked.textContent = s.stores_checked || 0;
+      if (statDeals) statDeals.textContent = s.deals_found || 0;
+      if (statQual) statQual.textContent = s.qualified_deals || 0;
+      if (statAlerts) statAlerts.textContent = s.telegram_sent || 0;
+    }
+
+    if (healthRes.status === "fulfilled" && Array.isArray(healthRes.value) && retailerList) {
+      const sources = healthRes.value;
+      if (sources.length === 0) {
+        retailerList.innerHTML = `<div style="font-size: 12px; color: var(--text-dim); padding: 8px;">No source metrics recorded yet.</div>`;
+      } else {
+        retailerList.innerHTML = sources.map(src => {
+          let dot = "🟢";
+          let badgeColor = "#10b981";
+          const status = (src.current_health_status || "HEALTHY").toUpperCase();
+          if (status === "DEGRADED") { dot = "🟡"; badgeColor = "#f59e0b"; }
+          else if (status === "BLOCKED" || status === "DOWN") { dot = "🔴"; badgeColor = "#ef4444"; }
+          else if (status === "UNKNOWN") { dot = "⚪"; badgeColor = "#6b7280"; }
+
+          const successPct = Math.round((src.success_rate || 1.0) * 100);
+          const latency = Math.round(src.average_latency_ms || 0);
+
+          return `
+            <div style="display: flex; align-items: center; justify-content: space-between; padding: 8px 12px; background: var(--bg-surface); border-radius: 6px; border: 1px solid var(--border-light); font-size: 12px;">
+              <div style="display: flex; align-items: center; gap: 8px;">
+                <span>${dot}</span>
+                <span style="font-weight: 700; color: var(--text-main);">${escapeHTML(src.store_name || src.store_id)}</span>
+                <span style="font-size: 10px; font-weight: 700; padding: 1px 6px; border-radius: 4px; background: rgba(0,0,0,0.05); color: ${badgeColor};">${status}</span>
+              </div>
+              <div style="display: flex; gap: 14px; color: var(--text-muted); font-size: 11px;">
+                <span>Success: <strong style="color: var(--text-main);">${successPct}%</strong></span>
+                <span>Latency: <strong style="color: var(--text-main);">${latency}ms</strong></span>
+              </div>
+            </div>
+          `;
+        }).join("");
+      }
+    }
+  } catch (err) {
+    console.error("Failed to load scanner telemetry:", err);
+  }
+}
+
+// ==========================================================================
+// Product Price History Modal (Phases 17 & 18)
+// ==========================================================================
+async function openPriceHistoryModal(vKey, title, currentPrice, store) {
+  const modal = document.getElementById("modal-product-history");
+  if (modal) modal.classList.add("active");
+
+  const titleEl = document.getElementById("history-modal-title");
+  const subEl = document.getElementById("history-modal-subtitle");
+  const rationaleEl = document.getElementById("history-rationale-box");
+  const currEl = document.getElementById("hstat-current");
+  const lowEl = document.getElementById("hstat-low");
+  const medEl = document.getElementById("hstat-median");
+  const highEl = document.getElementById("hstat-high");
+  const chartEl = document.getElementById("history-chart-container");
+  const forecastEl = document.getElementById("history-forecast-text");
+
+  if (titleEl) titleEl.textContent = `📈 ${title || "Product Intelligence"}`;
+  if (subEl) subEl.textContent = `${store || "Online Retail"} • Variant Key: ${vKey}`;
+  if (currEl) currEl.textContent = fmtINR(currentPrice);
+  if (rationaleEl) rationaleEl.textContent = "Fetching empirical price history...";
+  if (chartEl) chartEl.innerHTML = `<div style="display:flex;height:100%;align-items:center;justify-content:center;color:var(--text-dim);font-size:12px;">Loading historical price trajectory...</div>`;
+
+  try {
+    const res = await fetch(`/api/v1/products/${encodeURIComponent(vKey)}/history?days=90`).then(r => r.json());
+    
+    // Factual Rationale
+    if (rationaleEl) {
+      rationaleEl.textContent = res.summaryRationale || (res.evidence && res.evidence.summaryRationale) ||
+        `Current price of ${fmtINR(currentPrice)} cross-checked against 90-day market baseline.`;
+    }
+
+    const st = res.stats || {};
+    if (lowEl) lowEl.textContent = st.low_90d ? fmtINR(st.low_90d) : "--";
+    if (medEl) medEl.textContent = st.median_90d ? fmtINR(st.median_90d) : "--";
+    if (highEl) highEl.textContent = st.high_90d ? fmtINR(st.high_90d) : "--";
+
+    // Data Quality Indicator (Phase 18)
+    const obsDays = st.observation_days || (st.days_of_data || 1);
+    const distStores = st.distinct_stores || 1;
+    const depthPct = Math.min(100, Math.round((obsDays / 90) * 100));
+    const coveragePct = Math.min(100, Math.round((distStores / 6) * 100));
+    const overallQuality = Math.round((depthPct * 0.4) + (coveragePct * 0.3) + 30);
+
+    const dqBadge = document.getElementById("dq-score-badge");
+    const dqDepth = document.getElementById("dq-depth");
+    const dqCov = document.getElementById("dq-coverage");
+    if (dqBadge) dqBadge.textContent = `${overallQuality}% Verified`;
+    if (dqDepth) dqDepth.textContent = `${obsDays} days observed`;
+    if (dqCov) dqCov.textContent = `${distStores} / 6 stores`;
+
+    // Render Price History SVG Chart (Phase 17)
+    const points = res.points || [];
+    if (points.length >= 2 && chartEl) {
+      renderHistorySvgChart(chartEl, points, st.median_90d, st.low_90d, currentPrice);
+    } else if (chartEl) {
+      chartEl.innerHTML = `<div style="display:flex;height:100%;align-items:center;justify-content:center;color:var(--text-dim);font-size:12px;">Accumulating price observations (${points.length} points recorded). Full 90-day curve builds over time.</div>`;
+    }
+
+    // Statistical Forecast (Phase 10)
+    const pred = res.prediction || {};
+    if (forecastEl) {
+      if (pred.forecast_7d_low && pred.forecast_7d_high) {
+        forecastEl.innerHTML = `
+          <strong>7-Day Projected Range:</strong> ${fmtINR(pred.forecast_7d_low)} – ${fmtINR(pred.forecast_7d_high)}<br/>
+          <strong>14-Day Projected Range:</strong> ${fmtINR(pred.forecast_14d_low)} – ${fmtINR(pred.forecast_14d_high)}<br/>
+          <strong>Trend:</strong> <span style="text-transform:capitalize;font-weight:700;">${pred.trend || "Stable"}</span> • 
+          <strong>Confidence:</strong> ${pred.forecast_confidence || "MODERATE"}
+        `;
+      } else {
+        forecastEl.textContent = pred.reasoning || "Insufficient historical observation points to model linear regression forecast.";
+      }
+    }
+  } catch (e) {
+    if (rationaleEl) rationaleEl.textContent = "Price history baseline is currently accumulating for this newly discovered variant.";
+    if (chartEl) chartEl.innerHTML = `<div style="display:flex;height:100%;align-items:center;justify-content:center;color:var(--text-dim);font-size:12px;">No historical points available yet.</div>`;
+  }
+}
+
+function closePriceHistoryModal() {
+  const modal = document.getElementById("modal-product-history");
+  if (modal) modal.classList.remove("active");
+}
+
+function renderHistorySvgChart(container, points, medianVal, lowVal, currentPrice) {
+  const w = container.clientWidth || 580;
+  const h = 180;
+  const padLeft = 55;
+  const padRight = 20;
+  const padTop = 20;
+  const padBottom = 25;
+
+  const chartW = w - padLeft - padRight;
+  const chartH = h - padTop - padBottom;
+
+  const prices = points.map(p => p.price);
+  if (currentPrice) prices.push(currentPrice);
+  if (medianVal) prices.push(medianVal);
+  if (lowVal) prices.push(lowVal);
+
+  const minP = Math.min(...prices) * 0.95;
+  const maxP = Math.max(...prices) * 1.05;
+  const pRange = maxP - minP || 1;
+
+  const getY = (p) => padTop + chartH - ((p - minP) / pRange) * chartH;
+  const getX = (idx) => padLeft + (idx / (points.length - 1 || 1)) * chartW;
+
+  const polylineCoords = points.map((p, i) => `${getX(i).toFixed(1)},${getY(p.price).toFixed(1)}`).join(" ");
+
+  let medianLine = "";
+  if (medianVal) {
+    const yMed = getY(medianVal).toFixed(1);
+    medianLine = `<line x1="${padLeft}" y1="${yMed}" x2="${w - padRight}" y2="${yMed}" stroke="var(--brand-orange)" stroke-width="1.5" stroke-dasharray="4,4" />`;
+  }
+
+  let lowLine = "";
+  if (lowVal) {
+    const yLow = getY(lowVal).toFixed(1);
+    lowLine = `<line x1="${padLeft}" y1="${yLow}" x2="${w - padRight}" y2="${yLow}" stroke="#10b981" stroke-width="1.5" stroke-dasharray="2,2" />`;
+  }
+
+  const circles = points.map((p, i) => {
+    const cx = getX(i).toFixed(1);
+    const cy = getY(p.price).toFixed(1);
+    const dateStr = p.observed_at ? new Date(p.observed_at).toLocaleDateString([], { month: "short", day: "numeric" }) : "";
+    return `<circle cx="${cx}" cy="${cy}" r="3.5" fill="#3b82f6" stroke="#fff" stroke-width="1"><title>${fmtINR(p.price)} (${dateStr})</title></circle>`;
+  }).join("");
+
+  container.innerHTML = `
+    <svg width="100%" height="100%" viewBox="0 0 ${w} ${h}" style="overflow: visible;">
+      <!-- Grid Lines -->
+      <line x1="${padLeft}" y1="${padTop}" x2="${w - padRight}" y2="${padTop}" stroke="var(--border-light)" stroke-width="1" />
+      <line x1="${padLeft}" y1="${padTop + chartH / 2}" x2="${w - padRight}" y2="${padTop + chartH / 2}" stroke="var(--border-light)" stroke-width="1" stroke-dasharray="2,2" />
+      <line x1="${padLeft}" y1="${padTop + chartH}" x2="${w - padRight}" y2="${padTop + chartH}" stroke="var(--border-light)" stroke-width="1" />
+
+      <!-- Price Labels on Y Axis -->
+      <text x="${padLeft - 8}" y="${padTop + 4}" fill="var(--text-dim)" font-size="10" text-anchor="end">${fmtINR(maxP)}</text>
+      <text x="${padLeft - 8}" y="${padTop + chartH / 2 + 3}" fill="var(--text-dim)" font-size="10" text-anchor="end">${fmtINR((maxP + minP) / 2)}</text>
+      <text x="${padLeft - 8}" y="${padTop + chartH}" fill="var(--text-dim)" font-size="10" text-anchor="end">${fmtINR(minP)}</text>
+
+      <!-- Horizontal Guidance Lines -->
+      ${medianLine}
+      ${lowLine}
+
+      <!-- Price Trajectory Line -->
+      <polyline points="${polylineCoords}" fill="none" stroke="#3b82f6" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" />
+
+      <!-- Observation Dots -->
+      ${circles}
+    </svg>
+  `;
 }

@@ -14,7 +14,7 @@ from fastapi.staticfiles import StaticFiles
 from . import db
 from .orchestrator import real_adapters, run_search, run_search_with_fallback, run_search_with_fallback as _orchestrator_search_fallback
 from .services.unified_search import unified_search_service
-from .models import SchedulerStatus, SearchResponse, VariantResult
+from .models import SchedulerStatus, SearchResponse, SourceHealthDetail, VariantResult
 from .pricing import compute_history_stats
 
 import urllib.parse
@@ -32,7 +32,7 @@ app = FastAPI(
 @app.on_event("startup")
 async def _startup():
     db.init_db()
-    if settings.run_scheduler:
+    if settings.is_scheduler_enabled:
         if getattr(app.state, "scheduler", None) is None:
             bot_or_none = None
             if settings.telegram_bot_token:
@@ -478,19 +478,31 @@ def get_history(variant_key: str, days: int = 90):
     from .empirical_scorer import evaluate_empirical_deal_score, PriceObservation
 
     points = [
-        PricePoint(price=r["price"], mrp=r["mrp"], observed_at=datetime.fromisoformat(r["observed_at"]))
+        PricePoint(
+            price=r["price"],
+            mrp=r["mrp"],
+            observed_at=datetime.fromisoformat(r["observed_at"]),
+            store_id=r["store_id"] if "store_id" in r.keys() else None,
+            availability=r["availability"] if "availability" in r.keys() else "in_stock",
+            seller_name=r["seller_name"] if "seller_name" in r.keys() else None,
+        )
         for r in rows
-    ]
-    stats = compute_history_stats(points)
-    prediction = predict_price_direction(points)
-
-    # Trailing empirical observations
-    obs = [
-        PriceObservation(price=p.price, mrp=p.mrp, store_id="history", observed_at=p.observed_at)
-        for p in points
     ]
     cur_p = points[-1].price if points else 0.0
     cur_mrp = points[-1].mrp if points else None
+    stats = compute_history_stats(points)
+    prediction = predict_price_direction(points, current_price=cur_p)
+
+    # Trailing empirical observations
+    obs = [
+        PriceObservation(
+            price=p.price,
+            mrp=p.mrp,
+            store_id=p.store_id or "history",
+            observed_at=p.observed_at,
+        )
+        for p in points
+    ]
     emp_res = evaluate_empirical_deal_score(current_price=cur_p, advertised_list_price=cur_mrp, observations=obs)
 
     return {
@@ -742,6 +754,17 @@ def delete_price_alert(
     deleted = db.delete_price_alert(variant_key, session_id=session_id)
     return {"status": "deleted" if deleted else "not_found", "variant_key": variant_key}
 
+
+
+# ==========================================
+# Source Health Endpoint (Phase 4)
+# ==========================================
+
+@app.get("/api/v1/source-health", response_model=List[SourceHealthDetail])
+def get_source_health_public():
+    """Return persistent scraper health status for all retailers."""
+    rows = db.get_source_health_all()
+    return [SourceHealthDetail.model_validate(r) for r in rows]
 
 
 # ==========================================

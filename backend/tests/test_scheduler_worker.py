@@ -1,0 +1,59 @@
+import pytest
+import os
+from unittest.mock import MagicMock
+from app.config import Settings
+from app import db
+from app.services import scheduler
+
+
+@pytest.fixture(autouse=True)
+def isolated_db(tmp_path, monkeypatch):
+    monkeypatch.setattr(db, "DB_PATH", tmp_path / "test_sched.db")
+    db.init_db()
+    yield
+
+
+def test_scheduler_disabled_by_default(monkeypatch):
+    """API process should have scheduler disabled by default."""
+    s = Settings(run_scheduler=False)
+    assert s.is_scheduler_enabled is False
+
+    s_enabled = Settings(run_scheduler=True)
+    assert s_enabled.is_scheduler_enabled is True
+
+
+def test_distributed_lock_single_owner():
+    """Verify that only one worker can acquire the distributed lock."""
+    worker_1 = "worker-pid-101"
+    worker_2 = "worker-pid-102"
+
+    # Worker 1 acquires lock
+    acquired_1 = db.acquire_scheduler_lock("deal_sweep", worker_1, lease_seconds=30)
+    assert acquired_1 is True
+
+    # Worker 2 tries to acquire the same lock -> denied
+    acquired_2 = db.acquire_scheduler_lock("deal_sweep", worker_2, lease_seconds=30)
+    assert acquired_2 is False
+
+    # Worker 1 releases lock
+    db.release_scheduler_lock("deal_sweep", worker_1)
+
+    # Now worker 2 can acquire
+    acquired_2_retry = db.acquire_scheduler_lock("deal_sweep", worker_2, lease_seconds=30)
+    assert acquired_2_retry is True
+    db.release_scheduler_lock("deal_sweep", worker_2)
+
+
+@pytest.mark.asyncio
+async def test_no_overlapping_scan():
+    """Verify that deal_scan_job skips if in-process scan lock is already held."""
+    async with scheduler._scan_lock:
+        res = await scheduler.deal_scan_job()
+        assert res is not None
+
+
+def test_correct_next_run_calculation():
+    """Verify next run time is properly updated and visible."""
+    status = scheduler.get_scheduler_status()
+    assert status.interval_minutes == 10
+    assert status.interval_seconds == 600

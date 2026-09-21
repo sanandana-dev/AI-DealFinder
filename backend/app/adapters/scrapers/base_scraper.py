@@ -11,6 +11,7 @@ Design principles:
 from __future__ import annotations
 
 import asyncio
+import contextvars
 import hashlib
 import logging
 import random
@@ -23,6 +24,29 @@ from ... import db
 from ...config import settings
 
 logger = logging.getLogger("dealfinder.scraper")
+
+# Cache policy modes: 'interactive' (15 min) or 'scheduled' (2 min)
+scrape_cache_mode: contextvars.ContextVar[str] = contextvars.ContextVar("scrape_cache_mode", default="interactive")
+
+
+class ScrapeCachePolicy:
+    """Context manager to scope cache policy across async tasks (e.g. background scan vs user search)."""
+    def __init__(self, mode: str):
+        self.mode = mode
+        self.token = None
+
+    def __enter__(self):
+        self.token = scrape_cache_mode.set(self.mode)
+        return self
+
+    def __exit__(self, exc_type, exc_val, exc_tb):
+        if self.token is not None:
+            scrape_cache_mode.reset(self.token)
+
+
+def get_current_cache_policy() -> str:
+    """Return the currently active scrape cache policy ('interactive' or 'scheduled')."""
+    return scrape_cache_mode.get()
 
 try:
     from curl_cffi.requests import AsyncSession as CurlSession
@@ -168,18 +192,27 @@ async def fetch_html(
     cache_prefix: str,
     params: Optional[dict] = None,
     use_cache: bool = True,
+    max_cache_age: Optional[timedelta] = None,
     referer: Optional[str] = None,
     skip_delay: bool = False,
 ) -> tuple[Optional[str], Optional[int]]:
     """Fetch HTML with:
-    1. Cache check (SQLite TTL cache).
+    1. Cache check (SQLite TTL cache with interactive vs scheduled scan policies).
     2. Polite jitter delay (skippable for interactive real-time queries).
     3. Single honest fetch attempt with realistic browser headers.
     4. Honest status reporting (no bot-evasion retries or session resets).
     """
     key = _cache_key(cache_prefix, url, params)
+
+    if max_cache_age is None:
+        mode = scrape_cache_mode.get()
+        if mode == "scheduled":
+            max_cache_age = timedelta(minutes=settings.scheduled_cache_ttl_minutes)
+        else:
+            max_cache_age = timedelta(minutes=settings.interactive_cache_ttl_minutes)
+
     if use_cache:
-        cached = db.cache_get(key, timedelta(hours=settings.scrape_cache_ttl_hours))
+        cached = db.cache_get(key, max_cache_age)
         if cached:
             return cached, 200
 

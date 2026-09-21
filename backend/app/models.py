@@ -25,6 +25,8 @@ class StoreStatus(str, Enum):
     CAPTCHA = "CAPTCHA"
     PARSER_ERROR = "PARSER_ERROR"
     NO_RESULTS = "NO_RESULTS"
+    TIMEOUT = "TIMEOUT"
+    NETWORK_ERROR = "NETWORK_ERROR"
 
 
 class Availability(str, Enum):
@@ -99,6 +101,8 @@ class NormalizedSpecs(BaseModel):
     gpu: Optional[str] = None           # "RTX 4050"
     cpu: Optional[str] = None
     condition: Optional[str] = None
+    generation: Optional[str] = None
+    bundle: Optional[str] = None
 
     def variant_key(self) -> str:
         parts = [
@@ -108,6 +112,9 @@ class NormalizedSpecs(BaseModel):
             (self.ram or "none").lower().strip(),
             (self.color or "none").lower().strip(),
             (self.gpu or "none").lower().strip(),
+            (self.cpu or "none").lower().strip(),
+            (self.generation or "none").lower().strip(),
+            (self.bundle or "none").lower().strip(),
         ]
         return "|".join(parts)
 
@@ -145,6 +152,10 @@ class PricePoint(BaseModel):
     price: float
     mrp: Optional[float] = None
     observed_at: datetime
+    store_id: Optional[str] = None
+    store_name: Optional[str] = None
+    availability: str = "in_stock"
+    seller_name: Optional[str] = None
 
 
 class HistoryStats(BaseModel):
@@ -158,6 +169,15 @@ class HistoryStats(BaseModel):
     q3_90d: Optional[float] = None
     trend: str = "insufficient_data"   # "rising", "falling", "flat", "insufficient_data"
     std_90d: Optional[float] = None
+
+    # Multi-store and market-wide empirical metrics (Phase 5)
+    store_stats: Dict[str, Dict[str, Any]] = Field(default_factory=dict)
+    market_current_min: Optional[float] = None
+    market_current_median: Optional[float] = None
+    market_90d_min: Optional[float] = None
+    market_90d_median: Optional[float] = None
+    volatility: float = 0.0
+    distinct_stores: int = 0
 
 
 class FakeDiscountFlag(BaseModel):
@@ -377,10 +397,51 @@ class SchedulerStatus(BaseModel):
 
 
 class PricePrediction(BaseModel):
+    model_config = {"protected_namespaces": ()}
+
     direction: str  # "buy_now" | "wait" | "avoid" | "insufficient_data"
     confidence: float
     reasoning: str
+    current_price: Optional[float] = None
+    forecast_7d_low: Optional[float] = None
+    forecast_7d_high: Optional[float] = None
+    forecast_14d_low: Optional[float] = None
+    forecast_14d_high: Optional[float] = None
+    trend: str = "insufficient_data"  # "rising" | "falling" | "flat" | "insufficient_data"
+    volatility: float = 0.0
+    forecast_confidence: str = "LOW"  # "HIGH" | "MEDIUM" | "LOW" | "UNAVAILABLE"
+    model_version: str = "empirical-linear-v1"
     disclaimer: str = "This is a statistical estimate, not a guaranteed future price."
+
+
+class HealthState(str, Enum):
+    HEALTHY = "HEALTHY"
+    DEGRADED = "DEGRADED"
+    BLOCKED = "BLOCKED"
+    DOWN = "DOWN"
+    UNKNOWN = "UNKNOWN"
+
+
+class SourceHealthDetail(BaseModel):
+    store_id: str
+    store_name: str
+    total_requests: int = 0
+    successful_requests: int = 0
+    failed_requests: int = 0
+    blocked_requests: int = 0
+    captcha_responses: int = 0
+    parser_errors: int = 0
+    timeout_count: int = 0
+    rate_limit_count: int = 0
+    success_rate: float = 0.0
+    parser_success_rate: float = 0.0
+    average_latency_ms: float = 0.0
+    last_successful_scan: Optional[str] = None
+    last_failed_scan: Optional[str] = None
+    current_health_status: HealthState = HealthState.UNKNOWN
+    circuit_breaker_state: str = "CLOSED"
+    is_paused: bool = False
+    pause_until: Optional[str] = None
 
 
 class CategoryInfo(BaseModel):

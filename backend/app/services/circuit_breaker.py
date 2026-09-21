@@ -17,10 +17,28 @@ from ..config import settings
 logger = logging.getLogger("dealfinder.circuit_breaker")
 
 
-def record_adapter_result(store_id: str, success: bool) -> None:
-    """Call this after every adapter.search() to update health."""
-    db.update_source_health(store_id, success)
-    if not success:
+from typing import Optional, Union
+
+
+def record_adapter_result(
+    store_id: str,
+    status_or_success: Union[str, bool] = True,
+    latency_ms: float = 0.0,
+    success: Optional[bool] = None,
+) -> None:
+    """Call this after every adapter.search() to update health with granular status and latency."""
+    if success is not None:
+        status_or_success = success
+    if isinstance(status_or_success, bool):
+        status = "success" if status_or_success else "network_error"
+        is_success = status_or_success
+    else:
+        status = str(status_or_success).lower()
+        is_success = status in ("success", "no_results")
+
+    db.update_source_health_metrics(store_id, status=status, latency_ms=latency_ms)
+
+    if not is_success:
         health = db.get_source_health(store_id)
         consecutive = health["consecutive_failures"] if health else 1
         threshold = settings.circuit_breaker_failure_threshold

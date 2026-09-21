@@ -109,15 +109,26 @@ async def run_search(
                 cached_resp.stores_compared = len(all_stores) if all_stores else cached_resp.sources_successful
             return cached_resp
 
+    import time
+    from .services import circuit_breaker
+
     async def _safe_adapter_search(a: BaseStoreAdapter) -> ScrapeResult:
+        t0 = time.perf_counter()
         try:
-            return await asyncio.wait_for(a.search(query), timeout=5.0)
+            res = await asyncio.wait_for(a.search(query), timeout=5.0)
+            elapsed = (time.perf_counter() - t0) * 1000.0
+            circuit_breaker.record_adapter_result(a.store_id, status_or_success=res.status.value, latency_ms=elapsed)
+            return res
         except asyncio.TimeoutError:
+            elapsed = (time.perf_counter() - t0) * 1000.0
+            circuit_breaker.record_adapter_result(a.store_id, status_or_success="timeout", latency_ms=elapsed)
             logger.warning("[SCRAPER] %s timed out after 5s for query '%s' — isolated", a.store_name, query)
-            return ScrapeResult(store_id=a.store_id, store_name=a.store_name, status=StoreStatus.RATE_LIMITED, offers=[])
+            return ScrapeResult(store_id=a.store_id, store_name=a.store_name, status=StoreStatus.TIMEOUT, offers=[])
         except Exception as exc:
+            elapsed = (time.perf_counter() - t0) * 1000.0
+            circuit_breaker.record_adapter_result(a.store_id, status_or_success="network_error", latency_ms=elapsed)
             logger.warning("[SCRAPER] %s failed for query '%s': %s — isolated", a.store_name, query, exc)
-            return ScrapeResult(store_id=a.store_id, store_name=a.store_name, status=StoreStatus.PARSER_ERROR, offers=[])
+            return ScrapeResult(store_id=a.store_id, store_name=a.store_name, status=StoreStatus.NETWORK_ERROR, offers=[])
 
     scrape_results = await asyncio.gather(*(_safe_adapter_search(a) for a in adapters))
 
@@ -129,9 +140,16 @@ async def run_search(
     }
 
     sources_checked = len(adapters)
-    sources_successful = sum(1 for r in scrape_results if r.status == StoreStatus.SUCCESS)
+    sources_successful = sum(1 for r in scrape_results if r.status in (StoreStatus.SUCCESS, StoreStatus.NO_RESULTS))
     source_errors = [
-        f"{STORE_NAMES.get(r.store_id, r.store_id)}: " + ("temporarily busy" if r.status in (StoreStatus.BLOCKED, StoreStatus.CAPTCHA) else "unavailable")
+        f"{STORE_NAMES.get(r.store_id, r.store_id)}: " + (
+            "temporarily blocked" if r.status == StoreStatus.BLOCKED
+            else "captcha challenge" if r.status == StoreStatus.CAPTCHA
+            else "rate limited" if r.status == StoreStatus.RATE_LIMITED
+            else "timed out" if r.status == StoreStatus.TIMEOUT
+            else "parser error" if r.status == StoreStatus.PARSER_ERROR
+            else "unavailable"
+        )
         for r in scrape_results
         if r.status not in (StoreStatus.SUCCESS, StoreStatus.NO_RESULTS)
     ]
@@ -285,8 +303,8 @@ async def run_search(
             pass
 
     # Background Stale-While-Revalidate: if this search found 0 results due to store errors,
-    # serve the previously cached results if available
-    if len(variant_results) == 0 and sources_successful < sources_checked:
+    # serve the previously cached results if available (only when use_cache is True)
+    if use_cache and len(variant_results) == 0 and sources_successful < sources_checked:
         stale_json = db.cache_get_stale(cache_key)
         if stale_json:
             try:

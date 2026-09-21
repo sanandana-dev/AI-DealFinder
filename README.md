@@ -466,4 +466,124 @@ Mismatched variants are prohibited from cross-store comparison to prevent false 
 > - Accuracy of retailer-reported stock states
 > - Market inventory shifts and promotional coupon variations
 
+---
+
+## Production Architecture & Operational Guide
+
+### 1. Process Separation & Scheduler Architecture
+
+To prevent duplicate automated scans, database lock contention, and rate-limiting from e-commerce retailers, **only one process must own the automated scheduler**:
+
+```
+┌──────────────────────────────────────┐       ┌──────────────────────────────────────┐
+│             FastAPI (API)            │       │         Worker (APScheduler)         │
+│  - Web server & search orchestrator  │       │  - Dedicated background scanner      │
+│  - Interactive Cache (15 min TTL)    │       │  - Scheduled Cache (2 min TTL)       │
+│  - SCHEDULER_ENABLED=false           │       │  - SCHEDULER_ENABLED=true            │
+└──────────────────┬───────────────────┘       └──────────────────┬───────────────────┘
+                   │                                              │
+                   └───────────────► SQLite / Postgres ◄──────────┘
+                                     (Shared Database)
+                                             ▲
+                                             │
+                               ┌─────────────┴────────────┐
+                               │       Telegram Bot       │
+                               │  - User commands / alerts│
+                               │  - SCHEDULER_ENABLED=false│
+                               └──────────────────────────┘
+```
+
+- **API Process (`uvicorn app.main:app`)**: Handles user queries, serves frontend, checks source health and prices. Does NOT run background scan loops.
+- **Worker Process (`python -m app.worker`)**: Owns the 10-minute automated deal scanner, runs watched query discovery, detects Deal Radar events, and enqueues price alerts.
+- **Bot Process (`python -m app.bot.main`)**: Telegram bot interface and broadcast publisher.
+
+### 2. How to Run the 10-Minute Scanner
+
+#### Option A: Local Development (Terminal)
+In your first terminal (API):
+```bash
+cd backend
+python -m uvicorn app.main:app --port 8000
+```
+
+In your second terminal (Worker):
+```bash
+cd backend
+python -m app.worker
+```
+
+#### Option B: Docker Compose (Production)
+```bash
+docker compose up -d
+```
+This boots:
+- `api` on `http://localhost:8000` (`SCHEDULER_ENABLED=false`)
+- `worker` in the background (`SCHEDULER_ENABLED=true`)
+- Persistent volume `dealfinder_data` mapped to `/app/backend/data`
+
+### 3. How to Verify that the Scanner Actually Ran
+
+1. **Check Worker Structured Logs**:
+   The worker emits structured scan metrics on every cycle:
+   ```text
+   [SCAN START] run_id=a1b2c3d4 time=2026-09-21T21:40:00Z
+   [STORE] amazon status=success duration=1.2s offers=8
+   [STORE] flipkart status=success duration=0.9s offers=6
+   [SCAN SUMMARY] run_id=a1b2c3d4 duration=8.4s stores_checked=4 stores_successful=4 offers=26 deals_found=4 alerts_sent=1
+   ```
+
+2. **Query the Scheduler Status API**:
+   ```bash
+   curl http://localhost:8000/api/v1/scheduler/status
+   ```
+   Inspect `last_run_time`, `next_run_time`, `last_run_status`, `state`, and `last_run_stats`.
+
+3. **Query Retailer Scraper Health**:
+   ```bash
+   curl http://localhost:8000/api/v1/source-health
+   ```
+   Provides real-time health (`HEALTHY`, `DEGRADED`, `BLOCKED`, `DOWN`), success rates, latency, and parser status for each store.
+
+4. **Inspect the Frontend Scanner Widget**:
+   Click the **Live · Next in Xm** pill in the top navbar to open the real-time **System Telemetry & Scanner Status** modal displaying current store statuses, last scan timestamp, and qualified deal counts.
+
+---
+
+### 4. Separate Caching Policies
+
+To ensure that the 10-minute scheduled scan does not repeatedly ingest stale HTML from 1-hour-old cache entries:
+- **Interactive Search (`INTERACTIVE_CACHE_TTL_MINUTES=15`)**: Fast response times for interactive user searches.
+- **Scheduled Scans (`SCHEDULED_CACHE_TTL_MINUTES=2`)**: When `ScrapeCachePolicy("scheduled")` is active, scraper caches expire in 2 minutes, forcing fresh retailer HTML extraction.
+
+---
+
+### 5. Deal Score vs. Price Forecast
+
+- **Deal Score (Empirical)**: "How good is the current price compared with trustworthy historical and market data?"
+  - Historical Position (50%), Cross-Store Competitiveness (30%), Reference Price Integrity (20%).
+  - Requires $\ge 14$ observation days, otherwise `INSUFFICIENT_DATA`.
+- **Price Forecast (Statistical Projection)**: "What price range might occur over 7–14 days based on recent volatility and distribution?"
+  - Exposes `forecast_7d_low`, `forecast_7d_high`, `forecast_14d_low`, `forecast_14d_high`, `trend`, `volatility`, and `forecast_confidence`.
+  - Available on `GET /api/v1/products/{variant_key}/history`.
+
+---
+
+### 6. Testing & Quality Assurance
+
+Run all 214+ automated unit and integration tests:
+```bash
+cd backend
+python -m pytest tests/ -m "not live" -q
+```
+Test suite validates:
+- Scheduler single ownership and worker execution
+- Dual cache TTL isolation
+- Scraper error classification (success, captcha, blocked, parser_error, timeout)
+- Strict spec matching (128GB vs 256GB, 8GB vs 16GB, RTX 4050 vs 4060, generations, bundles)
+- Price history statistical calculations (median, min, Q1, Q3, volatility)
+- Tracking deduplication & cooldowns
+- Deal Radar event detection
+- Auth session expiry and logout
+
+
 

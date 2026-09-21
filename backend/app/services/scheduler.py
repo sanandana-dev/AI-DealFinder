@@ -38,7 +38,10 @@ from .affiliate import get_affiliate_url
 from .broadcast import deals_ready_to_broadcast, mark_results_seen
 
 import asyncio
+import hashlib
 import os
+
+from ..adapters.scrapers.base_scraper import ScrapeCachePolicy
 
 logger = logging.getLogger("dealfinder.scheduler")
 
@@ -229,15 +232,38 @@ async def _gather_candidate_deals() -> tuple[list[VariantResult], int, int, int,
     # 1. Proactive Category Matrix Sweep
     try:
         adapters = real_adapters()
-        cat_results = await category_scanner.scan_all_categories(adapters)
+        cat_results, cat_metrics = await category_scanner.scan_all_categories(adapters)
         for slug, results in cat_results.items():
             for r in results:
                 r.category = slug
                 all_results[r.variant_key] = r
-            stores_checked += len(adapters)
-            stores_successful += len(adapters)
+        stores_checked += cat_metrics.get("checked", 0)
+        stores_successful += cat_metrics.get("successful", 0)
+        stores_failed += cat_metrics.get("failed", 0)
+        stores_rate_limited += cat_metrics.get("rate_limited", 0)
     except Exception:
         logger.exception("category matrix sweep encountered an error")
+
+    # 1b. High Priority: User-Tracked Products (Phase 8 scan priority)
+    try:
+        tracked_keys = db.get_tracked_variant_keys()
+        for tk in tracked_keys[:10]:
+            q = tk.replace(":", " ").replace("-", " ")
+            try:
+                t_resp = await run_search_with_fallback(q, use_cache=False)
+                stores_checked += t_resp.sources_checked
+                stores_successful += t_resp.sources_successful
+                for err in t_resp.source_errors:
+                    if "rate limited" in err.lower() or "429" in err:
+                        stores_rate_limited += 1
+                    else:
+                        stores_failed += 1
+                for r in t_resp.results:
+                    all_results[r.variant_key] = r
+            except Exception:
+                pass
+    except Exception:
+        logger.exception("user tracked products scan encountered an error")
 
     # 2. Watched queries
     for query in settings.watched_query_list:
@@ -348,123 +374,148 @@ async def deal_scan_job(bot: Optional[Bot] = None) -> SchedulerStatus:
         return get_scheduler_status()
 
     async with _scan_lock:
-        _scan_state = "RUNNING"
-        start_time = datetime.now(timezone.utc)
-        _last_started_at = start_time.isoformat()
-        logger.info("[SCAN] Starting deal discovery cycle at %s", start_time.isoformat())
-        logger.info("[DEALFINDER SCHEDULER] Sweep started: %s", start_time.isoformat())
-        try:
-            # Initialize categories in DB from matrix
+        with ScrapeCachePolicy("scheduled"):
+            _scan_state = "RUNNING"
+            start_time = datetime.now(timezone.utc)
+            run_id = hashlib.sha256(f"{start_time.isoformat()}-{worker_id}".encode()).hexdigest()[:8]
+            _last_started_at = start_time.isoformat()
+            logger.info("[SCAN START]\nrun_id=%s\ntime=%s\nworker=%s", run_id, start_time.isoformat(), worker_id)
             try:
-                from . import category_scanner
-                matrix = category_scanner.load_category_matrix()
-                for slug, info in matrix.items():
-                    db.upsert_category(slug, info.get("display_name", slug), info.get("icon", "🏷️"))
-            except Exception:
-                pass
+                # Initialize categories in DB from matrix
+                try:
+                    from . import category_scanner
+                    matrix = category_scanner.load_category_matrix()
+                    for slug, info in matrix.items():
+                        db.upsert_category(slug, info.get("display_name", slug), info.get("icon", "🏷️"))
+                except Exception:
+                    pass
 
-            candidates, checked, successful, failed, rate_limited = await _gather_candidate_deals()
-            
-            # Persist discovered candidate deals
-            persist_scanned_deals(candidates)
+                candidates, checked, successful, failed, rate_limited = await _gather_candidate_deals()
+                
+                # Persist discovered candidate deals
+                persist_scanned_deals(candidates)
 
-            # Phase 3.2: Check user tracked products & enqueue notifications
-            try:
-                candidate_map = {c.variant_key: c for c in candidates}
-                for tracked in db.get_all_tracked_products():
-                    v_key = tracked["variant_key"]
-                    if v_key in candidate_map:
-                        cand = candidate_map[v_key]
+                # Phase 3.2 & Phase 9: Check user tracked products & enqueue notifications with deduplication
+                try:
+                    candidate_map = {c.variant_key: c for c in candidates}
+                    now_dt = datetime.now(timezone.utc)
+                    for tracked in db.get_all_tracked_products():
+                        v_key = tracked["variant_key"]
+                        if v_key in candidate_map:
+                            cand = candidate_map[v_key]
+                            curr_p = cand.best_offer.offer.final_price
+                            tgt = tracked.get("target_price")
+                            if tgt is not None and curr_p <= tgt:
+                                last_p = tracked.get("last_alerted_price")
+                                last_at = tracked.get("last_alerted_at")
+                                cd_mins = tracked.get("cooldown_minutes") or 1440
+
+                                should_alert = False
+                                if last_p is None:
+                                    should_alert = True
+                                elif curr_p < last_p:  # Price dropped further!
+                                    should_alert = True
+                                else:
+                                    # Check cooldown timer
+                                    if last_at:
+                                        try:
+                                            last_dt = datetime.fromisoformat(last_at)
+                                            if (now_dt - last_dt).total_seconds() >= (cd_mins * 60):
+                                                should_alert = True
+                                        except Exception:
+                                            should_alert = True
+                                    else:
+                                        should_alert = True
+
+                                if should_alert:
+                                    msg = f"Price drop alert: {cand.canonical_title} dropped to ₹{curr_p:,.0f} at {cand.best_offer.offer.store_name} (your target: ₹{tgt:,.0f})"
+                                    db.enqueue_notification(user_id=tracked["user_id"], variant_key=v_key, message=msg)
+                                    db.update_tracked_alert(user_id=tracked["user_id"], variant_key=v_key, alerted_price=curr_p)
+                except Exception as e:
+                    logger.debug("Failed checking tracked products: %s", e)
+
+                # Phase 3.3 & Phase 12: Deal Radar event detection with cooldown deduplication
+                try:
+                    from .deal_radar import detect_events
+                    for cand in candidates:
+                        v_key = cand.variant_key
                         curr_p = cand.best_offer.offer.final_price
-                        tgt = tracked.get("target_price")
-                        if tgt is not None and curr_p <= tgt:
-                            msg = f"Price drop alert: {cand.canonical_title} dropped to ₹{curr_p:,.0f} at {cand.best_offer.offer.store_name} (your target: ₹{tgt:,.0f})"
-                            db.enqueue_notification(user_id=tracked["user_id"], variant_key=v_key, message=msg)
-            except Exception as e:
-                logger.debug("Failed checking tracked products: %s", e)
+                        hist = cand.best_offer.history
+                        store_prices = {so.offer.store_id: so.offer.final_price for so in cand.all_offers}
+                        event = detect_events(v_key, curr_p, hist, store_prices=store_prices)
+                        if event:
+                            db.record_deal_event(
+                                variant_key=v_key,
+                                event_type=event.event_type,
+                                magnitude=event.magnitude,
+                                detail=event.detail,
+                                cooldown_hours=6.0,
+                            )
+                except Exception as e:
+                    logger.debug("Failed detecting Deal Radar events: %s", e)
 
-            # Phase 3.3: Deal Radar event detection
-            try:
-                from .deal_radar import detect_events
-                for cand in candidates:
-                    v_key = cand.variant_key
-                    curr_p = cand.best_offer.offer.final_price
-                    hist = cand.best_offer.history
-                    store_prices = {so.offer.store_id: so.offer.final_price for so in cand.all_offers}
-                    event = detect_events(v_key, curr_p, hist, store_prices=store_prices)
-                    if event:
-                        db.record_deal_event(
-                            variant_key=v_key,
-                            event_type=event.event_type,
-                            magnitude=event.magnitude,
-                            detail=event.detail,
-                        )
-            except Exception as e:
-                logger.debug("Failed detecting Deal Radar events: %s", e)
+                # Update category deal counts
+                try:
+                    for cat in db.get_all_categories():
+                        c_slug = cat["slug"]
+                        cnt = db.count_deals(category=c_slug)
+                        db.update_category_deal_count(c_slug, cnt)
+                except Exception:
+                    pass
 
-            # Update category deal counts
-            try:
-                for cat in db.get_all_categories():
-                    c_slug = cat["slug"]
-                    cnt = db.count_deals(category=c_slug)
-                    db.update_category_deal_count(c_slug, cnt)
-            except Exception:
-                pass
+                to_send = deals_ready_to_broadcast(candidates)
+                deals_found = len(candidates)
+                qualified_deals = len(to_send)
 
-            to_send = deals_ready_to_broadcast(candidates)
-            deals_found = len(candidates)
-            qualified_deals = len(to_send)
+                telegram_sent = 0
+                if to_send and bot:
+                    telegram_sent = await _broadcast(bot, to_send)
 
-            telegram_sent = 0
-            if to_send and bot:
-                telegram_sent = await _broadcast(bot, to_send)
+                if failed == 0:
+                    run_status = "success"
+                elif successful > 0:
+                    run_status = "partial"
+                else:
+                    run_status = "failed"
 
-            if failed == 0:
-                run_status = "success"
-            elif successful > 0:
-                run_status = "partial"
-            else:
-                run_status = "failed"
+                now = datetime.now(timezone.utc)
+                duration_s = (now - start_time).total_seconds()
+                next_time = now + timedelta(minutes=settings.deal_scan_interval_minutes)
 
-            now = datetime.now(timezone.utc)
-            duration_s = (now - start_time).total_seconds()
-            next_time = now + timedelta(minutes=settings.deal_scan_interval_minutes)
+                db.record_scheduler_run(
+                    status=run_status,
+                    stores_checked=checked,
+                    stores_successful=successful,
+                    stores_failed=failed,
+                    stores_rate_limited=rate_limited,
+                    deals_found=deals_found,
+                    qualified_deals=qualified_deals,
+                    telegram_sent=telegram_sent,
+                    next_run=next_time.isoformat(),
+                )
 
-            db.record_scheduler_run(
-                status=run_status,
-                stores_checked=checked,
-                stores_successful=successful,
-                stores_failed=failed,
-                stores_rate_limited=rate_limited,
-                deals_found=deals_found,
-                qualified_deals=qualified_deals,
-                telegram_sent=telegram_sent,
-                next_run=next_time.isoformat(),
-            )
+                _last_completed_at = now.isoformat()
+                _last_success = (failed == 0 or successful > 0)
+                _last_error = None
 
-            _last_completed_at = now.isoformat()
-            _last_success = (failed == 0 or successful > 0)
-            _last_error = None
+                logger.info(
+                    "[SCAN SUMMARY]\nrun_id=%s\nduration=%.1fs\nstores_checked=%d\nstores_successful=%d\nstores_failed=%d\nstores_rate_limited=%d\noffers=%d\ndeals_found=%d\nqualified_deals=%d\nalerts_sent=%d",
+                    run_id, duration_s, checked, successful, failed, rate_limited,
+                    sum(len(c.all_offers) for c in candidates), deals_found, qualified_deals, telegram_sent,
+                )
+                logger.info("[DEALFINDER SCHEDULER] Next sweep: %s", next_time.isoformat())
 
-            logger.info(
-                "[SCAN] Completed in %.1fs: stores_checked=%d successful=%d failed=%d "
-                "rate_limited=%d deals_found=%d qualified_deals=%d telegram_sent=%d",
-                duration_s, checked, successful, failed, rate_limited, deals_found, qualified_deals, telegram_sent,
-            )
-            logger.info("[DEALFINDER SCHEDULER] Sweep completed: %s", now.isoformat())
-            logger.info("[DEALFINDER SCHEDULER] Next sweep: %s", next_time.isoformat())
-
-            _scan_state = "COMPLETED"
-            return get_scheduler_status()
-        except Exception as exc:
-            _scan_state = "FAILED"
-            _last_completed_at = datetime.now(timezone.utc).isoformat()
-            _last_success = False
-            _last_error = str(exc)
-            logger.exception("[DEALFINDER SCHEDULER] Sweep failed: %s", exc)
-            return get_scheduler_status()
-        finally:
-            db.release_scheduler_lock("deal_sweep", worker_id)
+                _scan_state = "COMPLETED"
+                return get_scheduler_status()
+            except Exception as exc:
+                _scan_state = "FAILED"
+                _last_completed_at = datetime.now(timezone.utc).isoformat()
+                _last_success = False
+                _last_error = str(exc)
+                logger.exception("[DEALFINDER SCHEDULER] Sweep failed: %s", exc)
+                return get_scheduler_status()
+            finally:
+                db.release_scheduler_lock("deal_sweep", worker_id)
 
 
 # Alias for backwards compatibility

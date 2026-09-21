@@ -194,6 +194,25 @@ def extract_model(text: str, brand: Optional[str]) -> Optional[str]:
     return re.sub(r"\s+", "-", t)
 
 
+_GEN_RE = re.compile(r"\b(\d{1,2})(?:st|nd|rd|th)?\s*gen(?:eration)?\b|\bgen\s*(\d{1,2})\b", re.I)
+_BUNDLE_RE = re.compile(r"\b(combo|bundle|with\s+charger|with\s+case|with\s+adapter|pack\s+of\s+\d+)\b", re.I)
+
+
+def normalize_generation(text: str) -> Optional[str]:
+    m = _GEN_RE.search(text)
+    if not m:
+        return None
+    val = m.group(1) or m.group(2)
+    return f"{val}th Gen"
+
+
+def normalize_bundle(text: str) -> Optional[str]:
+    m = _BUNDLE_RE.search(text)
+    if not m:
+        return None
+    return m.group(1).lower().strip()
+
+
 def normalize_offer_specs(offer: RawOffer, hint_brand: Optional[str] = None) -> NormalizedSpecs:
     """Normalize an offer's specs."""
     title = offer.source_title or ""
@@ -216,6 +235,14 @@ def normalize_offer_specs(offer: RawOffer, hint_brand: Optional[str] = None) -> 
         normalize_screen(offer.raw_specs["screen_size"]) if offer.raw_specs.get("screen_size")
         else normalize_screen(title)
     )
+    generation = (
+        normalize_generation(offer.raw_specs["generation"]) if offer.raw_specs.get("generation")
+        else normalize_generation(title)
+    )
+    bundle = (
+        normalize_bundle(offer.raw_specs["bundle"]) if offer.raw_specs.get("bundle")
+        else normalize_bundle(title)
+    )
 
     return NormalizedSpecs(
         brand=brand,
@@ -227,4 +254,6 @@ def normalize_offer_specs(offer: RawOffer, hint_brand: Optional[str] = None) -> 
         screen_size=screen,
         gpu=gpu,
         cpu=offer.raw_specs.get("cpu"),
+        generation=generation,
+        bundle=bundle,
     )

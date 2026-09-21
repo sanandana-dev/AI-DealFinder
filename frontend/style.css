@@ -114,6 +114,8 @@ html {
   line-height: 1.5;
   -webkit-font-smoothing: antialiased;
   -moz-osx-font-smoothing: grayscale;
+  overflow-y: scroll;
+  scrollbar-gutter: stable;
 }
 
 body {
@@ -229,11 +231,13 @@ button, input, select {
   display: flex;
   align-items: center;
   gap: 12px;
+  flex-shrink: 0;
 }
 
 .scanner-pill {
-  display: flex;
+  display: inline-flex;
   align-items: center;
+  justify-content: center;
   gap: 8px;
   background: var(--bg-surface-subtle);
   border: 1px solid var(--border-subtle);
@@ -242,6 +246,26 @@ button, input, select {
   font-size: 12px;
   font-weight: 600;
   color: var(--text-secondary);
+  width: 180px;
+  min-width: 180px;
+  max-width: 180px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  box-sizing: border-box;
+  flex-shrink: 0;
+}
+
+#scheduler-status-text {
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  text-align: center;
+}
+
+#header-auth-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
 }
 
 .status-dot {
@@ -1019,17 +1043,68 @@ button, input, select {
 .category-banner-metrics {
   display: flex;
   align-items: center;
-  gap: 20px;
+  gap: 12px;
+  flex-wrap: wrap;
+  margin: 0;
+  padding: 0;
 }
 
 .metric-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
   font-size: 12px;
   font-weight: 700;
   color: var(--text-secondary);
   background: var(--bg-surface-subtle);
-  padding: 4px 12px;
+  padding: 4px 14px;
   border-radius: var(--radius-full);
   border: 1px solid var(--border-subtle);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  box-sizing: border-box;
+  text-align: center;
+  line-height: 1.4;
+  flex-shrink: 0;
+}
+
+#category-metric-count {
+  width: 125px;
+  min-width: 125px;
+  max-width: 125px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  text-align: center;
+  font-variant-numeric: tabular-nums;
+  flex-shrink: 0;
+  box-sizing: border-box;
+}
+
+.metric-badge-stores {
+  width: 130px;
+  min-width: 130px;
+  max-width: 130px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  text-align: center;
+  font-variant-numeric: tabular-nums;
+  flex-shrink: 0;
+  box-sizing: border-box;
+}
+
+.metric-badge-audit {
+  width: 175px;
+  min-width: 175px;
+  max-width: 175px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  text-align: center;
+  font-variant-numeric: tabular-nums;
+  flex-shrink: 0;
+  box-sizing: border-box;
 }
 
 /* Subcategory Filters Pills */
@@ -1386,4 +1461,6 @@ button, input, select {
   font-size: 14px;
   min-height: 24px;
   line-height: 24px;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
 }

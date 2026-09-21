@@ -17,8 +17,15 @@ MIN_POINTS_FOR_STATS = 5
 
 def compute_history_stats(points: List[PricePoint], now: datetime | None = None) -> HistoryStats:
     now = now or datetime.now(timezone.utc)
+    obs_days = len({p.observed_at.date() for p in points})
+    distinct_stores = len({p.store_id for p in points if p.store_id})
+
     if len(points) < MIN_POINTS_FOR_STATS:
-        return HistoryStats(days_of_data=len({p.observed_at.date() for p in points}))
+        return HistoryStats(
+            days_of_data=obs_days,
+            observation_days=obs_days,
+            distinct_stores=distinct_stores,
+        )
 
     points_sorted = sorted(points, key=lambda p: p.observed_at)
     days_span = (points_sorted[-1].observed_at - points_sorted[0].observed_at).days
@@ -56,6 +63,28 @@ def compute_history_stats(points: List[PricePoint], now: datetime | None = None)
             trend = "flat"
 
     std_90 = round(statistics.stdev(last_90), 2) if len(last_90) >= 2 else 0.0
+    volatility = round(std_90 / avg_90, 4) if avg_90 and avg_90 > 0 else 0.0
+
+    # Store-specific historical statistics (Phase 5)
+    store_groups: dict[str, list[float]] = {}
+    for p in points_sorted:
+        if p.store_id:
+            store_groups.setdefault(p.store_id, []).append(p.price)
+    
+    store_stats: dict[str, dict] = {}
+    for sid, prices in store_groups.items():
+        store_stats[sid] = {
+            "min": round(min(prices), 2),
+            "max": round(max(prices), 2),
+            "median": round(statistics.median(prices), 2),
+            "count": len(prices),
+            "latest": round(prices[-1], 2),
+        }
+
+    # Current cross-store market metrics (recent 48 hours)
+    recent_48h = [p.price for p in points_sorted if now - p.observed_at <= timedelta(hours=48)]
+    current_min = round(min(recent_48h), 2) if recent_48h else (round(points_sorted[-1].price, 2) if points_sorted else None)
+    current_median = round(statistics.median(recent_48h), 2) if recent_48h else (round(points_sorted[-1].price, 2) if points_sorted else None)
 
     return HistoryStats(
         days_of_data=days_span,
@@ -68,6 +97,12 @@ def compute_history_stats(points: List[PricePoint], now: datetime | None = None)
         q3_90d=q3_90,
         trend=trend,
         std_90d=std_90,
+        distinct_stores=distinct_stores,
+        store_stats=store_stats,
+        current_market_min=current_min,
+        current_market_median=current_median,
+        volatility=volatility,
+        observation_days=obs_days,
     )
 
 
@@ -83,20 +118,31 @@ def compute_percentile(values: List[float], percentile: float) -> float:
     return round(s[f] + d * (s[c] - s[f]), 2)
 
 
-def predict_price_direction(points: List[PricePoint]) -> "PricePrediction":
+def predict_price_direction(points: List[PricePoint], current_price: Optional[float] = None) -> "PricePrediction":
     """
-    Statistical prediction of price direction.
-    Uses simple linear regression on 30d price data.
+    Statistical prediction of price direction and forecast ranges (Phase 10).
+    Separates factual Deal Score from forward-looking statistical forecast.
     
-    IMPORTANT: Always returns a disclaimer. Never present as guaranteed.
+    IMPORTANT: Always returns an honest disclaimer. Never present as guaranteed.
     """
     from .models import PricePrediction
 
-    if len(points) < 5:
+    curr_p = current_price if current_price is not None else (points[-1].price if points else None)
+
+    if len(points) < 5 or curr_p is None:
         return PricePrediction(
             direction="insufficient_data",
             confidence=0.0,
-            reasoning="Not enough price history to make a prediction.",
+            reasoning="Insufficient price observations to project future price ranges.",
+            current_price=curr_p,
+            forecast_7d_low=None,
+            forecast_7d_high=None,
+            forecast_14d_low=None,
+            forecast_14d_high=None,
+            trend="insufficient_data",
+            volatility=0.0,
+            forecast_confidence="UNAVAILABLE",
+            model_version="statistical-regression-v1",
         )
 
     # Get 30-day prices, compute slope
@@ -112,25 +158,53 @@ def predict_price_direction(points: List[PricePoint]) -> "PricePrediction":
     den = sum((x[i] - mean_x) ** 2 for i in range(n))
     slope = num / den if den != 0 else 0
 
+    # Residual standard deviation for confidence bands
+    residuals = [prices[i] - (mean_y + slope * (x[i] - mean_x)) for i in range(n)]
+    res_std = statistics.stdev(residuals) if n >= 3 else (mean_y * 0.05)
+    volatility = round(res_std / mean_y, 4) if mean_y > 0 else 0.0
+
+    # Project 7-day and 14-day expected price
+    p_7d_mid = max(1.0, curr_p + slope * 7)
+    f_7d_low = round(max(1.0, p_7d_mid - 1.2 * res_std), 2)
+    f_7d_high = round(p_7d_mid + 1.2 * res_std, 2)
+
+    p_14d_mid = max(1.0, curr_p + slope * 14)
+    f_14d_low = round(max(1.0, p_14d_mid - 1.8 * res_std), 2)
+    f_14d_high = round(p_14d_mid + 1.8 * res_std, 2)
+
     # Normalize slope as % of mean price
     slope_pct = (slope / mean_y * 100) if mean_y > 0 else 0
 
     if slope_pct < -0.5:
         direction = "wait"
-        reasoning = f"Price is trending down at ~{abs(slope_pct):.1f}% per observation. May drop further."
-        confidence = min(0.7, abs(slope_pct) / 5)
+        trend = "falling"
+        reasoning = f"Price is trending down at ~{abs(slope_pct):.1f}% per cycle. Historical pattern suggests lower prices may appear."
+        conf_score = min(0.75, abs(slope_pct) / 5)
     elif slope_pct > 0.5:
         direction = "buy_now"
-        reasoning = f"Price is trending up at ~{slope_pct:.1f}% per observation. Current price may be a local low."
-        confidence = min(0.6, slope_pct / 5)
+        trend = "rising"
+        reasoning = f"Price is trending up at ~{slope_pct:.1f}% per cycle. Current price may represent a short-lived local dip."
+        conf_score = min(0.70, slope_pct / 5)
     else:
         direction = "buy_now"
-        reasoning = "Price is relatively stable. Current price represents fair market value."
-        confidence = 0.5
+        trend = "flat"
+        reasoning = "Price is stable within historical bands. Current price represents consistent market value."
+        conf_score = 0.55
+
+    f_conf = "HIGH" if n >= 20 and volatility < 0.05 else ("MEDIUM" if n >= 10 else "LOW")
 
     return PricePrediction(
         direction=direction,
-        confidence=round(confidence, 2),
+        confidence=round(conf_score, 2),
         reasoning=reasoning,
+        current_price=round(curr_p, 2),
+        forecast_7d_low=f_7d_low,
+        forecast_7d_high=f_7d_high,
+        forecast_14d_low=f_14d_low,
+        forecast_14d_high=f_14d_high,
+        trend=trend,
+        volatility=volatility,
+        forecast_confidence=f_conf,
+        model_version="statistical-regression-v1",
     )
 

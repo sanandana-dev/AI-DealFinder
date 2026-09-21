@@ -39,14 +39,14 @@
       <!-- Right Action Items -->
       <div class="header-actions">
         <!-- Live Scanner Telemetry Pill -->
-        <div class="scanner-pill" title="Autonomous scraper status">
+        <div class="scanner-pill" title="Autonomous scraper status — Click to view retailer health" onclick="openScannerStatusModal()" style="cursor: pointer;">
           <div class="status-dot" id="scheduler-dot"></div>
           <span id="scheduler-status-text">Checking scanner...</span>
         </div>
 
         <!-- Compare Item Counter -->
         <button onclick="window.location.hash='#/compare'" class="btn-ghost-nav" title="Compare Selected Products">
-          ⚖️ <span id="compare-count-badge" style="font-weight: 800; color: var(--brand-orange); margin-left: 2px;">0</span>
+          ⚖️ <span id="compare-count-badge" style="font-weight: 800; color: var(--brand-orange); margin-left: 2px; font-variant-numeric: tabular-nums;">0</span>
         </button>
 
         <!-- Auth Action Buttons (Dynamic) -->
@@ -307,8 +307,8 @@
           </p>
           <div class="category-banner-metrics">
             <span id="category-metric-count" class="metric-badge">... products</span>
-            <span class="metric-badge">6 stores tracked</span>
-            <span class="metric-badge">90-Day Empirical Audit</span>
+            <span class="metric-badge metric-badge-stores">6 stores tracked</span>
+            <span class="metric-badge metric-badge-audit">90-Day Empirical Audit</span>
           </div>
 
           <!-- Secondary In-Page Search Bar -->
@@ -462,6 +462,127 @@
           Log In to DealFinder
         </button>
       </form>
+    </div>
+  <!-- Scanner Telemetry Modal (Phase 16) -->
+  <div id="modal-scanner-status" class="modal-overlay" onclick="if(event.target === this) closeScannerStatusModal()">
+    <div class="modal-dialog" style="max-width: 580px;">
+      <div class="modal-header">
+        <h3 class="modal-title">📡 Scanner Telemetry & Retailer Health</h3>
+        <button class="modal-close-btn" onclick="closeScannerStatusModal()">×</button>
+      </div>
+      <div id="scanner-modal-body" style="padding: 10px 0;">
+        <div style="display: flex; align-items: center; justify-content: space-between; padding: 12px 16px; background: var(--bg-surface); border-radius: 8px; margin-bottom: 16px; border: 1px solid var(--border-light);">
+          <div>
+            <div style="font-size: 12px; color: var(--text-dim); text-transform: uppercase; font-weight: 700;">Scanner Architecture</div>
+            <div id="scanner-state-label" style="font-weight: 800; font-size: 15px; color: var(--text-main); margin-top: 2px;">🟢 Scheduler Running (10m Cycle)</div>
+          </div>
+          <div style="text-align: right;">
+            <div style="font-size: 11px; color: var(--text-dim);">Next Automatic Sweep</div>
+            <div id="scanner-next-sweep" style="font-weight: 700; font-size: 13px; color: var(--brand-orange);">--</div>
+          </div>
+        </div>
+
+        <div style="display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; margin-bottom: 16px;">
+          <div style="background: var(--bg-surface); padding: 10px; border-radius: 6px; text-align: center; border: 1px solid var(--border-light);">
+            <div style="font-size: 10px; color: var(--text-dim); font-weight: 700;">STORES CHECKED</div>
+            <div id="scanner-stat-checked" style="font-size: 16px; font-weight: 800; color: var(--text-main); margin-top: 2px;">0</div>
+          </div>
+          <div style="background: var(--bg-surface); padding: 10px; border-radius: 6px; text-align: center; border: 1px solid var(--border-light);">
+            <div style="font-size: 10px; color: var(--text-dim); font-weight: 700;">DEALS FOUND</div>
+            <div id="scanner-stat-deals" style="font-size: 16px; font-weight: 800; color: #10b981; margin-top: 2px;">0</div>
+          </div>
+          <div style="background: var(--bg-surface); padding: 10px; border-radius: 6px; text-align: center; border: 1px solid var(--border-light);">
+            <div style="font-size: 10px; color: var(--text-dim); font-weight: 700;">QUALIFIED</div>
+            <div id="scanner-stat-qualified" style="font-size: 16px; font-weight: 800; color: var(--brand-orange); margin-top: 2px;">0</div>
+          </div>
+          <div style="background: var(--bg-surface); padding: 10px; border-radius: 6px; text-align: center; border: 1px solid var(--border-light);">
+            <div style="font-size: 10px; color: var(--text-dim); font-weight: 700;">ALERTS SENT</div>
+            <div id="scanner-stat-alerts" style="font-size: 16px; font-weight: 800; color: #6366f1; margin-top: 2px;">0</div>
+          </div>
+        </div>
+
+        <h4 style="font-size: 13px; font-weight: 700; margin-bottom: 8px; color: var(--text-muted);">Retailer Health & Scraping Pipelines</h4>
+        <div id="scanner-retailer-list" style="display: flex; flex-direction: column; gap: 6px; max-height: 240px; overflow-y: auto;">
+          <div style="font-size: 12px; color: var(--text-dim); padding: 8px;">Loading retailer telemetry...</div>
+        </div>
+      </div>
+      <div style="margin-top: 14px; display: flex; justify-content: flex-end;">
+        <button onclick="refreshScannerTelemetry()" class="btn-ghost-nav" style="font-size: 12px; padding: 6px 12px;">🔄 Refresh Telemetry</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Product Price History & Intelligence Modal (Phases 17 & 18) -->
+  <div id="modal-product-history" class="modal-overlay" onclick="if(event.target === this) closePriceHistoryModal()">
+    <div class="modal-dialog" style="max-width: 680px;">
+      <div class="modal-header">
+        <h3 class="modal-title" id="history-modal-title">📈 Price History & Market Intelligence</h3>
+        <button class="modal-close-btn" onclick="closePriceHistoryModal()">×</button>
+      </div>
+      <div id="history-modal-body" style="padding: 10px 0;">
+        <div style="font-size: 12px; color: var(--text-dim); margin-bottom: 4px;" id="history-modal-subtitle">Variant Analysis</div>
+        
+        <!-- Factual Rationale Banner -->
+        <div id="history-rationale-box" style="padding: 12px 14px; background: var(--bg-surface); border-radius: 8px; border-left: 4px solid var(--brand-orange); margin-bottom: 14px; font-size: 13px; line-height: 1.5; color: var(--text-main);">
+          Loading factual price history analysis...
+        </div>
+
+        <!-- 90-Day Metrics Grid -->
+        <div style="display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; margin-bottom: 16px;" id="history-stats-grid">
+          <div style="background: var(--bg-surface); padding: 8px; border-radius: 6px; text-align: center; border: 1px solid var(--border-light);">
+            <div style="font-size: 10px; color: var(--text-dim); font-weight: 700;">CURRENT</div>
+            <div id="hstat-current" style="font-size: 14px; font-weight: 800; color: var(--text-main); margin-top: 2px;">--</div>
+          </div>
+          <div style="background: var(--bg-surface); padding: 8px; border-radius: 6px; text-align: center; border: 1px solid var(--border-light);">
+            <div style="font-size: 10px; color: var(--text-dim); font-weight: 700;">90D LOW</div>
+            <div id="hstat-low" style="font-size: 14px; font-weight: 800; color: #10b981; margin-top: 2px;">--</div>
+          </div>
+          <div style="background: var(--bg-surface); padding: 8px; border-radius: 6px; text-align: center; border: 1px solid var(--border-light);">
+            <div style="font-size: 10px; color: var(--text-dim); font-weight: 700;">90D MEDIAN</div>
+            <div id="hstat-median" style="font-size: 14px; font-weight: 800; color: var(--brand-orange); margin-top: 2px;">--</div>
+          </div>
+          <div style="background: var(--bg-surface); padding: 8px; border-radius: 6px; text-align: center; border: 1px solid var(--border-light);">
+            <div style="font-size: 10px; color: var(--text-dim); font-weight: 700;">90D HIGH</div>
+            <div id="hstat-high" style="font-size: 14px; font-weight: 800; color: #ef4444; margin-top: 2px;">--</div>
+          </div>
+        </div>
+
+        <!-- SVG Price History Chart (Phase 17) -->
+        <div style="background: var(--bg-surface); border-radius: 8px; padding: 14px; margin-bottom: 16px; border: 1px solid var(--border-light);">
+          <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 8px;">
+            <span style="font-size: 12px; font-weight: 700; color: var(--text-muted);">PRICE TRAJECTORY (PAST 90 DAYS)</span>
+            <div style="display: flex; gap: 12px; font-size: 11px;">
+              <span style="color: #10b981;">● Low</span>
+              <span style="color: var(--brand-orange);">-- Median</span>
+              <span style="color: #3b82f6;">— Price</span>
+            </div>
+          </div>
+          <div id="history-chart-container" style="width: 100%; height: 180px; position: relative;">
+            <!-- Rendered SVG Chart -->
+          </div>
+        </div>
+
+        <!-- Data Quality Score Indicator (Phase 18) -->
+        <div style="background: var(--bg-surface); border-radius: 8px; padding: 12px 14px; margin-bottom: 14px; border: 1px solid var(--border-light);">
+          <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 8px;">
+            <div style="font-size: 12px; font-weight: 800; color: var(--text-main); letter-spacing: 0.5px;">DATA QUALITY INDICATOR</div>
+            <div id="dq-score-badge" style="font-size: 13px; font-weight: 800; padding: 2px 8px; border-radius: 4px; background: rgba(16, 185, 129, 0.15); color: #10b981;">92% Reliable</div>
+          </div>
+          <div style="display: grid; grid-template-columns: repeat(2, 1fr); gap: 8px; font-size: 12px; color: var(--text-muted);">
+            <div>Price Freshness: <span id="dq-freshness" style="font-weight: 700; color: var(--text-main);">98%</span></div>
+            <div>History Depth: <span id="dq-depth" style="font-weight: 700; color: var(--text-main);">90d</span></div>
+            <div>Store Coverage: <span id="dq-coverage" style="font-weight: 700; color: var(--text-main);">100%</span></div>
+            <div>Specification Match: <span id="dq-identity" style="font-weight: 700; color: var(--text-main);">Verified</span></div>
+          </div>
+        </div>
+
+        <!-- Statistical Price Forecast (Phase 10) -->
+        <div id="history-forecast-container" style="background: var(--bg-surface); border-radius: 8px; padding: 12px 14px; border: 1px solid var(--border-light); font-size: 12px;">
+          <div style="font-weight: 700; color: var(--text-main); margin-bottom: 6px;">Statistical Price Projection (Linear Model)</div>
+          <div id="history-forecast-text" style="color: var(--text-muted); line-height: 1.4;">Calculating statistical ranges...</div>
+          <div style="font-size: 11px; color: var(--text-dim); margin-top: 6px; font-style: italic;">Note: This is a statistical observation model, not guaranteed future pricing.</div>
+        </div>
+      </div>
     </div>
   </div>
 

@@ -16,7 +16,7 @@ from rapidfuzz import fuzz
 
 from .models import NormalizedOffer, NormalizedSpecs
 
-STRICT_FIELDS = ("storage", "ram", "color", "gpu", "screen_size")
+STRICT_FIELDS = ("storage", "ram", "color", "gpu", "screen_size", "cpu", "generation", "bundle")
 
 
 def specs_conflict(a: NormalizedSpecs, b: NormalizedSpecs) -> Optional[str]:
@@ -26,8 +26,11 @@ def specs_conflict(a: NormalizedSpecs, b: NormalizedSpecs) -> Optional[str]:
     if a.brand and b.brand and a.brand.lower() != b.brand.lower():
         return f"brand mismatch: {a.brand} vs {b.brand}"
     for field in STRICT_FIELDS:
-        av, bv = getattr(a, field), getattr(b, field)
-        if av and bv and av.lower() != bv.lower():
+        av, bv = getattr(a, field, None), getattr(b, field, None)
+        if field == "bundle":
+            if (av or bv) and (str(av or "").lower() != str(bv or "").lower()):
+                return f"bundle mismatch: {av} vs {bv}"
+        elif av and bv and str(av).lower() != str(bv).lower():
             return f"{field} mismatch: {av} vs {bv}"
     return None
 

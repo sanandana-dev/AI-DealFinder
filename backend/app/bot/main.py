@@ -34,16 +34,19 @@ logger = logging.getLogger("dealfinder.bot")
 
 
 async def _post_init(application: Application) -> None:
-    """Runs once the bot's asyncio loop is up. This is the right place to
-    start APScheduler's AsyncIOScheduler — it attaches to the loop that's
-    currently running rather than trying to manage its own."""
-    scheduler = build_scheduler(application.bot)
-    scheduler.start()
-    application.bot_data["scheduler"] = scheduler
-    logger.info(
-        "Daily deal scan scheduled for %02d:%02d %s",
-        settings.daily_scan_hour, settings.daily_scan_minute, settings.scheduler_timezone,
-    )
+    """Runs once the bot's asyncio loop is up.
+    Only start scheduler if explicitly enabled in this process (delegated to dedicated worker by default).
+    """
+    if settings.is_scheduler_enabled:
+        scheduler = build_scheduler(application.bot)
+        scheduler.start()
+        application.bot_data["scheduler"] = scheduler
+        logger.info(
+            "Deal scan scheduled for %d-minute intervals (%s)",
+            settings.deal_scan_interval_minutes, settings.scheduler_timezone,
+        )
+    else:
+        logger.info("DealFinder bot running in dedicated polling mode (scheduler managed by worker process).")
 
 
 def build_application() -> Application:

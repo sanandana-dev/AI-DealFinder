@@ -1,0 +1,67 @@
+version: "3.8"
+
+services:
+  # Web API & Frontend server (Scheduler DISABLED)
+  api:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    command: ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000"]
+    ports:
+      - "8000:8000"
+    environment:
+      - SCHEDULER_ENABLED=false
+      - RUN_SCHEDULER=false
+      - APP_ENV=production
+      - DEALS_DB_PATH=/app/backend/data/deals.db
+    volumes:
+      - dealfinder_data:/app/backend/data
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD-SHELL", "curl -f http://localhost:8000/api/v1/health || exit 1"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+
+  # Dedicated Background Worker (Owns the 10-Minute APScheduler)
+  worker:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    command: ["python", "-m", "app.worker"]
+    environment:
+      - SCHEDULER_ENABLED=true
+      - RUN_SCHEDULER=true
+      - APP_ENV=production
+      - DEALS_DB_PATH=/app/backend/data/deals.db
+      - DEAL_SCAN_INTERVAL_MINUTES=10
+    volumes:
+      - dealfinder_data:/app/backend/data
+    restart: unless-stopped
+    depends_on:
+      api:
+        condition: service_healthy
+
+  # Optional Telegram Bot (Scheduler DISABLED)
+  bot:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    command: ["python", "-m", "app.bot.main"]
+    environment:
+      - SCHEDULER_ENABLED=false
+      - RUN_SCHEDULER=false
+      - APP_ENV=production
+      - DEALS_DB_PATH=/app/backend/data/deals.db
+      - TELEGRAM_BOT_TOKEN=${TELEGRAM_BOT_TOKEN:-}
+      - TELEGRAM_CHAT_IDS=${TELEGRAM_CHAT_IDS:-}
+    volumes:
+      - dealfinder_data:/app/backend/data
+    restart: unless-stopped
+    profiles:
+      - bot
+
+volumes:
+  dealfinder_data:
+    driver: local

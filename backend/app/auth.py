@@ -135,3 +135,13 @@ def get_me(user: dict = Depends(get_current_user)):
         email=user["email"],
         created_at=user.get("created_at", ""),
     )
+
+
+@router.post("/logout")
+def logout(authorization: Optional[str] = Header(None)):
+    """Invalidate session token on logout."""
+    if authorization:
+        parts = authorization.strip().split()
+        if len(parts) == 2 and parts[0].lower() == "bearer":
+            db.delete_session(parts[1])
+    return {"status": "success", "message": "Logged out successfully"}
