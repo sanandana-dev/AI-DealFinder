@@ -50,7 +50,11 @@ class SingleFlight:
                 wait_for_existing = False
 
         if wait_for_existing:
-            return await future
+            try:
+                return await asyncio.shield(future)
+            except asyncio.CancelledError:
+                logger.debug(f"[SingleFlight] Follower cancelled waiting for key='{key}'")
+                raise
 
         # We are the leader for this key
         try:
@@ -58,13 +62,19 @@ class SingleFlight:
             if not future.done():
                 future.set_result(result)
             return result
-        except BaseException as exc:
+        except asyncio.CancelledError:
+            logger.debug(f"[SingleFlight] Leader cancelled for key='{key}'")
+            if not future.done():
+                future.cancel()
+            raise
+        except Exception as exc:
             if not future.done():
                 future.set_exception(exc)
             raise
         finally:
             async with self._lock:
-                self._active.pop(key, None)
+                if self._active.get(key) is future:
+                    self._active.pop(key, None)
 
     @property
     def active_count(self) -> int:

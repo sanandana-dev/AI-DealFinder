@@ -1,12 +1,14 @@
 from __future__ import annotations
 
+import asyncio
 from datetime import datetime, timedelta, timezone
+import logging
 from typing import Dict, List, Optional
 import re
 
 from pathlib import Path
 
-from fastapi import Depends, FastAPI, HTTPException, Query
+from fastapi import Depends, FastAPI, HTTPException, Query, Request, Response
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
@@ -21,6 +23,8 @@ import urllib.parse
 from fastapi import Header
 from pydantic import BaseModel
 from .config import settings
+
+logger = logging.getLogger("dealfinder.api")
 
 app = FastAPI(
     title="DealFinder API",
@@ -52,12 +56,13 @@ async def _startup():
 
 @app.on_event("shutdown")
 async def _shutdown():
+    logger.info("[SHUTDOWN] DealFinder shutting down gracefully...")
     scheduler = getattr(app.state, "scheduler", None)
     if scheduler is not None:
         try:
-            scheduler.shutdown()
-        except Exception:
-            pass
+            scheduler.shutdown(wait=False)
+        except Exception as e:
+            logger.debug("Error shutting down scheduler: %s", e)
         app.state.scheduler = None
         import app.services.scheduler as scheduler_module
         scheduler_module._scheduler_instance = None
@@ -134,50 +139,54 @@ async def search(
     min_deal_score: Optional[float] = None,
     sort_by: str = Query("deal_score_desc", pattern="^(deal_score_desc|price_asc|freshness_desc)$"),
 ):
-    is_custom_fallback = run_search_with_fallback is not _orchestrator_search_fallback
+    try:
+        is_custom_fallback = run_search_with_fallback is not _orchestrator_search_fallback
 
-    if is_custom_fallback:
-        response = await run_search_with_fallback(q, use_cache=True)
-        results = response.results
-        if min_price is not None:
-            results = [r for r in results if r.best_offer.offer.final_price >= min_price]
-        if max_price is not None:
-            results = [r for r in results if r.best_offer.offer.final_price <= max_price]
-        if brand:
-            results = [r for r in results if (r.specs.brand or "").lower() == brand.lower()]
-        if min_deal_score is not None:
-            results = [r for r in results if r.best_offer.deal_score is not None and r.best_offer.deal_score >= min_deal_score]
+        if is_custom_fallback:
+            response = await run_search_with_fallback(q, use_cache=True)
+            results = response.results
+            if min_price is not None:
+                results = [r for r in results if r.best_offer.offer.final_price >= min_price]
+            if max_price is not None:
+                results = [r for r in results if r.best_offer.offer.final_price <= max_price]
+            if brand:
+                results = [r for r in results if (r.specs.brand or "").lower() == brand.lower()]
+            if min_deal_score is not None:
+                results = [r for r in results if r.best_offer.deal_score is not None and r.best_offer.deal_score >= min_deal_score]
 
-        if sort_by == "price_asc":
-            results = sorted(results, key=lambda r: r.best_offer.offer.final_price)
-        elif sort_by == "freshness_desc":
-            results = sorted(results, key=lambda r: r.best_offer.offer.checked_at, reverse=True)
-        else:
-            from .value_ranking import is_category_shaped_query, rank_by_value
-            if is_category_shaped_query(response.parsed_intent) and response.parsed_intent.category:
-                results = rank_by_value(results, response.parsed_intent.category)
+            if sort_by == "price_asc":
+                results = sorted(results, key=lambda r: r.best_offer.offer.final_price)
+            elif sort_by == "freshness_desc":
+                results = sorted(results, key=lambda r: r.best_offer.offer.checked_at, reverse=True)
             else:
-                results = sorted(results, key=lambda r: r.best_offer.deal_score if r.best_offer.deal_score is not None else -1.0, reverse=True)
+                from .value_ranking import is_category_shaped_query, rank_by_value
+                if is_category_shaped_query(response.parsed_intent) and response.parsed_intent.category:
+                    results = rank_by_value(results, response.parsed_intent.category)
+                else:
+                    results = sorted(results, key=lambda r: r.best_offer.deal_score if r.best_offer.deal_score is not None else -1.0, reverse=True)
 
-        response.results = results
-        response.total_matches = len(results)
-    else:
-        response = await search_router.route_and_search(
-            query=q,
-            category=category,
-            subcategory=subcategory,
-            min_price=min_price,
-            max_price=max_price,
-            brand=brand,
-            min_deal_score=min_deal_score,
-            sort_by=sort_by,
-            use_cache=True,
-        )
+            response.results = results
+            response.total_matches = len(results)
+        else:
+            response = await search_router.route_and_search(
+                query=q,
+                category=category,
+                subcategory=subcategory,
+                min_price=min_price,
+                max_price=max_price,
+                brand=brand,
+                min_deal_score=min_deal_score,
+                sort_by=sort_by,
+                use_cache=True,
+            )
 
-    for r in response.results:
-        _last_results_index[r.variant_key] = r
+        for r in response.results:
+            _last_results_index[r.variant_key] = r
 
-    return response
+        return response
+    except asyncio.CancelledError:
+        logger.info("[API] Search request cancelled by client or server shutdown (query='%s')", q)
+        return Response(status_code=499, content="Client Closed Request")
 
 
 @app.get("/api/v1/check", response_model=SearchResponse)
@@ -201,31 +210,35 @@ async def check(
         if len(derived) >= 3:
             search_query = derived
 
-    start_time = time.perf_counter()
-    response = await run_search_with_fallback(search_query)
-    response.search_time_ms = int((time.perf_counter() - start_time) * 1000)
+    try:
+        start_time = time.perf_counter()
+        response = await run_search_with_fallback(search_query)
+        response.search_time_ms = int((time.perf_counter() - start_time) * 1000)
 
-    if response.results:
-        top_variant = response.results[0]
-        response.top_result = top_variant
-        response.results = [top_variant]
-        response.total_matches = 1
-        from .orchestrator import _build_unified_products
-        response.products = _build_unified_products(response.results)
-        if response.products:
-            response.best_price = response.products[0].best_price
-            response.stores_compared = response.products[0].stores_compared
-        for r in response.results:
-            _last_results_index[r.variant_key] = r
-    else:
-        response.top_result = None
-        response.results = []
-        response.total_matches = 0
-        response.products = []
-        response.best_price = None
-        response.stores_compared = 0
+        if response.results:
+            top_variant = response.results[0]
+            response.top_result = top_variant
+            response.results = [top_variant]
+            response.total_matches = 1
+            from .orchestrator import _build_unified_products
+            response.products = _build_unified_products(response.results)
+            if response.products:
+                response.best_price = response.products[0].best_price
+                response.stores_compared = response.products[0].stores_compared
+            for r in response.results:
+                _last_results_index[r.variant_key] = r
+        else:
+            response.top_result = None
+            response.results = []
+            response.total_matches = 0
+            response.products = []
+            response.best_price = None
+            response.stores_compared = 0
 
-    return response
+        return response
+    except asyncio.CancelledError:
+        logger.info("[API] Check request cancelled by client or server shutdown (query='%s')", q)
+        return Response(status_code=499, content="Client Closed Request")
 
 
 # ---------------------------------------------------------------------------

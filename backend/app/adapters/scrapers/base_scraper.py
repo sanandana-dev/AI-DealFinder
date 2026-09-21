@@ -164,6 +164,8 @@ async def _fetch_single_attempt(
                         allow_redirects=True,
                     )
                     return resp.text, resp.status_code
+            except asyncio.CancelledError:
+                raise
             except Exception as e:
                 logger.debug("curl_cffi fetch error: %s", e)
 
@@ -172,12 +174,16 @@ async def _fetch_single_attempt(
             async with httpx.AsyncClient(headers=headers, timeout=http_timeout, follow_redirects=True) as client:
                 resp = await client.get(url, params=params)
                 return resp.text, resp.status_code
+        except asyncio.CancelledError:
+            raise
         except Exception as e:
             logger.debug("httpx fetch error: %s", e)
             return None, None
 
     try:
         return await asyncio.wait_for(_do_fetch(), timeout=timeout + 1.0)
+    except asyncio.CancelledError:
+        raise
     except asyncio.TimeoutError:
         logger.warning("Hard timeout (%.1fs) reached fetching %s", timeout, url)
         return None, 408

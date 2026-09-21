@@ -4,6 +4,7 @@ Single-Flight Request Coalescing, LRU Caching, and Targeted Store Routing.
 """
 from __future__ import annotations
 
+import asyncio
 import logging
 import time
 from typing import Any, Dict, List, Optional
@@ -99,7 +100,10 @@ class SearchRouter:
             from .. import db as db_module
             # Run search with targeted stores
             search_query = intent.normalized_query or query
-            resp = await run_search(search_query, targeted_adapters, use_cache=False)
+            try:
+                resp = await run_search(search_query, targeted_adapters, use_cache=False)
+            except asyncio.CancelledError:
+                raise
 
             # Strategy-specific attribute extraction and facet annotation
             extracted_attrs = strategy.extract_attributes(search_query)
@@ -118,7 +122,11 @@ class SearchRouter:
             return resp
 
         # Coalesce concurrent identical executions
-        response: SearchResponse = await self.coalescer.execute(coalesce_key, _execute_search_job)
+        try:
+            response: SearchResponse = await self.coalescer.execute(coalesce_key, _execute_search_job)
+        except asyncio.CancelledError:
+            logger.info("[SearchRouter] Search cancelled for query '%s'", query)
+            raise
 
         # 6. Apply post-filters and return
         elapsed_ms = int((time.perf_counter() - start_time) * 1000)

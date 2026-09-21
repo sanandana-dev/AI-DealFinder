@@ -124,13 +124,24 @@ async def run_search(
             circuit_breaker.record_adapter_result(a.store_id, status_or_success="timeout", latency_ms=elapsed)
             logger.warning("[SCRAPER] %s timed out after 5s for query '%s' — isolated", a.store_name, query)
             return ScrapeResult(store_id=a.store_id, store_name=a.store_name, status=StoreStatus.TIMEOUT, offers=[])
+        except asyncio.CancelledError:
+            raise
         except Exception as exc:
             elapsed = (time.perf_counter() - t0) * 1000.0
             circuit_breaker.record_adapter_result(a.store_id, status_or_success="network_error", latency_ms=elapsed)
             logger.warning("[SCRAPER] %s failed for query '%s': %s — isolated", a.store_name, query, exc)
             return ScrapeResult(store_id=a.store_id, store_name=a.store_name, status=StoreStatus.NETWORK_ERROR, offers=[])
 
-    scrape_results = await asyncio.gather(*(_safe_adapter_search(a) for a in adapters))
+    tasks = [asyncio.create_task(_safe_adapter_search(a)) for a in adapters]
+    try:
+        scrape_results = await asyncio.gather(*tasks)
+    except asyncio.CancelledError:
+        logger.info("[ORCHESTRATOR] Search for '%s' cancelled. Cleaning up %d pending adapter tasks.", query, len(tasks))
+        for t in tasks:
+            if not t.done():
+                t.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
+        raise
 
     STORE_NAMES = {
         "amazon_in": "Amazon",
