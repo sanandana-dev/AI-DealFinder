@@ -1183,8 +1183,10 @@ function renderIncrementalCards(container, items, isInitialBatch = false) {
   if (!container || !items || items.length === 0) return;
   const t0 = performance.now();
 
-  // If container currently holds loading spinner or empty state, clear once
-  if (isInitialBatch || container.querySelector(".search-loading-wrapper") || container.querySelector(".empty-state-wrap")) {
+  // If container currently holds loading spinner or empty state, clear once.
+  // Never clear existing deal cards during a background synchronization.
+  const hasLoadingOrEmpty = container.querySelector(".search-loading-wrapper") || container.querySelector(".empty-state-wrap");
+  if (hasLoadingOrEmpty || (isInitialBatch && !AppState.isBackgroundSyncing)) {
     container.innerHTML = "";
     AppState.renderedProductIds.clear();
   }
@@ -1625,9 +1627,12 @@ function triggerBackgroundRevalidation() {
   const isCategoryOrSearchVisible = vCat && vCat.style.display === "block";
 
   if (isCategoryOrSearchVisible) {
-    if (AppState.activeCategory === "search" && AppState.currentSearchQuery) {
-      executeNaturalSearch(AppState.currentSearchQuery, { isBackground: true });
-    } else if (AppState.activeCategory && AppState.activeCategory !== "search") {
+    // Active search results are strictly user-driven and must NEVER be re-triggered
+    // or overwritten by periodic background scanner sweeps.
+    if (AppState.activeCategory === "search") {
+      return;
+    }
+    if (AppState.activeCategory && AppState.activeCategory !== "search") {
       loadCategoryProducts(AppState.activeCategory, { isBackground: true });
     }
   } else {

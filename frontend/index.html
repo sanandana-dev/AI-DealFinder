@@ -98,7 +98,7 @@
 
             <!-- Large Search Input Bar -->
             <div class="hero-search-wrap">
-              <form id="hero-search-form" class="hero-search-box">
+              <form id="hero-search-form" class="hero-search-box" onsubmit="event.preventDefault();">
                 <span class="hero-search-icon">🔍</span>
                 <input 
                   type="text" 
@@ -320,7 +320,7 @@
 
           <!-- Secondary In-Page Search Bar -->
           <div style="margin-top: 16px; max-width: 580px;">
-            <form id="category-search-form" class="hero-search-box" style="box-shadow: var(--shadow-subtle);">
+            <form id="category-search-form" class="hero-search-box" style="box-shadow: var(--shadow-subtle);" onsubmit="event.preventDefault();">
               <span class="hero-search-icon">🔍</span>
               <input 
                 type="text" 
