@@ -19,6 +19,7 @@ from typing import List, Optional
 logger = logging.getLogger("dealfinder.orchestrator")
 
 from . import db
+from .config import settings
 from .adapters.base import BaseStoreAdapter
 from .matching import canonical_title, group_offers_into_variants
 from .normalize import is_valid_product_url
@@ -114,15 +115,16 @@ async def run_search(
 
     async def _safe_adapter_search(a: BaseStoreAdapter) -> ScrapeResult:
         t0 = time.perf_counter()
+        scraper_timeout = getattr(settings, "interactive_scraper_timeout_seconds", 9.0)
         try:
-            res = await asyncio.wait_for(a.search(query), timeout=5.0)
+            res = await asyncio.wait_for(a.search(query), timeout=scraper_timeout)
             elapsed = (time.perf_counter() - t0) * 1000.0
             circuit_breaker.record_adapter_result(a.store_id, status_or_success=res.status.value, latency_ms=elapsed)
             return res
         except asyncio.TimeoutError:
             elapsed = (time.perf_counter() - t0) * 1000.0
             circuit_breaker.record_adapter_result(a.store_id, status_or_success="timeout", latency_ms=elapsed)
-            logger.warning("[SCRAPER] %s timed out after 5s for query '%s' — isolated", a.store_name, query)
+            logger.warning("[SCRAPER] %s timed out after %.1fs for query '%s' — isolated", a.store_name, scraper_timeout, query)
             return ScrapeResult(store_id=a.store_id, store_name=a.store_name, status=StoreStatus.TIMEOUT, offers=[])
         except asyncio.CancelledError:
             raise

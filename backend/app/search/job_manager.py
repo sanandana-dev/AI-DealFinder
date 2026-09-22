@@ -40,6 +40,7 @@ from ..query_parser import parse_query
 from ..scoring import compute_confidence, compute_deal_score, detect_fake_discount
 from ..empirical_scorer import PriceObservation
 from ..services import circuit_breaker
+from ..config import settings
 from .. import db
 from .cache import search_lru_cache
 from .intent import QueryIntent, classify_intent
@@ -110,6 +111,7 @@ class SearchJobManager:
         sort_by: str = "deal_score_desc",
         use_cache: bool = True,
         request: Optional[Any] = None,
+        per_store_timeout: Optional[float] = None,
     ) -> AsyncGenerator[str, None]:
         """
         Stream search progress and incremental results via SSE (text/event-stream).
@@ -207,10 +209,12 @@ class SearchJobManager:
         clean_search_query = shopping_intent.clean_query or intent.normalized_query or query
 
         # 4. Asynchronous incremental execution across adapters with per-source timeout & telemetry
+        scraper_timeout = per_store_timeout if per_store_timeout is not None else getattr(settings, "interactive_scraper_timeout_seconds", 9.0)
+
         async def _safe_adapter_search(a: BaseStoreAdapter) -> tuple[ScrapeResult, float]:
             t0 = time.perf_counter()
             try:
-                res = await asyncio.wait_for(a.search(clean_search_query), timeout=5.5)
+                res = await asyncio.wait_for(a.search(clean_search_query), timeout=scraper_timeout)
                 elapsed = (time.perf_counter() - t0) * 1000.0
                 circuit_breaker.record_adapter_result(a.store_id, status_or_success=res.status.value, latency_ms=elapsed)
                 logger.info("[SCRAPER TELEMETRY] store=%s duration_ms=%.1f status=%s offers=%d", a.store_name, elapsed, res.status.value, len(res.offers))

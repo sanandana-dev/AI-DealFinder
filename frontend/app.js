@@ -47,6 +47,7 @@ const AppState = {
   activeSearchId: 0,
   searchDebounceTimer: null,
   renderedProductIds: new Set(),
+  isSearching: false,
   searchTelemetry: {
     startTime: 0,
     timeToFirstChunk: 0,
@@ -221,8 +222,13 @@ document.addEventListener("DOMContentLoaded", () => {
   initSearch();
   initAuthUI();
   loadDashboardData();
-  pollScannerStatus();
-  setInterval(pollScannerStatus, 20000); // 20-second telemetry check
+
+  // Delay telemetry polling by 3s so it never competes with initial render or hero focus.
+  // After the first poll, continue on a 20-second cycle.
+  setTimeout(() => {
+    pollScannerStatus();
+    setInterval(pollScannerStatus, 20000);
+  }, 3000);
 });
 
 // ==========================================================================
@@ -296,6 +302,13 @@ function showDashboardView() {
 
   if (!wasInDash) {
     window.scrollTo(0, 0);
+  }
+
+  // Always focus the hero search input when landing/returning to dashboard
+  const heroInput = document.getElementById("hero-search-input");
+  if (heroInput) {
+    // Use rAF so focus happens after the display:block paint
+    requestAnimationFrame(() => heroInput.focus({ preventScroll: true }));
   }
 }
 
@@ -1033,6 +1046,9 @@ function renderEmptyState(message, retryFn = null) {
 function initSearch() {
   const heroForm = document.getElementById("hero-search-form");
   const heroInput = document.getElementById("hero-search-input");
+  const catForm = document.getElementById("category-search-form");
+  const catInput = document.getElementById("category-search-input");
+
   if (heroForm && heroInput) {
     heroForm.addEventListener("submit", (e) => {
       e.preventDefault();
@@ -1040,23 +1056,19 @@ function initSearch() {
         clearTimeout(AppState.searchDebounceTimer);
         AppState.searchDebounceTimer = null;
       }
-      triggerSearch(heroInput.value);
+      const val = (heroInput.value || "").trim();
+      if (val.length < 2) return;
+      triggerSearch(val);
     });
+
+    // Keystrokes ONLY sync input values — NEVER trigger premature search or page transitions!
     heroInput.addEventListener("input", () => {
-      if (AppState.searchDebounceTimer) {
-        clearTimeout(AppState.searchDebounceTimer);
+      if (catInput && catInput.value !== heroInput.value) {
+        catInput.value = heroInput.value;
       }
-      AppState.searchDebounceTimer = setTimeout(() => {
-        const val = (heroInput.value || "").trim();
-        if (val.length >= 2) {
-          triggerSearch(val);
-        }
-      }, 300);
     });
   }
 
-  const catForm = document.getElementById("category-search-form");
-  const catInput = document.getElementById("category-search-input");
   if (catForm && catInput) {
     catForm.addEventListener("submit", (e) => {
       e.preventDefault();
@@ -1064,18 +1076,16 @@ function initSearch() {
         clearTimeout(AppState.searchDebounceTimer);
         AppState.searchDebounceTimer = null;
       }
-      triggerSearch(catInput.value);
+      const val = (catInput.value || "").trim();
+      if (val.length < 2) return;
+      triggerSearch(val);
     });
+
+    // Keystrokes ONLY sync input values — NEVER trigger premature search or page transitions!
     catInput.addEventListener("input", () => {
-      if (AppState.searchDebounceTimer) {
-        clearTimeout(AppState.searchDebounceTimer);
+      if (heroInput && heroInput.value !== catInput.value) {
+        heroInput.value = catInput.value;
       }
-      AppState.searchDebounceTimer = setTimeout(() => {
-        const val = (catInput.value || "").trim();
-        if (val.length >= 2) {
-          triggerSearch(val);
-        }
-      }, 300);
     });
   }
 }
@@ -1087,7 +1097,8 @@ function updateCancelButtonVisibility(visible) {
   if (catBtn) catBtn.style.display = visible ? "inline-block" : "none";
 }
 
-function cancelActiveSearch() {
+function cancelActiveSearch(reason = "user_cancelled") {
+  AppState.isSearching = false;
   if (AppState.searchAbortController) {
     try { AppState.searchAbortController.abort(); } catch (_) {}
     AppState.searchAbortController = null;
@@ -1103,10 +1114,10 @@ function cancelActiveSearch() {
   setGlobalSyncState(false);
   updateCancelButtonVisibility(false);
   const progressEl = document.getElementById("search-progress-text");
-  if (progressEl) {
+  if (progressEl && reason === "user_cancelled") {
     progressEl.textContent = "Search cancelled by user.";
   }
-  console.log("[SEARCH] User cancelled active search.");
+  console.log(`[SEARCH] Search cancelled (${reason}).`);
 }
 
 const DEFAULT_STORE_CHIPS = ["Amazon", "Flipkart", "Croma", "Reliance Digital", "Tata CLiQ", "Snapdeal", "DesiDime"];
@@ -1114,13 +1125,34 @@ const DEFAULT_STORE_CHIPS = ["Amazon", "Flipkart", "Croma", "Reliance Digital", 
 function initStoreChips(storeNames = DEFAULT_STORE_CHIPS) {
   const chipsContainer = document.getElementById("search-store-chips");
   if (!chipsContainer) return;
-  chipsContainer.innerHTML = storeNames.map(name => `
-    <span class="store-status-chip searching" id="chip-${name.toLowerCase().replace(/[^a-z0-9]/g, '')}">
+
+  const existingChips = chipsContainer.querySelectorAll(".store-status-chip");
+  if (existingChips.length === storeNames.length) {
+    // Reuse existing DOM nodes directly — avoid destroying and recreating elements
+    for (const chip of existingChips) {
+      chip.className = "store-status-chip searching";
+      const statusEl = chip.querySelector(".chip-status");
+      if (statusEl) statusEl.textContent = "Searching...";
+    }
+    chipsContainer.style.display = "flex";
+    return;
+  }
+
+  // Initial creation via DocumentFragment
+  const fragment = document.createDocumentFragment();
+  for (const name of storeNames) {
+    const chip = document.createElement("span");
+    chip.className = "store-status-chip searching";
+    chip.id = `chip-${name.toLowerCase().replace(/[^a-z0-9]/g, '')}`;
+    chip.innerHTML = `
       <span class="chip-dot"></span>
       <span class="chip-name">${escapeHTML(name)}</span>
       <span class="chip-status">Searching...</span>
-    </span>
-  `).join("");
+    `;
+    fragment.appendChild(chip);
+  }
+  chipsContainer.innerHTML = "";
+  chipsContainer.appendChild(fragment);
   chipsContainer.style.display = "flex";
 }
 
@@ -1128,15 +1160,19 @@ function updateStoreChip(storeName, status, durationMs) {
   const chipId = `chip-${storeName.toLowerCase().replace(/[^a-z0-9]/g, '')}`;
   const chip = document.getElementById(chipId);
   if (!chip) return;
-  chip.className = `store-status-chip ${status}`;
+
+  // Direct CSS class toggling without destroying or recreating badge DOM nodes
+  chip.classList.remove("searching", "done", "success", "timeout", "error");
+  chip.classList.add(status);
+
   const statusEl = chip.querySelector(".chip-status");
   if (statusEl) {
     if (status === "done" || status === "success") {
       statusEl.textContent = `Done (${Math.round(durationMs || 0)}ms)`;
     } else if (status === "timeout") {
-      statusEl.textContent = `Timed out (5s)`;
+      statusEl.textContent = "Timed out";
     } else if (status === "searching") {
-      statusEl.textContent = `Searching...`;
+      statusEl.textContent = "Searching...";
     } else {
       statusEl.textContent = status;
     }
@@ -1153,14 +1189,31 @@ function renderIncrementalCards(container, items, isInitialBatch = false) {
     AppState.renderedProductIds.clear();
   }
 
-  const fragment = document.createDocumentFragment();
-  let addedCount = 0;
-
+  // Pre-filter unmounted deals
+  const newDeals = [];
   for (const rawItem of items) {
     const deal = normalizeProductToCard(rawItem);
     const pid = deal.product_id || deal.variant_key || `${deal.title || ''}|${deal.store || ''}`;
     if (!AppState.renderedProductIds.has(pid)) {
       AppState.renderedProductIds.add(pid);
+      newDeals.push({ deal, pid });
+    }
+  }
+
+  if (newDeals.length === 0) return;
+
+  // Mount in non-blocking batches of maximum 10 cards per animation frame tick
+  const CHUNK_SIZE = 10;
+  let index = 0;
+
+  function mountNextChunk() {
+    if (!container.isConnected) return;
+
+    const fragment = document.createDocumentFragment();
+    const end = Math.min(index + CHUNK_SIZE, newDeals.length);
+
+    for (let i = index; i < end; i++) {
+      const { deal, pid } = newDeals[i];
       const temp = document.createElement("div");
       temp.innerHTML = renderDealCard(deal);
       const card = temp.firstElementChild;
@@ -1168,19 +1221,22 @@ function renderIncrementalCards(container, items, isInitialBatch = false) {
         card.setAttribute("data-pid", pid);
         card.classList.add("card-fade-in");
         fragment.appendChild(card);
-        addedCount++;
       }
+    }
+
+    container.appendChild(fragment);
+    index = end;
+
+    if (index < newDeals.length) {
+      requestAnimationFrame(mountNextChunk);
+    } else {
+      const renderMs = Math.round(performance.now() - t0);
+      AppState.searchTelemetry.renderTime += renderMs;
+      console.log(`[FRONTEND TELEMETRY] Batch rendered ${newDeals.length} cards in ${renderMs}ms (Total DOM cards: ${container.children.length})`);
     }
   }
 
-  if (addedCount > 0) {
-    requestAnimationFrame(() => {
-      container.appendChild(fragment);
-      const renderMs = Math.round(performance.now() - t0);
-      AppState.searchTelemetry.renderTime += renderMs;
-      console.log(`[FRONTEND TELEMETRY] Batch rendered ${addedCount} cards in ${renderMs}ms (Total DOM cards: ${container.children.length})`);
-    });
-  }
+  requestAnimationFrame(mountNextChunk);
 }
 
 async function triggerSearch(rawQuery) {
@@ -1228,6 +1284,7 @@ async function executeNaturalSearch(query, options = {}) {
   cancelActiveSearch();
 
   AppState.currentSearchQuery = normalizedQuery;
+  AppState.isSearching = true;
   const currentController = new AbortController();
   AppState.searchAbortController = currentController;
   updateCancelButtonVisibility(!isBackground);
@@ -1268,7 +1325,7 @@ async function executeNaturalSearch(query, options = {}) {
       if (progressEl) {
         progressEl.textContent = searchSteps[stepIdx];
       }
-    }, 900);
+    }, 2500);
   } else {
     // Non-blocking background sync / SWR: keep existing cards on screen and show subtle indicator
     setGlobalSyncState(true);
@@ -1278,6 +1335,7 @@ async function executeNaturalSearch(query, options = {}) {
   const finalizeResults = (rawItems) => {
     if (thisSearchId !== AppState.activeSearchId) return;
 
+    AppState.isSearching = false;
     if (AppState.searchProgressTimer) {
       clearInterval(AppState.searchProgressTimer);
       AppState.searchProgressTimer = null;
@@ -1579,6 +1637,9 @@ function triggerBackgroundRevalidation() {
 }
 
 async function pollScannerStatus() {
+  if (AppState.isSearching) {
+    return; // Pause background telemetry polling while active search is executing
+  }
   try {
     const [statRes, stateRes] = await Promise.allSettled([
       fetchWithTimeout(`${API_BASE}/scheduler/status`, {}, 5000).then(r => r.ok ? r.json() : null),
@@ -1587,6 +1648,7 @@ async function pollScannerStatus() {
 
     const dot = document.getElementById("scheduler-dot");
     const txt = document.getElementById("scheduler-status-text");
+    // Guard: if header elements are not in the DOM (e.g., during unit tests) bail silently
     if (!dot || !txt) return;
 
     const isScanning = stateRes.status === "fulfilled" && stateRes.value && stateRes.value.state === "RUNNING";

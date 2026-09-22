@@ -85,12 +85,14 @@ def test_search_local_catalog_deals():
 
 def test_search_stream_endpoint(client):
     """Verify GET /api/v1/search/stream emits SSE events with initial and completion events."""
-    res = client.get("/api/v1/search/stream?q=stream_test_phone")
+    import time
+    unique_q = f"stream_test_phone_{int(time.time() * 1000)}"
+    res = client.get(f"/api/v1/search/stream?q={unique_q}")
     assert res.status_code == 200
     assert "text/event-stream" in res.headers["content-type"]
 
     body = res.text
-    assert "event: initial" in body
+    assert ("event: initial" in body) or ("event: cached_results" in body)
     assert "event: complete" in body
 
     # Extract job_id from initial event

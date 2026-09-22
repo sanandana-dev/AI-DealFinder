@@ -87,7 +87,7 @@ async def test_slow_retailer_isolation():
     from unittest.mock import patch
     with patch("app.search.strategies.electronics.ElectronicsStrategy.filter_adapters", return_value=[fast1, fast2, slow]), \
          patch("app.search.job_manager.real_adapters", return_value=[fast1, fast2, slow]):
-        async for sse_chunk in job_mgr.stream_search(query="isolation_test", use_cache=False):
+        async for sse_chunk in job_mgr.stream_search(query="isolation_test", use_cache=False, per_store_timeout=5.5):
             for line in sse_chunk.strip().split("\n"):
                 if line.startswith("event:"):
                     ev_type = line.split(":", 1)[1].strip()

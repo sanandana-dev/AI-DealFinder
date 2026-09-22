@@ -20,6 +20,7 @@ class Settings(BaseSettings):
 
     # --- Scraping behaviour ---
     scrape_timeout_seconds: float = 15.0
+    interactive_scraper_timeout_seconds: float = 9.0  # 8-10s per-retailer grace window for interactive search
     scrape_min_delay_seconds: float = 0.5
     scrape_max_delay_seconds: float = 1.5
     scrape_cache_ttl_hours: float = 1.0  # fallback general TTL

@@ -225,7 +225,7 @@ async def fetch_html(
     if not skip_delay:
         await polite_delay()
     headers = random_headers(referer=referer)
-    timeout = min(settings.scrape_timeout_seconds, 6.0)
+    timeout = min(settings.scrape_timeout_seconds, getattr(settings, "interactive_scraper_timeout_seconds", 9.0))
 
     html, status = await _fetch_single_attempt(url, params, headers, timeout)
 
