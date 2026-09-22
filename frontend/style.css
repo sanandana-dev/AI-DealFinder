@@ -1464,3 +1464,153 @@ button, input, select {
   white-space: nowrap;
   font-variant-numeric: tabular-nums;
 }
+
+/* ==========================================================================
+   Non-Blocking Background Sync & Reconciliation Styles
+   ========================================================================== */
+.global-sync-bar {
+  position: fixed;
+  top: 0;
+  left: 0;
+  width: 100%;
+  height: 3px;
+  background: linear-gradient(90deg, #f97316, #3b82f6, #10b981);
+  background-size: 200% 100%;
+  z-index: 9999;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 0.25s ease;
+}
+
+.global-sync-bar.active {
+  opacity: 1;
+  animation: syncBarFlow 1.2s linear infinite;
+}
+
+@keyframes syncBarFlow {
+  0% { background-position: 100% 0; }
+  100% { background-position: -100% 0; }
+}
+
+.status-dot.syncing {
+  background: var(--brand-orange) !important;
+  animation: pulseDot 1s infinite alternate;
+}
+
+@keyframes pulseDot {
+  from { opacity: 0.6; transform: scale(0.9); }
+  to { opacity: 1; transform: scale(1.25); }
+}
+
+.card-fade-in {
+  animation: cardFadeIn 0.35s ease-out;
+}
+
+@keyframes cardFadeIn {
+  from { opacity: 0; transform: translateY(6px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+
+.price-flash {
+  animation: priceFlash 1.2s ease-out;
+}
+
+@keyframes priceFlash {
+  0% { background-color: rgba(16, 185, 129, 0.25); border-radius: 4px; }
+  100% { background-color: transparent; }
+}
+
+/* ==========================================================================
+   Cancel Search Button & Store Status Chips
+   ========================================================================== */
+.cancel-search-btn {
+  background: #fee2e2;
+  color: #dc2626;
+  border: 1px solid #fca5a5;
+  border-radius: var(--radius-md);
+  padding: 6px 12px;
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: all 0.2s ease;
+  margin-right: 6px;
+}
+
+.cancel-search-btn:hover {
+  background: #fecaca;
+  color: #b91c1c;
+}
+
+.search-store-chips-container {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 12px;
+  margin-bottom: 8px;
+}
+
+.store-status-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 10px;
+  border-radius: 9999px;
+  font-size: 12px;
+  font-weight: 600;
+  background: var(--bg-surface-subtle);
+  border: 1px solid var(--border-subtle);
+  color: var(--text-secondary);
+  transition: all 0.25s ease;
+  font-variant-numeric: tabular-nums;
+}
+
+.store-status-chip .chip-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--text-muted);
+}
+
+.store-status-chip.searching {
+  background: #eff6ff;
+  border-color: #bfdbfe;
+  color: #1d4ed8;
+}
+
+.store-status-chip.searching .chip-dot {
+  background: #3b82f6;
+  animation: pulseDot 0.8s infinite alternate;
+}
+
+.store-status-chip.done,
+.store-status-chip.success {
+  background: #ecfdf5;
+  border-color: #a7f3d0;
+  color: #047857;
+}
+
+.store-status-chip.done .chip-dot,
+.store-status-chip.success .chip-dot {
+  background: #10b981;
+}
+
+.store-status-chip.timeout {
+  background: #fffbeb;
+  border-color: #fde68a;
+  color: #b45309;
+}
+
+.store-status-chip.timeout .chip-dot {
+  background: #f59e0b;
+}
+
+.store-status-chip.error {
+  background: #fef2f2;
+  border-color: #fecaca;
+  color: #b91c1c;
+}
+
+.store-status-chip.error .chip-dot {
+  background: #ef4444;
+}

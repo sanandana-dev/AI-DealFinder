@@ -206,6 +206,7 @@ async def run_search(
     groups = group_offers_into_variants(normalized_offers)
 
     variant_results: List[VariantResult] = []
+    all_observations: List[tuple] = []
     for group in groups:
         variant_key = group[0].specs.variant_key()
         history_points = _history_points_for_group(variant_key, group)
@@ -226,7 +227,11 @@ async def run_search(
 
         scored_offers: List[ScoredOffer] = []
         for offer in group:
-            db.record_price_observation(variant_key, offer.store_id, offer.final_price, offer.mrp, offer.checked_at)
+            avail_val = offer.availability.value if hasattr(offer.availability, "value") else str(offer.availability)
+            iso_ts = offer.checked_at.isoformat() if hasattr(offer.checked_at, "isoformat") else str(offer.checked_at)
+            all_observations.append((
+                variant_key, offer.store_id, offer.final_price, offer.mrp, iso_ts, variant_key, iso_ts, avail_val, offer.seller_name
+            ))
             confidence = compute_confidence(offer)
             fake_flag = detect_fake_discount(offer.final_price, offer.mrp, history_stats)
             other_comps = [p for p in in_stock_competitors if p != offer.final_price] or in_stock_competitors
@@ -274,44 +279,14 @@ async def run_search(
 
     variant_results.sort(key=lambda v: v.best_offer.deal_score if v.best_offer.deal_score is not None else -1.0, reverse=True)
 
-    # Persist products and offers to the catalog
-    for vr in variant_results:
+    # Persist price observations, products, and offers in a single atomic batch off the main event loop
+    batch_obs, batch_prods, batch_offs = _prepare_batch_persistence_data(variant_results, all_observations, intent)
+    if batch_obs or batch_prods or batch_offs:
         try:
-            best_emp = getattr(vr.best_offer, "evidence", None) or {}
-            prod_id = db.upsert_product(
-                variant_key=vr.variant_key,
-                canonical_title=vr.canonical_title,
-                brand=vr.specs.brand,
-                category=vr.category or intent.category,
-                specs_dict=vr.specs.model_dump(),
-                image_url=vr.image_url,
-                deal_score=vr.best_offer.deal_score,
-                recommendation=vr.best_offer.recommendation,
-                confidence_level=vr.best_offer.confidence_level,
-                confidence_score=vr.best_offer.confidence_score,
-                median_90d=best_emp.get("rolling_median_90d"),
-                min_90d=best_emp.get("historical_min_90d"),
-                max_90d=best_emp.get("historical_max_90d"),
-                q1_price=best_emp.get("q1"),
-                q3_price=best_emp.get("q3"),
-            )
-            for so in vr.all_offers:
-                db.upsert_offer(
-                    product_id=prod_id,
-                    store_id=so.offer.store_id,
-                    store_name=so.offer.store_name,
-                    url=so.offer.url,
-                    current_price=so.offer.final_price,
-                    mrp=so.offer.mrp,
-                    availability=so.offer.availability.value if hasattr(so.offer.availability, "value") else str(so.offer.availability),
-                    seller_name=so.offer.seller_name,
-                    seller_rating=so.offer.seller_rating,
-                    extraction_method=so.offer.extraction_method.value if hasattr(so.offer.extraction_method, "value") else str(so.offer.extraction_method),
-                    affiliate_url=so.offer.affiliate_url,
-                    has_affiliate_link=bool(so.offer.affiliate_url),
-                )
-        except Exception:
-            pass
+            await asyncio.to_thread(db.batch_persist_search_results, batch_obs, batch_prods, batch_offs)
+        except Exception as exc:
+            logger.warning("[ORCHESTRATOR] Batch persistence error: %s", exc)
+
 
     # Background Stale-While-Revalidate: if this search found 0 results due to store errors,
     # serve the previously cached results if available (only when use_cache is True)
@@ -443,6 +418,71 @@ def _build_unified_products(variant_results: List[VariantResult]) -> List[Unifie
             )
         )
     return items
+
+
+def _prepare_batch_persistence_data(
+    variant_results: List[VariantResult],
+    all_observations: List[tuple],
+    intent: Optional[ParsedIntent] = None,
+) -> tuple[List[tuple], List[dict], List[dict]]:
+    products_data: List[dict] = []
+    offers_data: List[dict] = []
+    now_iso = datetime.now(timezone.utc).isoformat()
+
+    for vr in variant_results:
+        best_emp = getattr(vr.best_offer, "evidence", None) or {}
+        specs_dict = vr.specs.model_dump() if hasattr(vr.specs, "model_dump") else {}
+        prod_id = hashlib.sha256(vr.variant_key.encode("utf-8")).hexdigest()
+
+        products_data.append({
+            "product_id": prod_id,
+            "variant_key": vr.variant_key,
+            "canonical_title": vr.canonical_title,
+            "brand": vr.specs.brand,
+            "category": getattr(vr, "category", None) or (intent.category if intent else None),
+            "storage": specs_dict.get("storage"),
+            "ram": specs_dict.get("ram"),
+            "color": specs_dict.get("color"),
+            "gpu": specs_dict.get("gpu"),
+            "screen_size": specs_dict.get("screen_size"),
+            "cpu": specs_dict.get("cpu"),
+            "image_url": vr.image_url,
+            "now_iso": now_iso,
+            "score_ts": now_iso,
+            "deal_score": vr.best_offer.deal_score if vr.best_offer else None,
+            "recommendation": vr.best_offer.recommendation if vr.best_offer else None,
+            "confidence_level": vr.best_offer.confidence_level if vr.best_offer else None,
+            "confidence_score": vr.best_offer.confidence_score if vr.best_offer else None,
+            "median_90d": best_emp.get("rolling_median_90d"),
+            "min_90d": best_emp.get("historical_min_90d"),
+            "max_90d": best_emp.get("historical_max_90d"),
+            "q1_price": best_emp.get("q1"),
+            "q3_price": best_emp.get("q3"),
+        })
+
+        for so in vr.all_offers:
+            key_str = f"{so.offer.store_id}:{so.offer.url}"
+            offer_id = hashlib.sha256(key_str.encode("utf-8")).hexdigest()
+            avail = so.offer.availability.value if hasattr(so.offer.availability, "value") else str(so.offer.availability)
+            ext_meth = so.offer.extraction_method.value if hasattr(so.offer.extraction_method, "value") else str(so.offer.extraction_method)
+            offers_data.append({
+                "offer_id": offer_id,
+                "product_id": prod_id,
+                "store_id": so.offer.store_id,
+                "store_name": so.offer.store_name,
+                "url": so.offer.url,
+                "current_price": so.offer.final_price,
+                "mrp": so.offer.mrp,
+                "availability": avail,
+                "seller_name": so.offer.seller_name,
+                "seller_rating": so.offer.seller_rating,
+                "extraction_method": ext_meth,
+                "affiliate_url": getattr(so.offer, "affiliate_url", None),
+                "has_affiliate_link": bool(getattr(so.offer, "affiliate_url", None)),
+                "now_iso": now_iso,
+            })
+
+    return all_observations, products_data, offers_data
 
 
 def _apply_intent_filters(offers: List[NormalizedOffer], intent: ParsedIntent) -> List[NormalizedOffer]:

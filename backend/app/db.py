@@ -2345,6 +2345,163 @@ def get_recent_deal_events(limit: int = 50, offset: int = 0) -> List[dict]:
             conn.close()
 
 
+def search_local_catalog_deals(query: str, limit: int = 20) -> List[sqlite3.Row]:
+    """Search cached/verified deals in local database for immediate response."""
+    keywords = [k.strip() for k in query.lower().split() if len(k.strip()) > 1]
+    if not keywords:
+        return []
+    clauses = ["current_price > 0"]
+    params: List[object] = []
+    for kw in keywords[:5]:
+        clauses.append("(LOWER(product_title) LIKE ? OR LOWER(COALESCE(brand, '')) LIKE ? OR LOWER(COALESCE(category, '')) LIKE ?)")
+        params.extend([f"%{kw}%", f"%{kw}%", f"%{kw}%"])
+    where_sql = " AND ".join(clauses)
+    sql = f"""
+        SELECT * FROM deals
+        WHERE {where_sql}
+        ORDER BY deal_score DESC, COALESCE(verified_discount_pct, 0) DESC, last_seen_at DESC
+        LIMIT ?
+    """
+    params.append(limit)
+    with _lock:
+        conn = get_conn()
+        try:
+            cur = conn.execute(sql, tuple(params))
+            return cur.fetchall()
+        finally:
+            conn.close()
 
 
+def batch_persist_search_results(
+    observations: List[tuple],
+    products_data: List[dict],
+    offers_data: List[dict],
+) -> None:
+    """
+    Persist price observations, product metadata, and retailer offers in a single
+    atomic transaction on a single connection to eliminate lock contention on the event loop.
+    """
+    if not observations and not products_data and not offers_data:
+        return
+    with _lock:
+        conn = get_conn()
+        try:
+            with conn:
+                # 1. Price observations batch insert
+                if observations:
+                    conn.executemany(
+                        """
+                        INSERT INTO price_history (
+                            variant_key, store_id, price, mrp, observed_at, product_id, timestamp, availability, seller_name
+                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        """,
+                        observations,
+                    )
 
+                # 2. Products upsert
+                for p in products_data:
+                    cur = conn.execute("SELECT product_id FROM products WHERE product_id = ?", (p["product_id"],))
+                    exists = cur.fetchone()
+                    if not exists:
+                        conn.execute(
+                            """
+                            INSERT INTO products (
+                                product_id, variant_key, canonical_title, brand, category,
+                                storage, ram, color, gpu, screen_size, cpu, image_url,
+                                first_seen_at, last_seen_at,
+                                deal_score, recommendation, confidence_level, confidence_score,
+                                median_90d, min_90d, max_90d, q1_price, q3_price, score_updated_at
+                            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                            """,
+                            (
+                                p["product_id"], p["variant_key"], p["canonical_title"], p["brand"], p["category"],
+                                p.get("storage"), p.get("ram"), p.get("color"),
+                                p.get("gpu"), p.get("screen_size"), p.get("cpu"),
+                                p.get("image_url"), p["now_iso"], p["now_iso"],
+                                p.get("deal_score"), p.get("recommendation"), p.get("confidence_level"), p.get("confidence_score"),
+                                p.get("median_90d"), p.get("min_90d"), p.get("max_90d"), p.get("q1_price"), p.get("q3_price"), p["score_ts"],
+                            ),
+                        )
+                    else:
+                        conn.execute(
+                            """
+                            UPDATE products SET
+                                canonical_title = ?,
+                                brand = COALESCE(?, brand),
+                                category = COALESCE(?, category),
+                                storage = COALESCE(?, storage),
+                                ram = COALESCE(?, ram),
+                                color = COALESCE(?, color),
+                                gpu = COALESCE(?, gpu),
+                                screen_size = COALESCE(?, screen_size),
+                                cpu = COALESCE(?, cpu),
+                                image_url = COALESCE(?, image_url),
+                                last_seen_at = ?,
+                                deal_score = COALESCE(?, deal_score),
+                                recommendation = COALESCE(?, recommendation),
+                                confidence_level = COALESCE(?, confidence_level),
+                                confidence_score = COALESCE(?, confidence_score),
+                                median_90d = COALESCE(?, median_90d),
+                                min_90d = COALESCE(?, min_90d),
+                                max_90d = COALESCE(?, max_90d),
+                                q1_price = COALESCE(?, q1_price),
+                                q3_price = COALESCE(?, q3_price),
+                                score_updated_at = COALESCE(?, score_updated_at)
+                            WHERE product_id = ?
+                            """,
+                            (
+                                p["canonical_title"], p["brand"], p["category"],
+                                p.get("storage"), p.get("ram"), p.get("color"),
+                                p.get("gpu"), p.get("screen_size"), p.get("cpu"),
+                                p.get("image_url"), p["now_iso"],
+                                p.get("deal_score"), p.get("recommendation"), p.get("confidence_level"), p.get("confidence_score"),
+                                p.get("median_90d"), p.get("min_90d"), p.get("max_90d"), p.get("q1_price"), p.get("q3_price"), p["score_ts"],
+                                p["product_id"],
+                            ),
+                        )
+
+                # 3. Offers upsert
+                for o in offers_data:
+                    cur = conn.execute("SELECT offer_id FROM offers WHERE offer_id = ?", (o["offer_id"],))
+                    exists = cur.fetchone()
+                    if not exists:
+                        conn.execute(
+                            """
+                            INSERT INTO offers (
+                                offer_id, product_id, store_id, store_name, url,
+                                affiliate_url, has_affiliate_link, current_price, mrp,
+                                availability, seller_name, seller_rating,
+                                extraction_method, last_seen_at
+                            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                            """,
+                            (
+                                o["offer_id"], o["product_id"], o["store_id"], o["store_name"], o["url"],
+                                o.get("affiliate_url"), 1 if o.get("has_affiliate_link") else 0,
+                                o.get("current_price"), o.get("mrp"), o.get("availability", "in_stock"), o.get("seller_name"),
+                                o.get("seller_rating"), o.get("extraction_method", "fallback_text"), o["now_iso"],
+                            ),
+                        )
+                    else:
+                        conn.execute(
+                            """
+                            UPDATE offers SET
+                                current_price = ?,
+                                mrp = COALESCE(?, mrp),
+                                availability = ?,
+                                seller_name = COALESCE(?, seller_name),
+                                seller_rating = COALESCE(?, seller_rating),
+                                extraction_method = ?,
+                                affiliate_url = COALESCE(?, affiliate_url),
+                                has_affiliate_link = CASE WHEN ? IS NOT NULL THEN 1 ELSE has_affiliate_link END,
+                                last_seen_at = ?
+                            WHERE offer_id = ?
+                            """,
+                            (
+                                o.get("current_price"), o.get("mrp"), o.get("availability", "in_stock"),
+                                o.get("seller_name"), o.get("seller_rating"), o.get("extraction_method", "fallback_text"),
+                                o.get("affiliate_url"), o.get("affiliate_url"), o["now_iso"],
+                                o["offer_id"],
+                            ),
+                        )
+        finally:
+            conn.close()

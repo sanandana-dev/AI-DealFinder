@@ -16,6 +16,7 @@ from ..models import SearchResponse, VariantResult
 from ..orchestrator import real_adapters, run_search, _build_unified_products
 from .cache import search_lru_cache
 from .intent import QueryIntent, QueryIntentType, classify_intent
+from .intent_parser import parse_shopping_query
 from .single_flight import single_flight_coalescer
 from .strategies import get_strategy_for_category
 
@@ -48,29 +49,40 @@ class SearchRouter:
         """
         start_time = time.perf_counter()
 
-        # 1. Classify Query Intent and Extract Entities
+        # 1. AI Query Decomposition & Intent Extraction
+        shopping_intent = await parse_shopping_query(query)
+
+        # Merge extracted budget into parameters if not explicitly overridden by client
+        if max_price is None and shopping_intent.budget_max is not None:
+            max_price = shopping_intent.budget_max
+        if min_price is None and shopping_intent.budget_min is not None:
+            min_price = shopping_intent.budget_min
+
+        # 2. Classify Query Intent and Extract Entities
         intent: QueryIntent = classify_intent(
             query_str=query,
             category_override=category,
             subcategory_override=subcategory,
         )
 
-        # Merge parameter overrides into intent
+        # Merge parameter overrides and extracted specs into intent
         if min_price is not None:
             intent.min_price = min_price
         if max_price is not None:
             intent.max_price = max_price
         if brand:
             intent.brand = brand
+        if shopping_intent.key_specs:
+            intent.detected_specs.update(shopping_intent.key_specs)
 
         # Determine target primary category
         primary_cat = intent.primary_category or "electronics"
         sub_cat = intent.subcategory
 
-        # 2. Select Category Strategy
+        # 3. Select Category Strategy
         strategy = get_strategy_for_category(primary_cat)
 
-        # 3. Check Cache (Sync with DB cache for invalidation consistency)
+        # 4. Check Cache (Sync with DB cache for invalidation consistency)
         cache_key = self.cache.build_key(query, primary_cat, sub_cat)
         if use_cache:
             # Verify DB cache hasn't been cleared
@@ -85,29 +97,31 @@ class SearchRouter:
                         cached_resp, intent, min_deal_score, sort_by, int((time.perf_counter() - start_time) * 1000)
                     )
 
-        # 4. Filter Store Adapters based on Category Strategy
+        # 5. Filter Store Adapters based on Category Strategy
         all_adapters = real_adapters()
         targeted_adapters = strategy.filter_adapters(all_adapters)
 
+        # Clean search terms for scrapers (e.g. "Gaming laptop" instead of "Gaming laptop under 60000")
+        clean_search_query = shopping_intent.clean_query or intent.normalized_query or query
+
         logger.info(
-            f"[SearchRouter] Routing '{query}' -> Intent={intent.intent_type.value}, "
+            f"[SearchRouter] Routing '{query}' (clean='{clean_search_query}') -> Intent={intent.intent_type.value}, "
             f"Category={primary_cat}/{sub_cat}, Stores={[a.store_id for a in targeted_adapters]}"
         )
 
-        # 5. Execute Scrapers through Single-Flight Deduplicator
+        # 6. Execute Scrapers through Single-Flight Deduplicator
         coalesce_key = f"{cache_key}:{':'.join(sorted(a.store_id for a in targeted_adapters))}"
 
         async def _execute_search_job() -> SearchResponse:
             from .. import db as db_module
-            # Run search with targeted stores
-            search_query = intent.normalized_query or query
+            # Run search with targeted stores using clean sanitized search query
             try:
-                resp = await run_search(search_query, targeted_adapters, use_cache=False)
+                resp = await run_search(clean_search_query, targeted_adapters, use_cache=False)
             except asyncio.CancelledError:
                 raise
 
             # Strategy-specific attribute extraction and facet annotation
-            extracted_attrs = strategy.extract_attributes(search_query)
+            extracted_attrs = strategy.extract_attributes(clean_search_query)
             if extracted_attrs and resp.parsed_intent:
                 resp.parsed_intent.required_specs.update(extracted_attrs)
 

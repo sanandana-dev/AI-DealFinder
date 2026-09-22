@@ -14,6 +14,9 @@
 </head>
 <body>
 
+  <!-- Non-Blocking Background Sync Progress Bar -->
+  <div id="global-sync-bar" class="global-sync-bar"></div>
+
   <!-- Sticky Top Navigation -->
   <header class="header-nav">
     <div class="container header-inner">
@@ -104,6 +107,7 @@
                   placeholder="Search for any product (iPhone 16, RTX 4060, or paste URL)..." 
                   autocomplete="off"
                 />
+                <button type="button" id="hero-cancel-search-btn" class="cancel-search-btn" style="display: none;" onclick="cancelActiveSearch()">✕ Cancel</button>
                 <button type="submit" class="hero-search-btn">Search</button>
               </form>
             </div>
@@ -311,6 +315,9 @@
             <span class="metric-badge metric-badge-audit">90-Day Empirical Audit</span>
           </div>
 
+          <!-- Store-Level Live Status Chips (Streaming Feedback) -->
+          <div id="search-store-chips" class="search-store-chips-container" style="display: none;"></div>
+
           <!-- Secondary In-Page Search Bar -->
           <div style="margin-top: 16px; max-width: 580px;">
             <form id="category-search-form" class="hero-search-box" style="box-shadow: var(--shadow-subtle);">
@@ -322,6 +329,7 @@
                 placeholder="Search products, brands, or paste store URLs..." 
                 autocomplete="off"
               />
+              <button type="button" id="category-cancel-search-btn" class="cancel-search-btn" style="display: none;" onclick="cancelActiveSearch()">✕ Cancel</button>
               <button type="submit" class="hero-search-btn">Search</button>
             </form>
           </div>

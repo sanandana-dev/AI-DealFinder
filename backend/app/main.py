@@ -10,7 +10,7 @@ from pathlib import Path
 
 from fastapi import Depends, FastAPI, HTTPException, Query, Request, Response
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 
 from . import db
@@ -18,6 +18,7 @@ from .orchestrator import real_adapters, run_search, run_search_with_fallback, r
 from .services.unified_search import unified_search_service
 from .models import SchedulerStatus, SearchResponse, SourceHealthDetail, VariantResult
 from .pricing import compute_history_stats
+from .search.job_manager import search_job_manager
 
 import urllib.parse
 from fastapi import Header
@@ -126,6 +127,69 @@ _last_results_index: Dict[str, VariantResult] = {}
 import time
 from .search.router import search_router
 from .common.taxonomy import get_taxonomy, get_category, TAXONOMY
+
+
+@app.get("/api/v1/search/stream")
+@app.get("/api/search/stream")
+async def search_stream(
+    request: Request,
+    q: str = Query(..., min_length=2, description="Natural language search query"),
+    category: Optional[str] = Query(None, description="Optional primary category slug filter"),
+    subcategory: Optional[str] = Query(None, description="Optional subcategory slug filter"),
+    min_price: Optional[float] = None,
+    max_price: Optional[float] = None,
+    brand: Optional[str] = None,
+    min_deal_score: Optional[float] = None,
+    sort_by: str = Query("deal_score_desc", pattern="^(deal_score_desc|price_asc|freshness_desc)$"),
+):
+    """
+    Streaming SSE endpoint delivering instant local catalog hits (<20ms),
+    followed by incremental retailer updates as each adapter finishes.
+    """
+    generator = search_job_manager.stream_search(
+        query=q,
+        category=category,
+        subcategory=subcategory,
+        min_price=min_price,
+        max_price=max_price,
+        brand=brand,
+        min_deal_score=min_deal_score,
+        sort_by=sort_by,
+        use_cache=True,
+        request=request,
+    )
+    return StreamingResponse(
+        generator,
+        media_type="text/event-stream",
+        headers={
+            "Cache-Control": "no-cache",
+            "Connection": "keep-alive",
+            "X-Accel-Buffering": "no",
+        },
+    )
+
+
+@app.get("/api/v1/search/jobs/{job_id}")
+async def get_search_job(job_id: str):
+    """
+    Inspect the progress or result of an asynchronous search job.
+    """
+    job = search_job_manager.get_job(job_id)
+    if not job:
+        raise HTTPException(status_code=404, detail="Search job not found or expired")
+    return {
+        "job_id": job.job_id,
+        "query": job.query,
+        "status": job.status,
+        "total_stores": job.total_stores,
+        "completed_stores": job.completed_stores,
+        "failed_stores": job.failed_stores,
+        "products_count": len(job.products),
+        "products": job.products,
+        "warnings": job.warnings,
+        "error": job.error,
+    }
+
 
 @app.get("/api/v1/search", response_model=SearchResponse)
 @app.get("/api/search", response_model=SearchResponse)

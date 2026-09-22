@@ -43,7 +43,41 @@ const AppState = {
   currentSearchQuery: null,
   searchAbortController: null,
   searchProgressTimer: null,
+  searchEventSource: null,
+  activeSearchId: 0,
+  searchDebounceTimer: null,
+  renderedProductIds: new Set(),
+  searchTelemetry: {
+    startTime: 0,
+    timeToFirstChunk: 0,
+    renderTime: 0,
+    totalDuration: 0,
+  },
+  isBackgroundSyncing: false,
+  lastScanState: null,
 };
+
+function setGlobalSyncState(isSyncing) {
+  AppState.isBackgroundSyncing = Boolean(isSyncing);
+
+  const bar = document.getElementById("global-sync-bar");
+  if (bar) {
+    if (isSyncing) {
+      bar.classList.add("active");
+    } else {
+      bar.classList.remove("active");
+    }
+  }
+
+  const dot = document.getElementById("scheduler-dot");
+  if (dot) {
+    if (isSyncing) {
+      dot.classList.add("syncing");
+    } else {
+      dot.classList.remove("syncing");
+    }
+  }
+}
 
 // ==========================================================================
 // Category Metadata Registry
@@ -278,9 +312,14 @@ function showSearchView(query) {
   if (vCheck) vCheck.style.display = "none";
   if (vComp) vComp.style.display = "none";
 
+  const normalizedQuery = (query || "").trim().toLowerCase();
+  const isNewQuery = normalizedQuery !== (AppState.currentSearchQuery || "");
+
   AppState.activeCategory = "search";
-  AppState.activeSubcategory = "all";
-  AppState.activePriceBracket = "all";
+  if (isNewQuery) {
+    AppState.activeSubcategory = "all";
+    AppState.activePriceBracket = "all";
+  }
 
   // Sync search input boxes
   const heroInput = document.getElementById("hero-search-input");
@@ -288,10 +327,10 @@ function showSearchView(query) {
   const catInput = document.getElementById("category-search-input");
   if (catInput && catInput.value !== query) catInput.value = query;
 
-  renderSearchShell(query);
+  renderSearchShell(query, isNewQuery);
 
   if (query && query.trim()) {
-    executeNaturalSearch(query.trim());
+    executeNaturalSearch(query.trim(), { isBackground: !isNewQuery });
   } else {
     const countEl = document.getElementById("category-metric-count");
     if (countEl) countEl.textContent = "0 products";
@@ -302,12 +341,12 @@ function showSearchView(query) {
   }
 
   // Only reset scroll if navigating into category/search view from dashboard
-  if (!wasAlreadyInCat) {
+  if (!wasAlreadyInCat && isNewQuery) {
     window.scrollTo(0, 0);
   }
 }
 
-function renderSearchShell(query) {
+function renderSearchShell(query, isNewQuery = true) {
   const breadcrumbEl = document.getElementById("category-breadcrumb-current");
   const iconEl = document.getElementById("category-header-icon");
   const titleEl = document.getElementById("category-header-title");
@@ -318,7 +357,7 @@ function renderSearchShell(query) {
   if (iconEl) iconEl.textContent = "🔍";
   if (titleEl) titleEl.textContent = query ? `Results for "${query}"` : "Product Search";
   if (descEl) descEl.textContent = "Cross-checking 6 active shopping stores with empirical 90-day history.";
-  if (countEl) countEl.textContent = "Searching...";
+  if (isNewQuery && countEl) countEl.textContent = "Searching...";
 
   // Render Electronics subcategories for filtering search results:
   const pillsWrap = document.getElementById("category-subcategories-bar");
@@ -334,17 +373,17 @@ function renderSearchShell(query) {
     `).join("");
   }
 
-  // Reset price brackets UI
+  // Keep price brackets UI synced
   const btns = document.querySelectorAll(".price-bracket-btn");
   btns.forEach(b => {
-    if (b.getAttribute("data-bracket") === "all") {
+    if (b.getAttribute("data-bracket") === AppState.activePriceBracket) {
       b.classList.add("active");
     } else {
       b.classList.remove("active");
     }
   });
 
-  // Reset sort dropdown
+  // Keep sort dropdown synced
   const sortSelect = document.getElementById("category-sort-select");
   if (sortSelect) sortSelect.value = AppState.activeSort || "deal_score_desc";
 }
@@ -362,12 +401,14 @@ function showCategoryView(slug) {
   if (vCheck) vCheck.style.display = "none";
   if (vComp) vComp.style.display = "none";
 
-  AppState.activeCategory = slug;
-  AppState.activeSubcategory = "all";
-  AppState.activePriceBracket = "all";
+  if (AppState.activeCategory !== slug) {
+    AppState.activeCategory = slug;
+    AppState.activeSubcategory = "all";
+    AppState.activePriceBracket = "all";
+  }
 
   renderCategoryShell(slug);
-  loadCategoryProducts(slug);
+  loadCategoryProducts(slug, { isBackground: wasAlreadyInCat });
 
   if (!wasAlreadyInCat) {
     window.scrollTo(0, 0);
@@ -510,15 +551,28 @@ function renderCategoryShell(slug) {
   if (sortSelect) sortSelect.value = AppState.activeSort;
 }
 
-async function loadCategoryProducts(slug) {
+async function loadCategoryProducts(slug, options = {}) {
+  const isBackground = Boolean(options.isBackground);
   const container = document.getElementById("category-products-grid");
-  if (container) {
-    container.innerHTML = `
-      <div style="grid-column: 1/-1; text-align: center; padding: 60px 0;">
-        <div style="display: inline-block; width: 36px; height: 36px; border: 3px solid var(--border-subtle); border-top-color: var(--brand-orange); border-radius: 50%; animation: spin 0.8s linear infinite;"></div>
-        <p style="margin-top: 14px; font-weight: 600; color: var(--text-muted); font-size: 14px;">Loading verified ${slug} deals...</p>
-      </div>
-    `;
+  const hasExistingResults = (
+    AppState.activeCategory === slug &&
+    AppState.categoryDealsCache[slug] &&
+    AppState.categoryDealsCache[slug].length > 0 &&
+    container &&
+    container.querySelectorAll(".deal-card").length > 0
+  );
+
+  if (!hasExistingResults && !isBackground) {
+    if (container) {
+      container.innerHTML = `
+        <div style="grid-column: 1/-1; text-align: center; padding: 60px 0;">
+          <div style="display: inline-block; width: 36px; height: 36px; border: 3px solid var(--border-subtle); border-top-color: var(--brand-orange); border-radius: 50%; animation: spin 0.8s linear infinite;"></div>
+          <p style="margin-top: 14px; font-weight: 600; color: var(--text-muted); font-size: 14px;">Loading verified ${slug} deals...</p>
+        </div>
+      `;
+    }
+  } else {
+    setGlobalSyncState(true);
   }
 
   try {
@@ -532,12 +586,16 @@ async function loadCategoryProducts(slug) {
 
   } catch (err) {
     console.warn("Category deals fetch failed:", err);
-    if (container) {
-      container.innerHTML = renderEmptyState(
-        `Unable to load deals for ${slug}. The autonomous scanner is currently syncing store feeds.`,
-        `loadCategoryProducts('${slug}')`
-      );
+    if (!hasExistingResults && !isBackground) {
+      if (container) {
+        container.innerHTML = renderEmptyState(
+          `Unable to load deals for ${slug}. The autonomous scanner is currently syncing store feeds.`,
+          `loadCategoryProducts('${slug}')`
+        );
+      }
     }
+  } finally {
+    setGlobalSyncState(false);
   }
 }
 
@@ -731,13 +789,89 @@ function applyCategoryFiltersAndRender() {
 
   if (!container) return;
 
-  if (filtered.length > 0) {
-    container.innerHTML = filtered.map(renderDealCard).join("");
-  } else {
+  // In-place reconciliation to prevent unmounting cards or resetting user scroll
+  reconcileGridResults(container, filtered);
+}
+
+function reconcileGridResults(container, deals) {
+  if (!container) return;
+
+  const existingCards = Array.from(container.querySelectorAll(".deal-card"));
+
+  // If container has loading spinner, empty state, or zero cards
+  if (existingCards.length === 0) {
+    if (deals.length > 0) {
+      container.innerHTML = deals.map(renderDealCard).join("");
+    } else {
+      container.innerHTML = renderEmptyState(
+        `No verified deals match the selected filters. Try adjusting the price bracket or subcategory.`
+      );
+    }
+    return;
+  }
+
+  // If new deals list is empty
+  if (deals.length === 0) {
     container.innerHTML = renderEmptyState(
       `No verified deals match the selected filters. Try adjusting the price bracket or subcategory.`
     );
+    return;
   }
+
+  // Map existing DOM elements by unique variant key or title+store
+  const existingMap = new Map();
+  existingCards.forEach(card => {
+    const key = card.getAttribute("data-vkey") || card.getAttribute("data-deal-key");
+    if (key) existingMap.set(key, card);
+  });
+
+  const targetKeys = new Set();
+
+  deals.forEach(deal => {
+    const vKey = deal.variant_key || `${deal.title || ''}|${deal.store || ''}`;
+    targetKeys.add(vKey);
+    const existingCard = existingMap.get(vKey);
+
+    if (existingCard) {
+      // Check if price or score changed
+      const oldPrice = existingCard.getAttribute("data-price");
+      const oldScore = existingCard.getAttribute("data-score");
+      const newPrice = String(deal.current_price !== undefined ? deal.current_price : deal.price);
+      const newScore = String(deal.deal_score ?? "");
+
+      if (oldPrice !== newPrice || oldScore !== newScore) {
+        // Swap single card in place without unmounting container or sibling cards
+        const temp = document.createElement("div");
+        temp.innerHTML = renderDealCard(deal);
+        const newCard = temp.firstElementChild;
+        if (newCard) {
+          existingCard.replaceWith(newCard);
+          const priceEl = newCard.querySelector(".card-price");
+          if (priceEl && oldPrice !== newPrice) {
+            priceEl.classList.add("price-flash");
+            setTimeout(() => priceEl.classList.remove("price-flash"), 1200);
+          }
+        }
+      }
+    } else {
+      // New deal item arrived: append smoothly
+      const temp = document.createElement("div");
+      temp.innerHTML = renderDealCard(deal);
+      const newCard = temp.firstElementChild;
+      if (newCard) {
+        newCard.classList.add("card-fade-in");
+        container.appendChild(newCard);
+      }
+    }
+  });
+
+  // Remove cards that are no longer present in deals
+  existingCards.forEach(card => {
+    const key = card.getAttribute("data-vkey") || card.getAttribute("data-deal-key");
+    if (key && !targetKeys.has(key)) {
+      card.remove();
+    }
+  });
 }
 
 // ==========================================================================
@@ -751,7 +885,7 @@ function renderDealCard(deal) {
   const verPct = deal.verified_discount_pct;
   const store = deal.store_name || deal.store || "Amazon";
   const url = deal.affiliate_url || deal.url || deal.store_url || "#";
-  const vKey = deal.variant_key || "";
+  const vKey = deal.variant_key || `${title}|${store}`;
   const savings = deal.cheapest_elsewhere_savings;
   const altStore = deal.cheapest_elsewhere_store;
 
@@ -812,7 +946,7 @@ function renderDealCard(deal) {
   }
 
   return `
-    <div class="deal-card" data-vkey="${escapeHTML(vKey)}">
+    <div class="deal-card" data-vkey="${escapeHTML(vKey)}" data-deal-key="${escapeHTML(vKey)}" data-price="${price !== undefined ? price : 0}" data-score="${deal.deal_score !== null && deal.deal_score !== undefined ? deal.deal_score : ''}">
       <div class="card-header-tags">
         <span class="discount-badge-red">-${dispPct}%</span>
         <span class="store-badge">🏪 ${escapeHTML(store)}</span>
@@ -893,13 +1027,31 @@ function renderEmptyState(message, retryFn = null) {
 // ==========================================================================
 // Search & URL Paste Engine
 // ==========================================================================
+// ==========================================================================
+// Search & URL Paste Engine (Debounced, Cancellable, Streaming SSE)
+// ==========================================================================
 function initSearch() {
   const heroForm = document.getElementById("hero-search-form");
   const heroInput = document.getElementById("hero-search-input");
   if (heroForm && heroInput) {
     heroForm.addEventListener("submit", (e) => {
       e.preventDefault();
+      if (AppState.searchDebounceTimer) {
+        clearTimeout(AppState.searchDebounceTimer);
+        AppState.searchDebounceTimer = null;
+      }
       triggerSearch(heroInput.value);
+    });
+    heroInput.addEventListener("input", () => {
+      if (AppState.searchDebounceTimer) {
+        clearTimeout(AppState.searchDebounceTimer);
+      }
+      AppState.searchDebounceTimer = setTimeout(() => {
+        const val = (heroInput.value || "").trim();
+        if (val.length >= 2) {
+          triggerSearch(val);
+        }
+      }, 300);
     });
   }
 
@@ -908,7 +1060,125 @@ function initSearch() {
   if (catForm && catInput) {
     catForm.addEventListener("submit", (e) => {
       e.preventDefault();
+      if (AppState.searchDebounceTimer) {
+        clearTimeout(AppState.searchDebounceTimer);
+        AppState.searchDebounceTimer = null;
+      }
       triggerSearch(catInput.value);
+    });
+    catInput.addEventListener("input", () => {
+      if (AppState.searchDebounceTimer) {
+        clearTimeout(AppState.searchDebounceTimer);
+      }
+      AppState.searchDebounceTimer = setTimeout(() => {
+        const val = (catInput.value || "").trim();
+        if (val.length >= 2) {
+          triggerSearch(val);
+        }
+      }, 300);
+    });
+  }
+}
+
+function updateCancelButtonVisibility(visible) {
+  const heroBtn = document.getElementById("hero-cancel-search-btn");
+  const catBtn = document.getElementById("category-cancel-search-btn");
+  if (heroBtn) heroBtn.style.display = visible ? "inline-block" : "none";
+  if (catBtn) catBtn.style.display = visible ? "inline-block" : "none";
+}
+
+function cancelActiveSearch() {
+  if (AppState.searchAbortController) {
+    try { AppState.searchAbortController.abort(); } catch (_) {}
+    AppState.searchAbortController = null;
+  }
+  if (AppState.searchEventSource) {
+    try { AppState.searchEventSource.close(); } catch (_) {}
+    AppState.searchEventSource = null;
+  }
+  if (AppState.searchProgressTimer) {
+    clearInterval(AppState.searchProgressTimer);
+    AppState.searchProgressTimer = null;
+  }
+  setGlobalSyncState(false);
+  updateCancelButtonVisibility(false);
+  const progressEl = document.getElementById("search-progress-text");
+  if (progressEl) {
+    progressEl.textContent = "Search cancelled by user.";
+  }
+  console.log("[SEARCH] User cancelled active search.");
+}
+
+const DEFAULT_STORE_CHIPS = ["Amazon", "Flipkart", "Croma", "Reliance Digital", "Tata CLiQ", "Snapdeal", "DesiDime"];
+
+function initStoreChips(storeNames = DEFAULT_STORE_CHIPS) {
+  const chipsContainer = document.getElementById("search-store-chips");
+  if (!chipsContainer) return;
+  chipsContainer.innerHTML = storeNames.map(name => `
+    <span class="store-status-chip searching" id="chip-${name.toLowerCase().replace(/[^a-z0-9]/g, '')}">
+      <span class="chip-dot"></span>
+      <span class="chip-name">${escapeHTML(name)}</span>
+      <span class="chip-status">Searching...</span>
+    </span>
+  `).join("");
+  chipsContainer.style.display = "flex";
+}
+
+function updateStoreChip(storeName, status, durationMs) {
+  const chipId = `chip-${storeName.toLowerCase().replace(/[^a-z0-9]/g, '')}`;
+  const chip = document.getElementById(chipId);
+  if (!chip) return;
+  chip.className = `store-status-chip ${status}`;
+  const statusEl = chip.querySelector(".chip-status");
+  if (statusEl) {
+    if (status === "done" || status === "success") {
+      statusEl.textContent = `Done (${Math.round(durationMs || 0)}ms)`;
+    } else if (status === "timeout") {
+      statusEl.textContent = `Timed out (5s)`;
+    } else if (status === "searching") {
+      statusEl.textContent = `Searching...`;
+    } else {
+      statusEl.textContent = status;
+    }
+  }
+}
+
+function renderIncrementalCards(container, items, isInitialBatch = false) {
+  if (!container || !items || items.length === 0) return;
+  const t0 = performance.now();
+
+  // If container currently holds loading spinner or empty state, clear once
+  if (isInitialBatch || container.querySelector(".search-loading-wrapper") || container.querySelector(".empty-state-wrap")) {
+    container.innerHTML = "";
+    AppState.renderedProductIds.clear();
+  }
+
+  const fragment = document.createDocumentFragment();
+  let addedCount = 0;
+
+  for (const rawItem of items) {
+    const deal = normalizeProductToCard(rawItem);
+    const pid = deal.product_id || deal.variant_key || `${deal.title || ''}|${deal.store || ''}`;
+    if (!AppState.renderedProductIds.has(pid)) {
+      AppState.renderedProductIds.add(pid);
+      const temp = document.createElement("div");
+      temp.innerHTML = renderDealCard(deal);
+      const card = temp.firstElementChild;
+      if (card) {
+        card.setAttribute("data-pid", pid);
+        card.classList.add("card-fade-in");
+        fragment.appendChild(card);
+        addedCount++;
+      }
+    }
+  }
+
+  if (addedCount > 0) {
+    requestAnimationFrame(() => {
+      container.appendChild(fragment);
+      const renderMs = Math.round(performance.now() - t0);
+      AppState.searchTelemetry.renderTime += renderMs;
+      console.log(`[FRONTEND TELEMETRY] Batch rendered ${addedCount} cards in ${renderMs}ms (Total DOM cards: ${container.children.length})`);
     });
   }
 }
@@ -937,36 +1207,38 @@ async function triggerSearch(rawQuery) {
   }
 }
 
-async function executeNaturalSearch(query) {
+async function executeNaturalSearch(query, options = {}) {
+  const isBackground = Boolean(options.isBackground);
   const container = document.getElementById("category-products-grid");
   const countEl = document.getElementById("category-metric-count");
   const normalizedQuery = (query || "").trim().toLowerCase();
 
-  // 1. Cancel previous in-flight search if active
-  if (AppState.searchAbortController) {
-    try {
-      AppState.searchAbortController.abort();
-    } catch (_) {}
-    AppState.searchAbortController = null;
-  }
-  if (AppState.searchProgressTimer) {
-    clearInterval(AppState.searchProgressTimer);
-    AppState.searchProgressTimer = null;
-  }
-
-  // 2. Return cached search results if exact same query already completed
-  if (
+  const hasExistingResults = (
     AppState.currentSearchQuery === normalizedQuery &&
     AppState.categoryDealsCache["search"] &&
-    AppState.categoryDealsCache["search"].length > 0
-  ) {
-    applyCategoryFiltersAndRender();
-    return;
-  }
+    AppState.categoryDealsCache["search"].length > 0 &&
+    container &&
+    container.querySelectorAll(".deal-card").length > 0
+  );
+
+  const isUserInitiatedNewSearch = !isBackground && (!hasExistingResults || AppState.currentSearchQuery !== normalizedQuery);
+
+  // 1. Generation Counter & Life-Cycle Cancellation
+  const thisSearchId = ++AppState.activeSearchId;
+  cancelActiveSearch();
 
   AppState.currentSearchQuery = normalizedQuery;
   const currentController = new AbortController();
   AppState.searchAbortController = currentController;
+  updateCancelButtonVisibility(!isBackground);
+
+  // Reset telemetry
+  AppState.searchTelemetry = {
+    startTime: performance.now(),
+    timeToFirstChunk: 0,
+    renderTime: 0,
+    totalDuration: 0,
+  };
 
   const searchSteps = [
     "Auditing prices across stores...",
@@ -976,76 +1248,229 @@ async function executeNaturalSearch(query) {
   ];
   let stepIdx = 0;
 
-  if (container) {
-    container.innerHTML = `
-      <div class="search-loading-wrapper">
-        <div class="loading-spinner"></div>
-        <p id="search-progress-text" class="search-progress-label">${searchSteps[0]}</p>
-      </div>
-    `;
+  // Show full loading spinner ONLY if this is a brand-new user-initiated query without existing results
+  if (isUserInitiatedNewSearch) {
+    AppState.renderedProductIds.clear();
+    if (container) {
+      container.innerHTML = `
+        <div class="search-loading-wrapper">
+          <div class="loading-spinner"></div>
+          <p id="search-progress-text" class="search-progress-label">${searchSteps[0]}</p>
+        </div>
+      `;
+    }
+    if (countEl) countEl.textContent = "Searching...";
+    initStoreChips();
+
+    AppState.searchProgressTimer = setInterval(() => {
+      stepIdx = (stepIdx + 1) % searchSteps.length;
+      const progressEl = document.getElementById("search-progress-text");
+      if (progressEl) {
+        progressEl.textContent = searchSteps[stepIdx];
+      }
+    }, 900);
+  } else {
+    // Non-blocking background sync / SWR: keep existing cards on screen and show subtle indicator
+    setGlobalSyncState(true);
   }
 
-  AppState.searchProgressTimer = setInterval(() => {
-    stepIdx = (stepIdx + 1) % searchSteps.length;
-    const progressEl = document.getElementById("search-progress-text");
-    if (progressEl) {
-      progressEl.textContent = searchSteps[stepIdx];
-    }
-  }, 900);
-
-  try {
-    const res = await fetchWithTimeout(
-      `${API_BASE}/search?q=${encodeURIComponent(query)}`,
-      { signal: currentController.signal },
-      15000
-    );
+  // Finalizer helper
+  const finalizeResults = (rawItems) => {
+    if (thisSearchId !== AppState.activeSearchId) return;
 
     if (AppState.searchProgressTimer) {
       clearInterval(AppState.searchProgressTimer);
       AppState.searchProgressTimer = null;
     }
-
-    if (!res.ok) {
-      throw new Error(`Search API error (HTTP ${res.status})`);
+    setGlobalSyncState(false);
+    updateCancelButtonVisibility(false);
+    if (AppState.searchAbortController === currentController) {
+      AppState.searchAbortController = null;
     }
-    const data = await res.json();
-    const rawItems = data.products || data.results || [];
 
-    if (rawItems.length > 0) {
+    const totalDuration = Math.round(performance.now() - AppState.searchTelemetry.startTime);
+    AppState.searchTelemetry.totalDuration = totalDuration;
+    console.log(`[FRONTEND TELEMETRY] Search complete: time_to_first_chunk_ms=${AppState.searchTelemetry.timeToFirstChunk}, render_time_ms=${AppState.searchTelemetry.renderTime}, stream_total_duration_ms=${totalDuration}`);
+
+    if (rawItems && rawItems.length > 0) {
       const normalized = rawItems.map(normalizeProductToCard);
       AppState.categoryDealsCache["search"] = normalized;
       applyCategoryFiltersAndRender();
-    } else {
+      if (countEl) countEl.textContent = `${normalized.length} products`;
+    } else if (!AppState.categoryDealsCache["search"] || AppState.categoryDealsCache["search"].length === 0) {
       AppState.categoryDealsCache["search"] = [];
       if (countEl) countEl.textContent = "0 products";
-      if (container) {
+      if (container && (!hasExistingResults || !isBackground)) {
         container.innerHTML = renderEmptyState(
           `No products found matching "${escapeHTML(query)}". Try searching iPhone 16, Samsung Galaxy, or Sony WH-1000XM5.`
         );
       }
     }
-  } catch (err) {
-    if (AppState.searchProgressTimer) {
-      clearInterval(AppState.searchProgressTimer);
-      AppState.searchProgressTimer = null;
-    }
-    if (err.name === "AbortError" || currentController.signal.aborted) {
-      // Ignored: superseded by newer search
-      return;
-    }
-    console.error("Search failed:", err);
-    AppState.categoryDealsCache["search"] = [];
-    if (countEl) countEl.textContent = "--";
-    if (container) {
-      container.innerHTML = renderEmptyState(
-        `Search is temporarily unavailable. Please try again.`,
-        `executeNaturalSearch('${escapeHTML(query)}')`
+  };
+
+  // Fallback to standard fetch
+  const fallbackFetch = async () => {
+    if (thisSearchId !== AppState.activeSearchId) return;
+    try {
+      const res = await fetchWithTimeout(
+        `${API_BASE}/search?q=${encodeURIComponent(query)}`,
+        { signal: currentController.signal },
+        15000
       );
+      if (!res.ok) throw new Error(`Search API error (HTTP ${res.status})`);
+      const data = await res.json();
+      finalizeResults(data.products || data.results || []);
+    } catch (err) {
+      if (err.name === "AbortError" || currentController.signal.aborted || thisSearchId !== AppState.activeSearchId) return;
+      console.error("Fetch search failed:", err);
+      if (!hasExistingResults || !isBackground) {
+        AppState.categoryDealsCache["search"] = [];
+        if (countEl) countEl.textContent = "--";
+        if (container) {
+          container.innerHTML = renderEmptyState(
+            `Search is temporarily unavailable. Please try again.`,
+            `executeNaturalSearch('${escapeHTML(query)}')`
+          );
+        }
+      }
+      setGlobalSyncState(false);
+      updateCancelButtonVisibility(false);
     }
-  } finally {
-    if (AppState.searchAbortController === currentController) {
-      AppState.searchAbortController = null;
-    }
+  };
+
+  // 2. Connect via SSE if supported
+  if (typeof window !== "undefined" && window.EventSource) {
+    let receivedAnyData = false;
+    const streamUrl = `${API_BASE}/search/stream?q=${encodeURIComponent(query)}`;
+    const es = new EventSource(streamUrl);
+    AppState.searchEventSource = es;
+
+    currentController.signal.addEventListener("abort", () => {
+      try { es.close(); } catch (_) {}
+    });
+
+    const recordFirstChunk = () => {
+      if (!AppState.searchTelemetry.timeToFirstChunk) {
+        AppState.searchTelemetry.timeToFirstChunk = Math.round(performance.now() - AppState.searchTelemetry.startTime);
+        console.log(`[FRONTEND TELEMETRY] time_to_first_chunk_ms=${AppState.searchTelemetry.timeToFirstChunk}`);
+      }
+    };
+
+    es.addEventListener("cached_results", (e) => {
+      if (thisSearchId !== AppState.activeSearchId || currentController.signal.aborted) return;
+      try {
+        recordFirstChunk();
+        const payload = JSON.parse(e.data);
+        if (payload.products && payload.products.length > 0) {
+          receivedAnyData = true;
+          renderIncrementalCards(container, payload.products, true);
+          const normalized = payload.products.map(normalizeProductToCard);
+          AppState.categoryDealsCache["search"] = normalized;
+          if (countEl) countEl.textContent = `${normalized.length} products (cached)`;
+          const progressEl = document.getElementById("search-progress-text");
+          if (progressEl) progressEl.textContent = `Found ${normalized.length} cached deals.`;
+        }
+      } catch (err) {
+        console.warn("[SSE] Failed parsing cached_results event:", err);
+      }
+    });
+
+    es.addEventListener("initial", (e) => {
+      if (thisSearchId !== AppState.activeSearchId || currentController.signal.aborted) return;
+      try {
+        recordFirstChunk();
+        const payload = JSON.parse(e.data);
+        if (payload.instant_catalog_matches && payload.instant_catalog_matches.length > 0) {
+          receivedAnyData = true;
+          renderIncrementalCards(container, payload.instant_catalog_matches, true);
+          const normalized = payload.instant_catalog_matches.map(normalizeProductToCard);
+          AppState.categoryDealsCache["search"] = normalized;
+          if (countEl) countEl.textContent = `${normalized.length} products`;
+          const progressEl = document.getElementById("search-progress-text");
+          if (progressEl) {
+            progressEl.textContent = `Found ${normalized.length} verified deals in catalog • Auditing live store prices...`;
+          }
+        }
+      } catch (err) {
+        console.warn("[SSE] Failed parsing initial event:", err);
+      }
+    });
+
+    es.addEventListener("status", (e) => {
+      if (thisSearchId !== AppState.activeSearchId || currentController.signal.aborted) return;
+      try {
+        const payload = JSON.parse(e.data);
+        if (payload.store_name) {
+          updateStoreChip(payload.store_name, payload.status, payload.duration_ms);
+        }
+      } catch (err) {
+        console.warn("[SSE] Failed parsing status event:", err);
+      }
+    });
+
+    es.addEventListener("store_update", (e) => {
+      if (thisSearchId !== AppState.activeSearchId || currentController.signal.aborted) return;
+      try {
+        recordFirstChunk();
+        const payload = JSON.parse(e.data);
+        receivedAnyData = true;
+        const progressEl = document.getElementById("search-progress-text");
+        if (progressEl && payload.store_name) {
+          progressEl.textContent = `Checked ${payload.store_name} (${payload.offers_found} offers) • Scanning remaining stores (${payload.completed_stores}/${payload.total_stores})...`;
+        }
+
+        if (payload.new_products && payload.new_products.length > 0) {
+          renderIncrementalCards(container, payload.new_products, false);
+          const currentList = AppState.categoryDealsCache["search"] || [];
+          const existingKeys = new Set(currentList.map(item => item.variant_key || `${item.title}|${item.store}`));
+          const added = [];
+          for (const item of payload.new_products) {
+            const card = normalizeProductToCard(item);
+            const key = card.variant_key || `${card.title}|${card.store}`;
+            if (!existingKeys.has(key)) {
+              existingKeys.add(key);
+              added.push(card);
+            }
+          }
+          if (added.length > 0) {
+            AppState.categoryDealsCache["search"] = currentList.concat(added);
+            if (countEl) countEl.textContent = `${AppState.categoryDealsCache["search"].length} products`;
+          }
+        }
+      } catch (err) {
+        console.warn("[SSE] Failed parsing store_update event:", err);
+      }
+    });
+
+    es.addEventListener("complete", (e) => {
+      if (thisSearchId !== AppState.activeSearchId || currentController.signal.aborted) return;
+      try {
+        const payload = JSON.parse(e.data);
+        es.close();
+        if (AppState.searchEventSource === es) {
+          AppState.searchEventSource = null;
+        }
+        finalizeResults(payload.products || []);
+      } catch (err) {
+        console.warn("[SSE] Failed parsing complete event:", err);
+        fallbackFetch();
+      }
+    });
+
+    es.onerror = (err) => {
+      es.close();
+      if (AppState.searchEventSource === es) {
+        AppState.searchEventSource = null;
+      }
+      if (!receivedAnyData && !currentController.signal.aborted && thisSearchId === AppState.activeSearchId) {
+        fallbackFetch();
+      } else {
+        setGlobalSyncState(false);
+        updateCancelButtonVisibility(false);
+      }
+    };
+  } else {
+    await fallbackFetch();
   }
 }
 
@@ -1133,8 +1558,26 @@ async function loadCheckVerdict(urlOrQuery) {
 }
 
 // ==========================================================================
-// Telemetry & Scheduler Polling
+// Telemetry & Scheduler Polling (Non-Blocking Lifecycle)
 // ==========================================================================
+function triggerBackgroundRevalidation() {
+  if (AppState.isBackgroundSyncing) return;
+
+  const vCat = document.getElementById("view-category");
+  const isCategoryOrSearchVisible = vCat && vCat.style.display === "block";
+
+  if (isCategoryOrSearchVisible) {
+    if (AppState.activeCategory === "search" && AppState.currentSearchQuery) {
+      executeNaturalSearch(AppState.currentSearchQuery, { isBackground: true });
+    } else if (AppState.activeCategory && AppState.activeCategory !== "search") {
+      loadCategoryProducts(AppState.activeCategory, { isBackground: true });
+    }
+  } else {
+    // Shopping dashboard is visible
+    loadDashboardData({ isBackground: true });
+  }
+}
+
 async function pollScannerStatus() {
   try {
     const [statRes, stateRes] = await Promise.allSettled([
@@ -1147,6 +1590,14 @@ async function pollScannerStatus() {
     if (!dot || !txt) return;
 
     const isScanning = stateRes.status === "fulfilled" && stateRes.value && stateRes.value.state === "RUNNING";
+    const previousScanState = AppState.lastScanState;
+    AppState.lastScanState = isScanning ? "RUNNING" : "IDLE";
+
+    // If scanner was actively running and now completed, smoothly refresh data in background
+    if (previousScanState === "RUNNING" && !isScanning) {
+      triggerBackgroundRevalidation();
+    }
+
     if (isScanning) {
       dot.style.background = "#3b82f6";
       txt.textContent = "Scanning deals...";
@@ -1511,8 +1962,8 @@ async function refreshScannerTelemetry() {
 
   try {
     const [statRes, healthRes] = await Promise.allSettled([
-      fetch("/api/v1/scheduler/status").then(r => r.json()),
-      fetch("/api/v1/source-health").then(r => r.json()),
+      fetchWithTimeout(`${API_BASE}/scheduler/status`, {}, 5000).then(r => r.ok ? r.json() : null),
+      fetchWithTimeout(`${API_BASE}/source-health`, {}, 5000).then(r => r.ok ? r.json() : null),
     ]);
 
     if (statRes.status === "fulfilled" && statRes.value) {
