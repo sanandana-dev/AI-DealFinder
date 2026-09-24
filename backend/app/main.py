@@ -253,6 +253,35 @@ async def search(
         return Response(status_code=499, content="Client Closed Request")
 
 
+# ---------------------------------------------------------------------------
+# Ask DealFinder — Natural-Language AI Shopping Assistant
+# ---------------------------------------------------------------------------
+from .services.ask_dealfinder import ask_dealfinder as _ask_service, AskDealFinderRequest, AskDealFinderResponse
+
+@app.post("/api/v1/ask", response_model=AskDealFinderResponse)
+@app.post("/api/ask", response_model=AskDealFinderResponse)
+async def ask_endpoint(req: AskDealFinderRequest):
+    """
+    Ask DealFinder: Submit conversational shopping requirements.
+    Searches live stores via existing scrapers, normalizes and filters items,
+    and returns verified deals accompanied by AI trade-off analysis.
+    """
+    query = (req.query or "").strip()
+    if len(query) < 2:
+        raise HTTPException(status_code=400, detail="Query must be at least 2 characters long")
+    return await _ask_service(query=query, session_id=req.session_id)
+
+
+@app.get("/api/v1/ask", response_model=AskDealFinderResponse)
+@app.get("/api/ask", response_model=AskDealFinderResponse)
+async def ask_endpoint_get(
+    q: str = Query(..., min_length=2, description="Natural language shopping query"),
+    session_id: Optional[str] = Query(None, description="Optional conversation session ID"),
+):
+    """GET convenience interface for Ask DealFinder."""
+    return await _ask_service(query=q.strip(), session_id=session_id)
+
+
 @app.get("/api/v1/check", response_model=SearchResponse)
 async def check(
     q: str = Query(..., min_length=2, description="Product URL or product name to check"),

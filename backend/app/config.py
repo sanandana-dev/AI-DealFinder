@@ -77,6 +77,29 @@ class Settings(BaseSettings):
     amazon_associate_tag: str = ""  # e.g. "dealfinder-21"
     flipkart_affiliate_id: str = ""  # future official program stub
 
+    # --- AI Shopping Assistant & Gateway Settings ---
+    primary_ai_provider: str = "openai"
+    primary_ai_model: str = "gpt-4o-mini"
+
+    fallback_ai_provider_1: str = "gemini"
+    fallback_ai_model_1: str = "gemini-1.5-flash"
+
+    fallback_ai_provider_2: str = "groq"
+    fallback_ai_model_2: str = "llama-3.1-70b-versatile"
+
+    fallback_ai_provider_3: str = "mock"
+    fallback_ai_model_3: str = "dealfinder-mock-v1"
+
+    ai_timeout_seconds: float = 12.0
+    ai_max_retries_per_provider: int = 1
+
+    # Provider Credentials (loaded via env, never hardcoded)
+    openai_api_key: str = ""
+    gemini_api_key: str = ""
+    groq_api_key: str = ""
+    anthropic_api_key: str = ""
+    ollama_base_url: str = "http://localhost:11434/v1"
+
     @property
     def chat_id_list(self) -> List[int]:
         out = []

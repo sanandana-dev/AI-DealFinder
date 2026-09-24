@@ -56,6 +56,10 @@ const AppState = {
   },
   isBackgroundSyncing: false,
   lastScanState: null,
+  searchMode: "search",
+  askSessionId: null,
+  activeAskQuery: "",
+  askStepperTimer: null,
 };
 
 function setGlobalSyncState(isSyncing) {
@@ -279,6 +283,9 @@ function handleRouteChange() {
     }
   } else if (hash.startsWith("#/compare")) {
     showCompareView();
+  } else if (hash.startsWith("#/ask")) {
+    const rawQuery = getQueryParamFromHash("q") || "";
+    showAskView(rawQuery);
   } else if (hash.startsWith("#/watchlist")) {
     openWatchlistModal();
     window.location.hash = "#dashboard";
@@ -292,6 +299,7 @@ function showDashboardView() {
   const vCat = document.getElementById("view-category");
   const vCheck = document.getElementById("view-check");
   const vComp = document.getElementById("view-compare");
+  const vAsk = document.getElementById("view-ask");
 
   const wasInDash = vDash && vDash.style.display === "block";
 
@@ -299,6 +307,12 @@ function showDashboardView() {
   if (vCat) vCat.style.display = "none";
   if (vCheck) vCheck.style.display = "none";
   if (vComp) vComp.style.display = "none";
+  if (vAsk) vAsk.style.display = "none";
+
+  // Sync nav active link
+  document.querySelectorAll(".nav-link").forEach(l => l.classList.remove("active"));
+  const navHome = document.querySelector(".nav-link[href='#dashboard']");
+  if (navHome) navHome.classList.add("active");
 
   if (!wasInDash) {
     window.scrollTo(0, 0);
@@ -317,6 +331,7 @@ function showSearchView(query) {
   const vCat = document.getElementById("view-category");
   const vCheck = document.getElementById("view-check");
   const vComp = document.getElementById("view-compare");
+  const vAsk = document.getElementById("view-ask");
 
   const wasAlreadyInCat = vCat && vCat.style.display === "block";
 
@@ -324,6 +339,7 @@ function showSearchView(query) {
   if (vCat) vCat.style.display = "block";
   if (vCheck) vCheck.style.display = "none";
   if (vComp) vComp.style.display = "none";
+  if (vAsk) vAsk.style.display = "none";
 
   const normalizedQuery = (query || "").trim().toLowerCase();
   const isNewQuery = normalizedQuery !== (AppState.currentSearchQuery || "");
@@ -406,6 +422,7 @@ function showCategoryView(slug) {
   const vCat = document.getElementById("view-category");
   const vCheck = document.getElementById("view-check");
   const vComp = document.getElementById("view-compare");
+  const vAsk = document.getElementById("view-ask");
 
   const wasAlreadyInCat = vCat && vCat.style.display === "block" && AppState.activeCategory === slug;
 
@@ -413,6 +430,7 @@ function showCategoryView(slug) {
   if (vCat) vCat.style.display = "block";
   if (vCheck) vCheck.style.display = "none";
   if (vComp) vComp.style.display = "none";
+  if (vAsk) vAsk.style.display = "none";
 
   if (AppState.activeCategory !== slug) {
     AppState.activeCategory = slug;
@@ -433,11 +451,13 @@ function showCheckView() {
   const vCat = document.getElementById("view-category");
   const vCheck = document.getElementById("view-check");
   const vComp = document.getElementById("view-compare");
+  const vAsk = document.getElementById("view-ask");
 
   if (vDash) vDash.style.display = "none";
   if (vCat) vCat.style.display = "none";
   if (vCheck) vCheck.style.display = "block";
   if (vComp) vComp.style.display = "none";
+  if (vAsk) vAsk.style.display = "none";
 }
 
 function showCompareView() {
@@ -445,11 +465,13 @@ function showCompareView() {
   const vCat = document.getElementById("view-category");
   const vCheck = document.getElementById("view-check");
   const vComp = document.getElementById("view-compare");
+  const vAsk = document.getElementById("view-ask");
 
   if (vDash) vDash.style.display = "none";
   if (vCat) vCat.style.display = "none";
   if (vCheck) vCheck.style.display = "none";
   if (vComp) vComp.style.display = "block";
+  if (vAsk) vAsk.style.display = "none";
 
   renderCompareView();
 }
@@ -460,6 +482,334 @@ function navigateToCategory(slug) {
 
 function navigateToDashboard() {
   window.location.hash = "#dashboard";
+}
+
+// ==========================================================================
+// Ask DealFinder — AI Shopping Assistant UI Controllers
+// ==========================================================================
+function setSearchMode(mode) {
+  AppState.searchMode = mode;
+  const tabSearch = document.getElementById("tab-mode-search");
+  const tabAsk = document.getElementById("tab-mode-ask");
+  const heroInput = document.getElementById("hero-search-input");
+  const heroSubmitBtn = document.getElementById("hero-search-submit-btn");
+  const heroIcon = document.getElementById("hero-search-icon");
+  const suggSearch = document.getElementById("hero-suggestions-search");
+  const suggAsk = document.getElementById("hero-suggestions-ask");
+
+  if (mode === "ask") {
+    if (tabSearch) tabSearch.classList.remove("active");
+    if (tabAsk) tabAsk.classList.add("active");
+    if (heroInput) {
+      heroInput.placeholder = "Ask DealFinder what you want to buy (e.g. 'gaming laptop under ₹60,000 with 16GB RAM')...";
+      heroInput.focus();
+    }
+    if (heroSubmitBtn) heroSubmitBtn.textContent = "Ask AI";
+    if (heroIcon) heroIcon.textContent = "🧠";
+    if (suggSearch) suggSearch.style.display = "none";
+    if (suggAsk) suggAsk.style.display = "flex";
+  } else {
+    if (tabSearch) tabSearch.classList.add("active");
+    if (tabAsk) tabAsk.classList.remove("active");
+    if (heroInput) {
+      heroInput.placeholder = "Search for any product (iPhone 16, RTX 4060, or paste URL)...";
+      heroInput.focus();
+    }
+    if (heroSubmitBtn) heroSubmitBtn.textContent = "Search";
+    if (heroIcon) heroIcon.textContent = "🔍";
+    if (suggSearch) suggSearch.style.display = "flex";
+    if (suggAsk) suggAsk.style.display = "none";
+  }
+}
+
+function handleHeroSearchSubmit(event) {
+  if (event) event.preventDefault();
+  const heroInput = document.getElementById("hero-search-input");
+  const val = heroInput ? heroInput.value.trim() : "";
+  if (!val) return;
+
+  if (AppState.searchMode === "ask") {
+    triggerAskDealFinder(val);
+  } else {
+    triggerSearch(val);
+  }
+}
+
+function triggerAskDealFinder(rawQuery) {
+  const query = (rawQuery || "").trim();
+  if (!query) return;
+  const targetHash = `#/ask?q=${encodeURIComponent(query)}`;
+  if (window.location.hash === targetHash) {
+    showAskView(query);
+  } else {
+    window.location.hash = targetHash;
+  }
+}
+
+function showAskView(query) {
+  const vDash = document.getElementById("view-dashboard");
+  const vCat = document.getElementById("view-category");
+  const vCheck = document.getElementById("view-check");
+  const vComp = document.getElementById("view-compare");
+  const vAsk = document.getElementById("view-ask");
+
+  if (vDash) vDash.style.display = "none";
+  if (vCat) vCat.style.display = "none";
+  if (vCheck) vCheck.style.display = "none";
+  if (vComp) vComp.style.display = "none";
+  if (vAsk) vAsk.style.display = "block";
+
+  // Sync nav active link
+  document.querySelectorAll(".nav-link").forEach(l => l.classList.remove("active"));
+  const navAsk = document.getElementById("nav-link-ask");
+  if (navAsk) navAsk.classList.add("active");
+
+  const queryEl = document.getElementById("ask-header-query");
+  const breadcrumbEl = document.getElementById("ask-breadcrumb-query");
+  if (queryEl) queryEl.textContent = query ? `"${query}"` : "AI Shopping Assistant";
+  if (breadcrumbEl) breadcrumbEl.textContent = query || "Query";
+
+  window.scrollTo(0, 0);
+
+  if (query && query.trim()) {
+    executeAskDealFinder(query.trim());
+  } else {
+    const resultsContainer = document.getElementById("ask-results-container");
+    const loadingContainer = document.getElementById("ask-loading-container");
+    if (loadingContainer) loadingContainer.style.display = "none";
+    if (resultsContainer) {
+      resultsContainer.style.display = "block";
+      const productsGrid = document.getElementById("ask-products-grid");
+      if (productsGrid) {
+        productsGrid.innerHTML = renderEmptyState("Enter your shopping requirements above to get AI recommendations.");
+      }
+    }
+  }
+}
+
+async function executeAskDealFinder(query, isFollowUp = false) {
+  const loadingContainer = document.getElementById("ask-loading-container");
+  const resultsContainer = document.getElementById("ask-results-container");
+  const productsGrid = document.getElementById("ask-products-grid");
+  const alternativesGrid = document.getElementById("ask-alternatives-grid");
+  const alternativesSection = document.getElementById("ask-alternatives-section");
+  const badgeCount = document.getElementById("ask-badge-count");
+  const badgeProvider = document.getElementById("ask-badge-provider");
+  const providerPill = document.getElementById("ask-ai-provider-pill");
+
+  if (loadingContainer) loadingContainer.style.display = "block";
+  if (resultsContainer && !isFollowUp) resultsContainer.style.display = "none";
+
+  // Stepper Animation: 4 discrete steps
+  let currentStep = 1;
+  const setStepUI = (stepNum) => {
+    for (let i = 1; i <= 4; i++) {
+      const el = document.getElementById(`ask-step-${i}`);
+      if (el) {
+        if (i < stepNum) {
+          el.className = "ask-step-item done";
+        } else if (i === stepNum) {
+          el.className = "ask-step-item active";
+        } else {
+          el.className = "ask-step-item";
+        }
+      }
+    }
+  };
+  setStepUI(1);
+
+  if (AppState.askStepperTimer) clearInterval(AppState.askStepperTimer);
+  AppState.askStepperTimer = setInterval(() => {
+    if (currentStep < 4) {
+      currentStep++;
+      setStepUI(currentStep);
+    }
+  }, 1100);
+
+  try {
+    const payload = { query: query };
+    if (isFollowUp && AppState.askSessionId) {
+      payload.session_id = AppState.askSessionId;
+    }
+
+    const res = await fetchWithTimeout(`${API_BASE}/ask`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    }, 35000);
+
+    clearInterval(AppState.askStepperTimer);
+    AppState.askStepperTimer = null;
+    setStepUI(4);
+
+    if (!res.ok) {
+      throw new Error(`Ask DealFinder failed: HTTP ${res.status}`);
+    }
+
+    const data = await res.json();
+    AppState.askSessionId = data.session_id;
+
+    if (loadingContainer) loadingContainer.style.display = "none";
+    if (resultsContainer) resultsContainer.style.display = "block";
+
+    // 1. Update Header Badges
+    if (badgeCount) badgeCount.textContent = `${data.total_filtered || data.products.length} deals matched`;
+    if (badgeProvider) {
+      badgeProvider.textContent = data.provider_used ? `AI: ${data.provider_used}` : "AI Analysis";
+    }
+    if (providerPill) {
+      providerPill.textContent = data.provider_used ? `${data.provider_used} (${data.model_used || 'ready'})` : "AI Synthesis";
+    }
+
+    // 2. Render Requirements Pills
+    const reqPillsEl = document.getElementById("ask-requirements-pills");
+    if (reqPillsEl && data.requirements) {
+      const r = data.requirements;
+      const pills = [];
+      if (r.category) pills.push(`<span class="ask-req-pill">Category: <strong>${escapeHTML(r.category)}</strong></span>`);
+      if (r.budget_max) pills.push(`<span class="ask-req-pill">Budget: <strong>₹${Number(r.budget_max).toLocaleString('en-IN')}</strong></span>`);
+      if (r.required_specs) {
+        for (const [k, v] of Object.entries(r.required_specs)) {
+          pills.push(`<span class="ask-req-pill">${escapeHTML(k.toUpperCase())}: <strong>${escapeHTML(v)}</strong></span>`);
+        }
+      }
+      if (r.use_case && r.use_case.length > 0) {
+        pills.push(`<span class="ask-req-pill">Priority: <strong>${escapeHTML(r.use_case.join(", "))}</strong></span>`);
+      }
+      reqPillsEl.innerHTML = pills.join("") || `<span class="ask-req-pill">Broad search across top stores</span>`;
+    }
+
+    // 3. Render AI Analysis Panel
+    const aiSection = document.getElementById("ask-ai-section");
+    const aiSummaryEl = document.getElementById("ask-ai-summary");
+    const bestMatchEl = document.getElementById("ask-best-match-title");
+    const buyNowListEl = document.getElementById("ask-buy-now-list");
+    const waitListEl = document.getElementById("ask-wait-list");
+    const warningsBox = document.getElementById("ask-warnings-container");
+    const warningsListEl = document.getElementById("ask-warnings-list");
+    const reasoningEl = document.getElementById("ask-reasoning-text");
+
+    if (data.ai_analysis) {
+      if (aiSection) aiSection.style.display = "block";
+      if (aiSummaryEl) aiSummaryEl.textContent = data.ai_analysis.summary || "";
+      if (bestMatchEl) bestMatchEl.textContent = data.ai_analysis.best_match || "Top Matching Product";
+
+      if (buyNowListEl) {
+        const buyItems = data.ai_analysis.buy_now || [];
+        buyNowListEl.innerHTML = buyItems.length > 0
+          ? buyItems.map(item => `<li><strong>${escapeHTML(item)}</strong> — Strong value within target budget.</li>`).join("")
+          : `<li>Compare prices across stores below.</li>`;
+      }
+
+      if (waitListEl) {
+        const waitItems = data.ai_analysis.wait || [];
+        waitListEl.innerHTML = waitItems.length > 0
+          ? waitItems.map(item => `<li><strong>${escapeHTML(item)}</strong> — Potential price drop expected or higher list markup.</li>`).join("")
+          : `<li>No immediate wait warnings flagged.</li>`;
+      }
+
+      // Warnings
+      const allWarnings = (data.warnings || []).concat(data.ai_analysis.warnings || []);
+      if (warningsBox && warningsListEl) {
+        if (allWarnings.length > 0) {
+          warningsBox.style.display = "block";
+          warningsListEl.innerHTML = allWarnings.map(w => `<li>${escapeHTML(w)}</li>`).join("");
+        } else {
+          warningsBox.style.display = "none";
+        }
+      }
+
+      if (reasoningEl) reasoningEl.textContent = data.ai_analysis.reasoning || "Products analyzed against live market offerings.";
+    } else {
+      // Graceful AI degradation: results still shown!
+      if (aiSection) aiSection.style.display = "block";
+      if (aiSummaryEl) {
+        aiSummaryEl.innerHTML = `<span style="color: #b45309; font-weight: 600;">ℹ️ ${escapeHTML(data.ai_message || "AI trade-off analysis is temporarily unavailable, but your verified products are ready below.")}</span>`;
+      }
+      if (bestMatchEl && data.products && data.products.length > 0) {
+        bestMatchEl.textContent = data.products[0].name;
+      }
+      if (reasoningEl) {
+        reasoningEl.textContent = "Displaying verified retailer listings filtered and ranked deterministically by your budget and specs.";
+      }
+    }
+
+    // 4. Render Products Grid
+    if (productsGrid) {
+      if (data.products && data.products.length > 0) {
+        const cardItems = data.products.map(p => ({
+          title: p.name,
+          brand: p.brand || "",
+          price: p.price,
+          mrp: p.original_price,
+          discount_percent: p.discount_percent,
+          store: p.store,
+          store_url: p.url,
+          image_url: p.image_url,
+          deal_score: p.deal_score,
+          recommendation: p.price <= (data.requirements?.budget_max || 9999999) ? "BUY" : "CONSIDER",
+          confidence_level: "HIGH",
+          confidence_score: 85,
+          availability: p.availability || "in_stock",
+          last_checked: p.scraped_at || "Just now",
+          stores_compared: 1,
+          variant_key: p.variant_key || p.url,
+        }));
+        productsGrid.innerHTML = cardItems.map(renderDealCard).join("");
+      } else {
+        productsGrid.innerHTML = renderEmptyState("No live retailer products found satisfying all requirements. Try broadening your budget or criteria.");
+      }
+    }
+
+    // 5. Render Alternatives if available
+    if (alternativesGrid && alternativesSection) {
+      const alts = data.ai_analysis?.alternatives || [];
+      if (alts.length > 0) {
+        alternativesSection.style.display = "block";
+        alternativesGrid.innerHTML = alts.map(alt => `
+          <div class="deal-card" style="border-left: 3px solid #8b5cf6;">
+            <div class="deal-card-body">
+              <span class="deal-store-badge">${escapeHTML(alt.store || 'Alternative')}</span>
+              <h4 class="deal-title" style="margin-top: 8px;">${escapeHTML(alt.name || '')}</h4>
+              <div class="deal-pricing" style="margin: 10px 0;">
+                <span class="deal-current-price">₹${Number(alt.price || 0).toLocaleString('en-IN')}</span>
+              </div>
+              <p style="font-size: 12px; color: var(--text-secondary); line-height: 1.4;">${escapeHTML(alt.tradeoff || '')}</p>
+            </div>
+          </div>
+        `).join("");
+      } else {
+        alternativesSection.style.display = "none";
+      }
+    }
+
+    if (!isFollowUp) {
+      const topTarget = document.getElementById("view-ask");
+      if (topTarget) topTarget.scrollIntoView({ behavior: "smooth" });
+    }
+
+  } catch (err) {
+    clearInterval(AppState.askStepperTimer);
+    AppState.askStepperTimer = null;
+    if (loadingContainer) loadingContainer.style.display = "none";
+    if (resultsContainer) resultsContainer.style.display = "block";
+    console.error("Ask DealFinder error:", err);
+    if (productsGrid) {
+      productsGrid.innerHTML = renderEmptyState(
+        `Unable to reach DealFinder servers. Please check your connection and try again.`,
+        `executeAskDealFinder('${escapeHTML(query)}')`
+      );
+    }
+  }
+}
+
+function handleAskFollowUpSubmit(event) {
+  if (event) event.preventDefault();
+  const inputEl = document.getElementById("ask-followup-input");
+  const val = inputEl ? inputEl.value.trim() : "";
+  if (!val) return;
+  inputEl.value = "";
+  executeAskDealFinder(val, true);
 }
 
 // ==========================================================================
@@ -1058,7 +1408,11 @@ function initSearch() {
       }
       const val = (heroInput.value || "").trim();
       if (val.length < 2) return;
-      triggerSearch(val);
+      if (AppState.searchMode === "ask") {
+        triggerAskDealFinder(val);
+      } else {
+        triggerSearch(val);
+      }
     });
 
     // Keystrokes ONLY sync input values — NEVER trigger premature search or page transitions!

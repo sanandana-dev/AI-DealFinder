@@ -34,6 +34,7 @@
         <li><a href="#dashboard" class="nav-link active">Home</a></li>
         <li><a href="#section-categories" class="nav-link">Categories</a></li>
         <li><a href="#section-deals" class="nav-link">Top Deals</a></li>
+        <li><a href="#/ask" class="nav-link" id="nav-link-ask">🧠 Ask DealFinder</a></li>
         <li><a href="#section-deal-radar" class="nav-link">Deal Radar</a></li>
         <li><a href="javascript:void(0)" onclick="openWatchlistModal()" class="nav-link">Watchlist</a></li>
         <li><a href="#/compare" class="nav-link">Compare</a></li>
@@ -96,10 +97,20 @@
               </span>
             </div>
 
+            <!-- Mode Switch Tabs -->
+            <div class="search-mode-tabs">
+              <button type="button" id="tab-mode-search" class="search-mode-btn active" onclick="setSearchMode('search')">
+                <span>🔍</span> Instant Search
+              </button>
+              <button type="button" id="tab-mode-ask" class="search-mode-btn" onclick="setSearchMode('ask')">
+                <span>🧠</span> Ask DealFinder <span class="ai-badge-chip">AI Assistant</span>
+              </button>
+            </div>
+
             <!-- Large Search Input Bar -->
             <div class="hero-search-wrap">
-              <form id="hero-search-form" class="hero-search-box" onsubmit="event.preventDefault();">
-                <span class="hero-search-icon">🔍</span>
+              <form id="hero-search-form" class="hero-search-box" onsubmit="handleHeroSearchSubmit(event);">
+                <span id="hero-search-icon" class="hero-search-icon">🔍</span>
                 <input 
                   type="text" 
                   id="hero-search-input" 
@@ -108,17 +119,24 @@
                   autocomplete="off"
                 />
                 <button type="button" id="hero-cancel-search-btn" class="cancel-search-btn" style="display: none;" onclick="cancelActiveSearch()">✕ Cancel</button>
-                <button type="submit" class="hero-search-btn">Search</button>
+                <button type="submit" id="hero-search-submit-btn" class="hero-search-btn">Search</button>
               </form>
             </div>
 
             <!-- Suggestions Tags -->
-            <div class="hero-suggestions">
+            <div id="hero-suggestions-search" class="hero-suggestions">
               <span>Try:</span>
               <button type="button" class="suggestion-tag" onclick="triggerSearch('iPhone 16 128GB')">iPhone 16</button>
               <button type="button" class="suggestion-tag" onclick="triggerSearch('Gaming Laptop under 60000')">Gaming Laptop</button>
               <button type="button" class="suggestion-tag" onclick="triggerSearch('Sony WH-1000XM5')">Sony WH-1000XM5</button>
               <button type="button" class="suggestion-tag" onclick="triggerSearch('Mechanical Keyboard')">Mechanical Keyboard</button>
+            </div>
+
+            <div id="hero-suggestions-ask" class="hero-suggestions" style="display: none;">
+              <span>Ask AI:</span>
+              <button type="button" class="suggestion-tag ai-tag" onclick="triggerAskDealFinder('Find me a gaming laptop under ₹60,000 with 16GB RAM and a dedicated GPU')">Gaming laptop under 60k (16GB RAM, GPU)</button>
+              <button type="button" class="suggestion-tag ai-tag" onclick="triggerAskDealFinder('Find the best phone under ₹30,000 with a good camera and battery')">Best phone under 30k (camera + battery)</button>
+              <button type="button" class="suggestion-tag ai-tag" onclick="triggerAskDealFinder('I need a laptop for coding and AI/ML under ₹70,000')">Laptop for coding & AI/ML under 70k</button>
             </div>
           </div>
 
@@ -393,6 +411,167 @@
 
       <div id="compare-content-grid">
         <!-- Injected via app.js renderCompareView -->
+      </div>
+    </div>
+
+    <!-- ====================================================================
+         VIEW 5: ASK DEALFINDER (AI SHOPPING ASSISTANT) VIEW
+         ==================================================================== -->
+    <div id="view-ask" style="display: none; padding: 30px 0 60px 0;">
+      <!-- Breadcrumb Bar -->
+      <div class="category-breadcrumb-bar">
+        <div class="category-breadcrumbs">
+          <a href="#dashboard" onclick="navigateToDashboard()">Home</a> / 
+          <span>Ask DealFinder</span> / 
+          <span id="ask-breadcrumb-query">AI Assistant</span>
+        </div>
+        <button onclick="navigateToDashboard()" class="btn-back-dashboard">
+          ← Back to Dashboard
+        </button>
+      </div>
+
+      <!-- Ask Hero Banner -->
+      <div class="ask-header-card">
+        <div class="ask-header-content">
+          <div class="ask-header-badge">🧠 DealFinder AI Shopping Assistant</div>
+          <h1 id="ask-header-query" class="ask-header-title">"Find me a gaming laptop under ₹60,000"</h1>
+          <p class="ask-header-desc">
+            Natural-language requirements parsed, cross-referenced with live store scrapers, and analyzed for authentic value.
+          </p>
+          <div class="ask-header-meta">
+            <span id="ask-badge-status" class="ask-meta-pill pill-green">Live Scraper Verified</span>
+            <span id="ask-badge-count" class="ask-meta-pill">0 deals matched</span>
+            <span id="ask-badge-provider" class="ask-meta-pill pill-purple">AI Powered</span>
+          </div>
+        </div>
+      </div>
+
+      <!-- Animated Progress Stepper -->
+      <div id="ask-loading-container" class="ask-loading-wrapper" style="display: none;">
+        <div class="ask-spinner-ring"></div>
+        <div class="ask-stepper">
+          <div id="ask-step-1" class="ask-step-item active">
+            <span class="step-num">🔎</span>
+            <span class="step-text">Understanding your requirements...</span>
+          </div>
+          <div id="ask-step-2" class="ask-step-item">
+            <span class="step-num">🌐</span>
+            <span class="step-text">Searching stores across India...</span>
+          </div>
+          <div id="ask-step-3" class="ask-step-item">
+            <span class="step-num">📦</span>
+            <span class="step-text">Finding matching products...</span>
+          </div>
+          <div id="ask-step-4" class="ask-step-item">
+            <span class="step-num">🧠</span>
+            <span class="step-text">Analyzing deals & trade-offs...</span>
+          </div>
+        </div>
+      </div>
+
+      <!-- Results Container (Visible after fetch) -->
+      <div id="ask-results-container" style="display: none;">
+        
+        <!-- Extracted Requirements Card -->
+        <div id="ask-requirements-box" class="ask-req-box">
+          <h3 class="ask-req-title">📋 Extracted Requirements</h3>
+          <div id="ask-requirements-pills" class="ask-req-pills"></div>
+        </div>
+
+        <!-- AI Analysis Section -->
+        <div id="ask-ai-section" class="ask-ai-panel">
+          <div class="ask-ai-header">
+            <div style="display: flex; align-items: center; gap: 8px;">
+              <span style="font-size: 20px;">🧠</span>
+              <h3 class="ask-ai-title">DealFinder AI Analysis & Trade-Offs</h3>
+            </div>
+            <span id="ask-ai-provider-pill" class="ai-provider-pill">OpenAI / Gemini</span>
+          </div>
+
+          <div id="ask-ai-summary" class="ask-ai-summary-text"></div>
+
+          <!-- Best Match Callout Box -->
+          <div id="ask-best-match-box" class="ask-best-match-banner">
+            <div class="best-match-icon">🏆</div>
+            <div>
+              <div class="best-match-label">TOP RECOMMENDATION</div>
+              <div id="ask-best-match-title" class="best-match-title">Product Name</div>
+            </div>
+          </div>
+
+          <!-- Buy Now vs Wait Guideline Cards -->
+          <div class="ask-guidance-grid">
+            <div class="guidance-card guidance-buy">
+              <div class="guidance-card-header">⚡ Buy Now</div>
+              <ul id="ask-buy-now-list" class="guidance-list"></ul>
+            </div>
+            <div class="guidance-card guidance-wait">
+              <div class="guidance-card-header">⏳ Consider Waiting</div>
+              <ul id="ask-wait-list" class="guidance-list"></ul>
+            </div>
+          </div>
+
+          <!-- Tradeoffs / Warnings -->
+          <div id="ask-warnings-container" class="ask-warnings-box" style="display: none;">
+            <div class="warnings-header">⚠️ Things to Keep in Mind:</div>
+            <ul id="ask-warnings-list" class="warnings-list"></ul>
+          </div>
+
+          <!-- Deep Reasoning -->
+          <div class="ask-reasoning-box">
+            <div class="reasoning-header">💡 Detailed Buying Rationale:</div>
+            <p id="ask-reasoning-text" class="reasoning-text"></p>
+          </div>
+        </div>
+
+        <!-- Products List Section -->
+        <div class="section-header" style="margin-top: 36px;">
+          <div>
+            <h2 class="section-title">Verified Matching Deals</h2>
+            <p style="font-size: 13px; color: var(--text-muted); margin-top: 4px;">
+              Direct retailer offers filtered by your budget and specs, scored with empirical price distributions.
+            </p>
+          </div>
+        </div>
+
+        <div id="ask-products-grid" class="deals-grid">
+          <!-- Dynamic product cards -->
+        </div>
+
+        <!-- Alternatives Section -->
+        <div id="ask-alternatives-section" style="display: none; margin-top: 40px;">
+          <div class="section-header">
+            <div>
+              <h2 class="section-title">⚡ Worth-Considering Alternatives</h2>
+              <p style="font-size: 13px; color: var(--text-muted); margin-top: 4px;">
+                Products offering superior specs or value slightly outside your primary constraints.
+              </p>
+            </div>
+          </div>
+          <div id="ask-alternatives-grid" class="deals-grid">
+            <!-- Dynamic alternatives cards -->
+          </div>
+        </div>
+
+        <!-- Conversation Follow-Up Bar -->
+        <div class="ask-followup-wrap">
+          <div class="ask-followup-card">
+            <div class="ask-followup-header">
+              <span>💬</span> Have a follow-up question about these products?
+            </div>
+            <form id="ask-followup-form" class="ask-followup-form" onsubmit="handleAskFollowUpSubmit(event);">
+              <input 
+                type="text" 
+                id="ask-followup-input" 
+                class="ask-followup-input" 
+                placeholder="Ask e.g. 'Which one has the best battery life?' or 'Are any of these good for video editing?'..." 
+                autocomplete="off"
+              />
+              <button type="submit" id="ask-followup-btn" class="ask-followup-btn">Ask</button>
+            </form>
+          </div>
+        </div>
+
       </div>
     </div>
 
