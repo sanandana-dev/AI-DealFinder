@@ -2000,6 +2000,24 @@ button, input, select {
   color: #701a75;
 }
 
+.ask-best-match-banner .ask-meta-pill {
+  background: rgba(0, 0, 0, 0.04);
+  color: #1e293b;
+  border: 1px solid rgba(0, 0, 0, 0.08);
+}
+
+.ask-best-match-banner .ask-meta-pill.pill-green {
+  background: rgba(16, 185, 129, 0.15);
+  color: #047857;
+  border-color: rgba(16, 185, 129, 0.35);
+}
+
+.ask-best-match-banner .ask-meta-pill.pill-purple {
+  background: rgba(168, 85, 247, 0.15);
+  color: #7e22ce;
+  border-color: rgba(168, 85, 247, 0.35);
+}
+
 /* Guidance Cards */
 .ask-guidance-grid {
   display: grid;

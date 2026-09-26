@@ -49,15 +49,21 @@ _RANGE_BUDGET_RE = re.compile(
     re.IGNORECASE,
 )
 
-# Under / Below / Less than / <= / within / sub / max
+# Under / Below / Less than / <= / within / sub / max / budget is / upto
 _UNDER_BUDGET_RE = re.compile(
-    r"\b(?:under|below|less\s+than|within|budget\s+of|budget|sub|max|<=?)\s*(?:rs\.?|inr|₹)?\s*(\d+(?:,\d+)*(?:\.\d+)?)\s*(k|lakh|lac)?\b",
+    r"\b(?:under|below|less\s+than|within|upto|up\s+to|budget\s+is|budget\s*[:=]|budget\s+of|budget|sub|max|around|approx|approx\.)\s*(?:rs\.?|inr|₹)?\s*(\d+(?:,\d+)*(?:\.\d+)?)\s*(k|lakh|lac)?\s*(?:rs\.?|inr|₹|rupees)?\b",
+    re.IGNORECASE,
+)
+
+# Reverse budget expression: "25000 rs budget", "25k budget"
+_REVERSE_BUDGET_RE = re.compile(
+    r"\b(?:rs\.?|inr|₹)?\s*(\d+(?:,\d+)*(?:\.\d+)?)\s*(k|lakh|lac)?\s*(?:rs\.?|inr|₹|rupees)?\s+budget\b",
     re.IGNORECASE,
 )
 
 # Above / Over / Greater than / >= / from / min
 _ABOVE_BUDGET_RE = re.compile(
-    r"\b(?:above|over|greater\s+than|from|min|>=?)\s*(?:rs\.?|inr|₹)?\s*(\d+(?:,\d+)*(?:\.\d+)?)\s*(k|lakh|lac)?\b",
+    r"\b(?:above|over|greater\s+than|from|min|>=?)\s*(?:rs\.?|inr|₹)?\s*(\d+(?:,\d+)*(?:\.\d+)?)\s*(k|lakh|lac)?\s*(?:rs\.?|inr|₹|rupees)?\b",
     re.IGNORECASE,
 )
 
@@ -159,11 +165,17 @@ def parse_shopping_query_rule_based(raw_query: str) -> ParsedShoppingIntent:
         # Remove matched range from clean_query
         clean = clean[:m_range.start()] + " " + clean[m_range.end():]
 
-    # 2. Check Under / Max Budget (e.g., "under 60000", "under 60k")
+    # 2. Check Under / Max Budget (e.g., "under 60000", "under 60k", "budget is 25000 rs")
     m_under = _UNDER_BUDGET_RE.search(clean)
     if m_under:
         budget_max = _parse_amount(m_under.group(1), m_under.group(2))
         clean = clean[:m_under.start()] + " " + clean[m_under.end():]
+
+    # 2b. Check Reverse Budget (e.g., "25000 rs budget", "25k budget")
+    m_rev = _REVERSE_BUDGET_RE.search(clean)
+    if m_rev and budget_max is None:
+        budget_max = _parse_amount(m_rev.group(1), m_rev.group(2))
+        clean = clean[:m_rev.start()] + " " + clean[m_rev.end():]
 
     # 3. Check Above / Min Budget (e.g., "above 20000", "above 20k")
     m_above = _ABOVE_BUDGET_RE.search(clean)
@@ -174,7 +186,7 @@ def parse_shopping_query_rule_based(raw_query: str) -> ParsedShoppingIntent:
     # Sanitize clean query
     clean = re.sub(r"\s+", " ", clean).strip()
     # Strip lingering trailing prepositions if budget was at the end
-    clean = re.sub(r"\s+(?:for|with|in|under|below|between|from|around)$", "", clean, flags=re.IGNORECASE).strip()
+    clean = re.sub(r"\s+(?:for|with|in|under|below|between|from|around|my|is)$", "", clean, flags=re.IGNORECASE).strip()
 
     # If all tokens were stripped, preserve original query
     if not clean:

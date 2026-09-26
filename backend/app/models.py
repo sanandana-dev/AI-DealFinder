@@ -103,6 +103,7 @@ class NormalizedSpecs(BaseModel):
     condition: Optional[str] = None
     generation: Optional[str] = None
     bundle: Optional[str] = None
+    product_type: Optional[str] = None
 
     def variant_key(self) -> str:
         parts = [
@@ -115,6 +116,7 @@ class NormalizedSpecs(BaseModel):
             (self.cpu or "none").lower().strip(),
             (self.generation or "none").lower().strip(),
             (self.bundle or "none").lower().strip(),
+            (self.product_type or "none").lower().strip(),
         ]
         return "|".join(parts)
 
@@ -223,6 +225,9 @@ class ScoredOffer(BaseModel):
     evidence: Optional[Dict[str, Any]] = None
     summary_rationale: Optional[str] = None
     empirical_deal_score: Optional[int] = None
+    requirement_match_score: Optional[float] = None
+    deal_quality_score: Optional[float] = None
+    value_score: Optional[float] = None
 
 
 class VariantResult(BaseModel):
@@ -237,6 +242,9 @@ class VariantResult(BaseModel):
 
     total_offers: int
     sources_checked: int
+    requirement_match_score: Optional[float] = None
+    deal_quality_score: Optional[float] = None
+    value_score: Optional[float] = None
 
 
 class ParsedIntent(BaseModel):
@@ -250,6 +258,10 @@ class ParsedIntent(BaseModel):
     min_price: Optional[float] = None
     required_specs: Dict[str, str] = Field(default_factory=dict)  # storage/ram/gpu/screen
     keywords: List[str] = Field(default_factory=list)
+    requested_product_type: Optional[str] = None
+    accessory_allowed: bool = False
+    primary_requirement: Optional[str] = None
+    secondary_requirements: List[str] = Field(default_factory=list)
 
 
 class UnifiedProductOffer(BaseModel):
@@ -307,6 +319,9 @@ class UnifiedProductItem(BaseModel):
     verified_discount_basis: Optional[str] = None
     cheapest_elsewhere_savings: Optional[float] = None
     cheapest_elsewhere_store: Optional[str] = None
+    requirement_match_score: Optional[float] = None
+    deal_quality_score: Optional[float] = None
+    value_score: Optional[float] = None
 
 
 class SearchResponse(BaseModel):

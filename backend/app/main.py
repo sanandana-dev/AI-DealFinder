@@ -37,6 +37,11 @@ app = FastAPI(
 @app.on_event("startup")
 async def _startup():
     db.init_db()
+    if not settings.admin_api_key:
+        logger.warning(
+            "[SECURITY] settings.admin_api_key is unset. Admin endpoints (/api/v1/admin/*) "
+            "are running in open/development mode. Configure ADMIN_API_KEY in production."
+        )
     if settings.is_scheduler_enabled:
         if getattr(app.state, "scheduler", None) is None:
             bot_or_none = None
@@ -68,19 +73,47 @@ async def _shutdown():
         import app.services.scheduler as scheduler_module
         scheduler_module._scheduler_instance = None
 
-origins = [
-    "https://isroot.in",
-    "https://www.isroot.in",
-    "http://localhost:3000",
-    "http://localhost:8000",
-    "http://localhost:5500",
-    "http://127.0.0.1:8000",
-    "http://127.0.0.1:5500",
-]
+import threading
+import time
+from collections import defaultdict
+
+_rate_limit_lock = threading.Lock()
+_search_request_timestamps: dict[str, list[float]] = defaultdict(list)
+
+
+def check_search_rate_limit(request: Request):
+    limit = settings.search_rate_limit_per_minute
+    if limit <= 0:
+        return
+    client_ip = request.client.host if request.client else "unknown"
+    now = time.time()
+    cutoff = now - 60.0
+
+    with _rate_limit_lock:
+        timestamps = [ts for ts in _search_request_timestamps[client_ip] if ts > cutoff]
+        if len(timestamps) >= limit:
+            raise HTTPException(
+                status_code=429,
+                detail=f"Rate limit exceeded: maximum {limit} searches per minute. Please retry shortly.",
+                headers={"Retry-After": "60"},
+            )
+        timestamps.append(now)
+        _search_request_timestamps[client_ip] = timestamps
+
+
+def require_admin_key(
+    x_admin_key: Optional[str] = Header(None, alias="X-Admin-Key"),
+):
+    if not settings.admin_api_key:
+        return True
+    if not x_admin_key or x_admin_key != settings.admin_api_key:
+        raise HTTPException(status_code=403, detail="Forbidden: Invalid or missing admin API key")
+    return True
+
 
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=origins,
+    allow_origins=settings.cors_origins_list,
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
@@ -194,6 +227,7 @@ async def get_search_job(job_id: str):
 @app.get("/api/v1/search", response_model=SearchResponse)
 @app.get("/api/search", response_model=SearchResponse)
 async def search(
+    request: Request,
     q: str = Query(..., min_length=2, description="Natural language search query"),
     category: Optional[str] = Query(None, description="Optional primary category slug filter"),
     subcategory: Optional[str] = Query(None, description="Optional subcategory slug filter"),
@@ -203,6 +237,7 @@ async def search(
     min_deal_score: Optional[float] = None,
     sort_by: str = Query("deal_score_desc", pattern="^(deal_score_desc|price_asc|freshness_desc)$"),
 ):
+    check_search_rate_limit(request)
     try:
         is_custom_fallback = run_search_with_fallback is not _orchestrator_search_fallback
 
@@ -877,23 +912,23 @@ def get_source_health_public():
 # Admin & Health Endpoints
 # ==========================================
 
-@app.get("/api/v1/admin/dashboard")
+@app.get("/api/v1/admin/dashboard", dependencies=[Depends(require_admin_key)])
 def admin_dashboard():
     return db.get_admin_dashboard_stats()
 
 
-@app.get("/api/v1/admin/source-health")
+@app.get("/api/v1/admin/source-health", dependencies=[Depends(require_admin_key)])
 async def source_health_all():
     rows = db.get_source_health_all()
     return {"sources": [dict(r) for r in rows]}
 
 
-@app.get("/api/v1/admin/deals-today")
+@app.get("/api/v1/admin/deals-today", dependencies=[Depends(require_admin_key)])
 def admin_deals_today():
     return db.get_deal_stats_today()
 
 
-@app.get("/api/v1/admin/store-health")
+@app.get("/api/v1/admin/store-health", dependencies=[Depends(require_admin_key)])
 async def store_health():
     adapters = real_adapters()
     health = []
@@ -910,7 +945,7 @@ async def store_health():
     return {"stores": health, "checked_at": datetime.now(timezone.utc).isoformat()}
 
 
-@app.get("/api/v1/admin/purge-mock-data")
+@app.get("/api/v1/admin/purge-mock-data", dependencies=[Depends(require_admin_key)])
 def purge_mock_data():
     """Manually purge any remaining mock/test URLs from the database.
 
@@ -925,12 +960,12 @@ def purge_mock_data():
     }
 
 
-@app.get("/api/v1/admin/image-stats")
+@app.get("/api/v1/admin/image-stats", dependencies=[Depends(require_admin_key)])
 def admin_image_stats():
     return db.get_deal_image_stats()
 
 
-@app.post("/api/v1/admin/backfill-images")
+@app.post("/api/v1/admin/backfill-images", dependencies=[Depends(require_admin_key)])
 async def admin_backfill_images(batch_size: int = Query(50, ge=1, le=200)):
     from .services.image_extractor import backfill_deals_images
     result = await backfill_deals_images(batch_size=batch_size)

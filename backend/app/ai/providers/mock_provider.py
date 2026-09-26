@@ -1,5 +1,6 @@
 """
 Mock AI Provider implementation for offline execution, fallback tier, and deterministic unit tests.
+Strictly prohibited from serving production requests when AI_TEST_MODE=false.
 """
 from __future__ import annotations
 
@@ -10,6 +11,7 @@ import re
 import time
 from typing import Any, Dict, List, Optional
 
+from ...config import settings
 from ..base import (
     AIErrorCategory,
     AIProviderException,
@@ -25,6 +27,7 @@ class MockAIProvider(BaseAIProvider):
     High-fidelity mock provider.
     Evaluates structured product inputs and synthesizes authentic analysis JSON.
     Can be dynamically rigged during automated tests to simulate specific status codes or delays.
+    Strictly restricted when AI_TEST_MODE=false.
     """
 
     def __init__(
@@ -35,14 +38,18 @@ class MockAIProvider(BaseAIProvider):
         simulated_status_code: Optional[int] = None,
         simulated_delay_seconds: float = 0.0,
         simulated_invalid_json: bool = False,
+        force_enabled: bool = False,
     ) -> None:
         super().__init__("mock", model_name, api_key, timeout_seconds)
         self.simulated_status_code = simulated_status_code
         self.simulated_delay_seconds = simulated_delay_seconds
         self.simulated_invalid_json = simulated_invalid_json
+        self.force_enabled = force_enabled
 
     def is_configured(self) -> bool:
-        return True
+        # Mock provider is only available when explicitly in test mode or force enabled for a unit test
+        test_mode = getattr(settings, "ai_test_mode", False)
+        return bool(self.force_enabled or test_mode)
 
     async def generate(
         self,
@@ -52,25 +59,35 @@ class MockAIProvider(BaseAIProvider):
     ) -> AIProviderResponse:
         start_time = time.perf_counter()
 
+        if not self.is_configured():
+            raise AIProviderException(
+                "Mock AI provider is strictly disabled when AI_TEST_MODE=false.",
+                category=AIErrorCategory.PERMISSION_ERROR,
+                status_code=403,
+                provider=self.provider_name,
+                model=self.model_name,
+                retryable=False,
+            )
+
         if self.simulated_delay_seconds > 0:
             await asyncio.sleep(self.simulated_delay_seconds)
 
         # Simulate specific failure mode if rigged for testing
         if self.simulated_status_code is not None and self.simulated_status_code != 200:
             if self.simulated_status_code == 401:
-                raise AIProviderException("Mock Auth Failure", AIErrorCategory.AUTH_ERROR, 401, self.provider_name, self.model_name)
+                raise AIProviderException("Mock Auth Failure", AIErrorCategory.AUTH_ERROR, 401, self.provider_name, self.model_name, retryable=False)
             elif self.simulated_status_code == 403:
-                raise AIProviderException("Mock Permission Denied", AIErrorCategory.PERMISSION_ERROR, 403, self.provider_name, self.model_name)
+                raise AIProviderException("Mock Permission Denied", AIErrorCategory.PERMISSION_ERROR, 403, self.provider_name, self.model_name, retryable=False)
             elif self.simulated_status_code == 404:
-                raise AIProviderException("Mock Model Not Found", AIErrorCategory.NOT_FOUND, 404, self.provider_name, self.model_name)
+                raise AIProviderException("Mock Model Not Found", AIErrorCategory.NOT_FOUND, 404, self.provider_name, self.model_name, retryable=False)
             elif self.simulated_status_code == 408:
-                raise AIProviderException("Mock Timeout", AIErrorCategory.TIMEOUT, 408, self.provider_name, self.model_name)
+                raise AIProviderException("Mock Timeout", AIErrorCategory.TIMEOUT, 408, self.provider_name, self.model_name, retryable=True)
             elif self.simulated_status_code == 429:
-                raise AIProviderException("Mock Rate Limit Exceeded", AIErrorCategory.RATE_LIMIT, 429, self.provider_name, self.model_name)
+                raise AIProviderException("Mock Rate Limit Exceeded", AIErrorCategory.RATE_LIMIT, 429, self.provider_name, self.model_name, retryable=False)
             elif self.simulated_status_code == 500:
-                raise AIProviderException("Mock Internal Server Error", AIErrorCategory.SERVER_ERROR, 500, self.provider_name, self.model_name)
+                raise AIProviderException("Mock Internal Server Error", AIErrorCategory.SERVER_ERROR, 500, self.provider_name, self.model_name, retryable=True)
             elif self.simulated_status_code in (502, 503, 504):
-                raise AIProviderException("Mock Provider Unavailable", AIErrorCategory.UNAVAILABLE, self.simulated_status_code, self.provider_name, self.model_name)
+                raise AIProviderException("Mock Provider Unavailable", AIErrorCategory.UNAVAILABLE, self.simulated_status_code, self.provider_name, self.model_name, retryable=True)
 
         if self.simulated_invalid_json:
             return AIProviderResponse(
@@ -90,7 +107,6 @@ class MockAIProvider(BaseAIProvider):
         # Attempt to discover products in user prompt JSON
         products = []
         try:
-            # Look for JSON block in the prompt
             json_match = re.search(r"(\{.*\"products\"\s*:\s*\[.*\]\s*\})", user_text, re.DOTALL)
             if json_match:
                 parsed_prompt = json.loads(json_match.group(1))

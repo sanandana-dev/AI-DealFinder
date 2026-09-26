@@ -1,0 +1,315 @@
+"""
+Product taxonomy and classification engine for DealFinder.
+Defines canonical product types, accessories vs devices, and deterministic
+keyword/regex rules for classifying offers and search queries.
+"""
+from __future__ import annotations
+
+import re
+from enum import Enum
+from typing import Optional, Set, Tuple
+
+
+class ProductType(str, Enum):
+    # Devices
+    SMARTPHONE = "smartphone"
+    TABLET = "tablet"
+    LAPTOP = "laptop"
+    DESKTOP = "desktop"
+    MONITOR = "monitor"
+    TV = "tv"
+    SMARTWATCH = "smartwatch"
+    EARBUDS = "earbuds"
+    HEADPHONES = "headphones"
+    CAMERA = "camera"
+    GAMING_CONSOLE = "gaming_console"
+
+    # Accessories
+    MOBILE_CASE = "mobile_case"
+    MOBILE_COVER = "mobile_cover"
+    SCREEN_PROTECTOR = "screen_protector"
+    CAMERA_LENS_PROTECTOR = "camera_lens_protector"
+    CHARGER = "charger"
+    CABLE = "cable"
+    POWER_BANK = "power_bank"
+    PHONE_HOLDER = "phone_holder"
+    REPLACEMENT_PART = "replacement_part"
+    OTHER_ACCESSORY = "other_accessory"
+
+
+DEVICE_PRODUCT_TYPES: Set[str] = {
+    ProductType.SMARTPHONE.value,
+    ProductType.TABLET.value,
+    ProductType.LAPTOP.value,
+    ProductType.DESKTOP.value,
+    ProductType.MONITOR.value,
+    ProductType.TV.value,
+    ProductType.SMARTWATCH.value,
+    ProductType.EARBUDS.value,
+    ProductType.HEADPHONES.value,
+    ProductType.CAMERA.value,
+    ProductType.GAMING_CONSOLE.value,
+}
+
+ACCESSORY_PRODUCT_TYPES: Set[str] = {
+    ProductType.MOBILE_CASE.value,
+    ProductType.MOBILE_COVER.value,
+    ProductType.SCREEN_PROTECTOR.value,
+    ProductType.CAMERA_LENS_PROTECTOR.value,
+    ProductType.CHARGER.value,
+    ProductType.CABLE.value,
+    ProductType.POWER_BANK.value,
+    ProductType.PHONE_HOLDER.value,
+    ProductType.REPLACEMENT_PART.value,
+    ProductType.OTHER_ACCESSORY.value,
+}
+
+
+def is_accessory(product_type: Optional[str]) -> bool:
+    """Check if a product_type belongs to the accessory category."""
+    if not product_type:
+        return False
+    return product_type in ACCESSORY_PRODUCT_TYPES or "accessory" in product_type or "protector" in product_type or "case" in product_type or "cover" in product_type
+
+
+# ── Accessory Patterns ────────────────────────────────────────────────────────
+
+_CAMERA_LENS_PROTECTOR_RE = re.compile(
+    r"\b(lens\s*(?:ring\s*)?guard|lens\s*protector|camera\s*(?:lens\s*)?protector|"
+    r"camera\s*(?:lens\s*)?glass|lens\s*film|camera\s*(?:ring\s*)?guard|camera\s*ring|"
+    r"camera\s*lens\s*ring|camera\s*shield)\b",
+    re.I,
+)
+
+_SCREEN_PROTECTOR_RE = re.compile(
+    r"\b(tempered\s*glass|screen\s*protector|screen\s*guard|edge-to-edge\s*glass|"
+    r"matte\s*membrane|privacy\s*(?:screen|glass)|display\s*guard|9h\s*glass|"
+    r"front\s*membrane|gorilla\s*glass\s*protector)\b",
+    re.I,
+)
+
+_MOBILE_CASE_RE = re.compile(
+    r"\b(back\s*cover|back\s*case|phone\s*case|mobile\s*case|protective\s*case|"
+    r"bumper\s*case|flip\s*cover|leather\s*case|silicon[e]?\s*cover|silicon[e]?\s*case|"
+    r"silicon[e]?\s*case\s*cover|case\s*cover|phone\s*cover|mobile\s*cover|pouch|sleeve\s*case|skin\s*wrap|"
+    r"hard\s*case|armor\s*case|clear\s*case|rugged\s*case|shockproof\s*case|"
+    r"tpu\s*(?:case|cover)|matte\s*(?:case|cover)|magnetic\s*(?:case|cover)|"
+    r"transparent\s*(?:case|cover)|wallet\s*(?:case|cover)|kickstand\s*(?:case|cover)|"
+    r"(?:case|cover)\s+(?:for|compatible\s+with))\b",
+    re.I,
+)
+
+_CHARGER_RE = re.compile(
+    r"\b(wall\s*charger|power\s*adapter|fast\s*charger|charging\s*brick|gan\s*charger|"
+    r"car\s*charger|wireless\s*charging\s*pad|charger\s*adapter|\d+w\s*charger|"
+    r"supervooc\s*charger|warp\s*charger|dash\s*charger|pd\s*charger)\b",
+    re.I,
+)
+
+_CABLE_RE = re.compile(
+    r"\b(type[- ]?c\s*cable|lightning\s*cable|usb\s*cable|charging\s*cable|data\s*cable|"
+    r"aux\s*cable|hdmi\s*cable|otg\s*cable|thunderbolt\s*cable)\b",
+    re.I,
+)
+
+_POWER_BANK_RE = re.compile(
+    r"\b(power\s*bank|portable\s*charger|battery\s*pack|external\s*battery)\b",
+    re.I,
+)
+
+_PHONE_HOLDER_RE = re.compile(
+    r"\b(car\s*mount|phone\s*holder|mobile\s*holder|phone\s*stand|mobile\s*stand|"
+    r"ring\s*holder|mobile\s*tripod|gimbal|selfie\s*stick|grip\s*holder)\b",
+    re.I,
+)
+
+_REPLACEMENT_PART_RE = re.compile(
+    r"\b(digitizer|touch\s*screen\s*glass|replacement\s*screen|replacement\s*battery|"
+    r"spare\s*part|middle\s*frame|motherboard|sub\s*board|camera\s*module|"
+    r"display\s*assembly|flex\s*cable|charging\s*port\s*board)\b",
+    re.I,
+)
+
+_OTHER_ACCESSORY_RE = re.compile(
+    r"\b(watch\s*strap|band\s*strap|stylus\s*pen|keyboard\s*cover|laptop\s*skin|"
+    r"laptop\s*bag|laptop\s*sleeve|ear\s*tips|cooling\s*pad|dust\s*plug|"
+    r"screen\s*cleaning|cable\s*protector|keychain)\b",
+    re.I,
+)
+
+
+# ── Device Patterns ───────────────────────────────────────────────────────────
+
+_SMARTPHONE_RE = re.compile(
+    r"\b(smartphone|mobile|phone|android|iphone|galaxy\s*[msa]\d+|galaxy\s*s\d+|"
+    r"galaxy\s*z\s*(?:flip|fold)|oneplus\s*(?:nord|\d+)|redmi|realme|iqoo|poco|"
+    r"pixel\s*\d+|motorola\s*(?:edge|g\d+|e\d+)|moto\s*g\d+|infinix|oppo|vivo|"
+    r"xiaomi|nokia|nothing\s*phone|lava\s*(?:blaze|agni)|tecno\s*(?:camon|pova|spark))\b",
+    re.I,
+)
+
+_LAPTOP_RE = re.compile(
+    r"\b(laptop|notebook|ultrabook|macbook|chromebook|ideapad|thinkpad|vivobook|"
+    r"zenbook|tuf\s*gaming|legion|loq|omen|victus|pavilion|inspiron|vostro|aspire|"
+    r"predator|surface\s*laptop|galaxy\s*book|expertbook|predator\s*helios)\b",
+    re.I,
+)
+
+_TABLET_RE = re.compile(
+    r"\b(tablet|ipad|galaxy\s*tab|lenovo\s*tab|pad\s*\d|xiaomi\s*pad|redmi\s*pad|"
+    r"realme\s*pad|oneplus\s*pad|honor\s*pad)\b",
+    re.I,
+)
+
+_SMARTWATCH_RE = re.compile(
+    r"\b(smartwatch|smart\s*watch|fitness\s*tracker|apple\s*watch|galaxy\s*watch|"
+    r"noise\s*colorfit|boat\s*wave|fire-boltt|amazfit)\b",
+    re.I,
+)
+
+_EARBUDS_RE = re.compile(
+    r"\b(earbuds|tws|airpods|galaxy\s*buds|true\s*wireless|in-ear\s*earphone|neckband|"
+    r"wireless\s*earphones|airpods\s*pro)\b",
+    re.I,
+)
+
+_HEADPHONES_RE = re.compile(
+    r"\b(headphones|headset|over-ear|on-ear|wh-?1000\w*)\b",
+    re.I,
+)
+
+_MONITOR_RE = re.compile(
+    r"\b(monitor|gaming\s*monitor|ultrawide\s*monitor)\b",
+    re.I,
+)
+
+_TV_RE = re.compile(
+    r"\b(television|smart\s*tv|oled\s*tv|qled\s*tv|4k\s*tv|uhd\s*tv|\b\d{2}\s*inch\s*tv\b)\b",
+    re.I,
+)
+
+_GAMING_CONSOLE_RE = re.compile(
+    r"\b(playstation|ps5|ps4|xbox\s*(?:series\s*[xs]|one)|nintendo\s*switch)\b",
+    re.I,
+)
+
+_CAMERA_RE = re.compile(
+    r"\b(dslr|mirrorless\s*camera|digital\s*camera|action\s*camera|gopro|"
+    r"canon\s*eos|nikon\s*z|sony\s*alpha)\b",
+    re.I,
+)
+
+
+def classify_product_type(title: str, price: Optional[float] = None) -> Optional[str]:
+    """
+    Infer product_type from an offer's title and price.
+    Follows conservative philosophy: returns None when uncertain, never guesses.
+    """
+    if not title:
+        return None
+    t = title.strip().lower()
+
+    # 1. High-confidence accessory detection first
+    # (An offer titled 'OnePlus Nord Camera Lens Guard' has 'OnePlus Nord' but is an accessory)
+    if _CAMERA_LENS_PROTECTOR_RE.search(t):
+        return ProductType.CAMERA_LENS_PROTECTOR.value
+    if _SCREEN_PROTECTOR_RE.search(t):
+        return ProductType.SCREEN_PROTECTOR.value
+    if _MOBILE_CASE_RE.search(t):
+        return ProductType.MOBILE_CASE.value
+    if _CHARGER_RE.search(t):
+        return ProductType.CHARGER.value
+    if _CABLE_RE.search(t):
+        return ProductType.CABLE.value
+    if _POWER_BANK_RE.search(t):
+        return ProductType.POWER_BANK.value
+    if _PHONE_HOLDER_RE.search(t):
+        return ProductType.PHONE_HOLDER.value
+    if _REPLACEMENT_PART_RE.search(t):
+        return ProductType.REPLACEMENT_PART.value
+    if _OTHER_ACCESSORY_RE.search(t):
+        return ProductType.OTHER_ACCESSORY.value
+
+    # Accessory price heuristic for ambiguous accessory terms
+    if price is not None and price < 1000:
+        if any(w in t for w in ("guard", "protector", "cover", "case", "ring", "film", "strap", "cable", "skin", "adapter")):
+            return ProductType.OTHER_ACCESSORY.value
+
+    # 2. Canonical device classification
+    if _LAPTOP_RE.search(t):
+        return ProductType.LAPTOP.value
+    if _TABLET_RE.search(t):
+        return ProductType.TABLET.value
+    if _SMARTWATCH_RE.search(t):
+        return ProductType.SMARTWATCH.value
+    if _EARBUDS_RE.search(t):
+        return ProductType.EARBUDS.value
+    if _HEADPHONES_RE.search(t):
+        return ProductType.HEADPHONES.value
+    if _TV_RE.search(t):
+        return ProductType.TV.value
+    if _MONITOR_RE.search(t):
+        return ProductType.MONITOR.value
+    if _GAMING_CONSOLE_RE.search(t):
+        return ProductType.GAMING_CONSOLE.value
+    if _CAMERA_RE.search(t):
+        return ProductType.CAMERA.value
+
+    if _SMARTPHONE_RE.search(t):
+        has_accessory_term = any(w in t for w in ("case", "cover", "guard", "protector", "glass", "cable", "ring", "strap", "film", "skin", "adapter", "holder"))
+        has_bundled_case = any(b in t for b in ("with case", "includes case", "including case", "free case", "case in box", "cover in box", "with cover"))
+        if has_accessory_term and not has_bundled_case:
+            if any(c in t for c in ("case", "cover")):
+                return ProductType.MOBILE_CASE.value
+            return ProductType.OTHER_ACCESSORY.value
+        return ProductType.SMARTPHONE.value
+
+    # Return None rather than guessing
+    return None
+
+
+def classify_query_intent(query: str) -> Tuple[Optional[str], bool]:
+    """
+    Parse a search query to determine requested_product_type and whether accessories are allowed.
+    Returns:
+        (requested_product_type, accessory_allowed)
+    """
+    if not query:
+        return None, False
+    q = query.strip().lower()
+
+    # 1. Did the user explicitly ask for an accessory?
+    if _CAMERA_LENS_PROTECTOR_RE.search(q) or ("camera" in q and any(w in q for w in ("protector", "guard", "ring", "shield", "glass"))):
+        return ProductType.CAMERA_LENS_PROTECTOR.value, True
+    if _SCREEN_PROTECTOR_RE.search(q) or any(w in q for w in ("tempered glass", "screen protector", "screen guard")):
+        return ProductType.SCREEN_PROTECTOR.value, True
+    if _MOBILE_CASE_RE.search(q) or any(w in q for w in ("case", "cover", "back cover", "pouch")):
+        return ProductType.MOBILE_CASE.value, True
+    if _CHARGER_RE.search(q) or "charger" in q or "adapter" in q:
+        return ProductType.CHARGER.value, True
+    if _CABLE_RE.search(q) or "cable" in q:
+        return ProductType.CABLE.value, True
+    if _POWER_BANK_RE.search(q) or "power bank" in q:
+        return ProductType.POWER_BANK.value, True
+    if _PHONE_HOLDER_RE.search(q) or "holder" in q or "stand" in q or "mount" in q:
+        return ProductType.PHONE_HOLDER.value, True
+
+    # 2. Did the user ask for a device?
+    if re.search(r"\b(mobile|phone|smartphone|cell\s*phone|cellphone|iphone)\b", q):
+        return ProductType.SMARTPHONE.value, False
+    if re.search(r"\b(laptop|notebook|ultrabook|macbook|chromebook)\b", q):
+        return ProductType.LAPTOP.value, False
+    if re.search(r"\b(tablet|ipad|tab)\b", q):
+        return ProductType.TABLET.value, False
+    if re.search(r"\b(smartwatch|smart\s*watch|fitness\s*band)\b", q):
+        return ProductType.SMARTWATCH.value, False
+    if re.search(r"\b(earbuds|tws|airpods)\b", q):
+        return ProductType.EARBUDS.value, False
+    if re.search(r"\b(headphones|headset|earphones)\b", q):
+        return ProductType.HEADPHONES.value, False
+    if re.search(r"\b(tv|television)\b", q):
+        return ProductType.TV.value, False
+    if re.search(r"\b(monitor)\b", q):
+        return ProductType.MONITOR.value, False
+
+    return None, False

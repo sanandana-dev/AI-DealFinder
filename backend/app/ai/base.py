@@ -79,6 +79,18 @@ class AIProviderResponse:
     model_name: str
     latency_ms: int
     raw_response: Dict[str, Any] = field(default_factory=dict)
+    fallback_used: bool = False
+    attempt_count: int = 1
+
+    @property
+    def response(self) -> str:
+        """Alias for content to provide seamless internal API compatibility."""
+        return self.content
+
+    @property
+    def latency(self) -> float:
+        """Latency in seconds."""
+        return self.latency_ms / 1000.0
 
 
 class BaseAIProvider:

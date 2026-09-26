@@ -16,7 +16,7 @@ from rapidfuzz import fuzz
 
 from .models import NormalizedOffer, NormalizedSpecs
 
-STRICT_FIELDS = ("storage", "ram", "color", "gpu", "screen_size", "cpu", "generation", "bundle")
+STRICT_FIELDS = ("storage", "ram", "color", "gpu", "screen_size", "cpu", "generation", "bundle", "product_type")
 
 
 def specs_conflict(a: NormalizedSpecs, b: NormalizedSpecs) -> Optional[str]:

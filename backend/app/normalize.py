@@ -103,12 +103,14 @@ def _clean_number(n: str) -> str:
 
 
 def normalize_storage(text: str) -> Optional[str]:
-    m = _STORAGE_RE.search(text)
-    if not m:
-        return None
-    value, unit = m.groups()
-    unit = "TB" if unit.lower().startswith(("t",)) else "GB"
-    return f"{_clean_number(value)}{unit}"
+    for m in _STORAGE_RE.finditer(text):
+        after = text[m.end():m.end() + 10].lower()
+        if re.match(r"^\s*ram\b", after):
+            continue
+        value, unit = m.groups()
+        unit = "TB" if unit.lower().startswith(("t",)) else "GB"
+        return f"{_clean_number(value)}{unit}"
+    return None
 
 
 def normalize_ram(text: str) -> Optional[str]:
@@ -244,6 +246,9 @@ def normalize_offer_specs(offer: RawOffer, hint_brand: Optional[str] = None) -> 
         else normalize_bundle(title)
     )
 
+    from .taxonomy import classify_product_type
+    product_type = classify_product_type(title, price=offer.raw_price)
+
     return NormalizedSpecs(
         brand=brand,
         model=extract_model(title, brand),
@@ -256,4 +261,5 @@ def normalize_offer_specs(offer: RawOffer, hint_brand: Optional[str] = None) -> 
         cpu=offer.raw_specs.get("cpu"),
         generation=generation,
         bundle=bundle,
+        product_type=product_type,
     )

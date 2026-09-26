@@ -265,23 +265,33 @@ async def _gather_candidate_deals() -> tuple[list[VariantResult], int, int, int,
     except Exception:
         logger.exception("user tracked products scan encountered an error")
 
-    # 2. Watched queries
-    for query in settings.watched_query_list:
+    # 2. Watched queries (concurrent fan-out)
+    async def _scan_single_watched_query(q_str: str):
         try:
-            response = await run_search_with_fallback(query, use_cache=False)
-            stores_checked += response.sources_checked
-            stores_successful += response.sources_successful
-            for err in response.source_errors:
+            return await run_search_with_fallback(q_str, use_cache=False)
+        except Exception:
+            logger.exception("watched-query scan failed for %r", q_str)
+            return None
+
+    if settings.watched_query_list:
+        scan_responses = await asyncio.gather(
+            *(_scan_single_watched_query(q) for q in settings.watched_query_list),
+            return_exceptions=False,
+        )
+        for resp in scan_responses:
+            if resp is None:
+                stores_checked += 1
+                stores_failed += 1
+                continue
+            stores_checked += resp.sources_checked
+            stores_successful += resp.sources_successful
+            for err in resp.source_errors:
                 if "RATE_LIMITED" in err or "429" in err:
                     stores_rate_limited += 1
                 else:
                     stores_failed += 1
-            for r in response.results:
+            for r in resp.results:
                 all_results[r.variant_key] = r
-        except Exception:
-            logger.exception("watched-query scan failed for %r", query)
-            stores_checked += 1
-            stores_failed += 1
 
     # 3. Community deal feed
     try:

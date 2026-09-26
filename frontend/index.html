@@ -336,6 +336,9 @@
           <!-- Store-Level Live Status Chips (Streaming Feedback) -->
           <div id="search-store-chips" class="search-store-chips-container" style="display: none;"></div>
 
+          <!-- Detected Search Intent Pills -->
+          <div id="search-intent-pills" style="display: none; gap: 8px; flex-wrap: wrap; margin-top: 10px;"></div>
+
           <!-- Secondary In-Page Search Bar -->
           <div style="margin-top: 16px; max-width: 580px;">
             <form id="category-search-form" class="hero-search-box" style="box-shadow: var(--shadow-subtle);" onsubmit="event.preventDefault();">
@@ -493,9 +496,20 @@
           <!-- Best Match Callout Box -->
           <div id="ask-best-match-box" class="ask-best-match-banner">
             <div class="best-match-icon">🏆</div>
-            <div>
-              <div class="best-match-label">TOP RECOMMENDATION</div>
+            <div style="flex: 1; min-width: 0;">
+              <div style="display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px;">
+                <div class="best-match-label">BEST MATCH FOR YOUR REQUIREMENTS</div>
+                <span id="ask-recommendation-pill" class="ask-meta-pill pill-green" style="font-weight: 700; font-size: 11px;">BUY NOW</span>
+              </div>
               <div id="ask-best-match-title" class="best-match-title">Product Name</div>
+              <div id="ask-best-match-meta" style="display: flex; gap: 8px; flex-wrap: wrap; margin-top: 6px;"></div>
+              <div id="ask-best-match-specs" style="display: flex; gap: 6px; flex-wrap: wrap; margin-top: 10px;"></div>
+              <!-- Multi-factor Ranking Scores -->
+              <div id="ask-best-match-scores" style="display: flex; gap: 8px; flex-wrap: wrap; margin-top: 10px;"></div>
+              <!-- Feature-level matching -->
+              <div id="ask-best-match-features" style="display: flex; gap: 6px; flex-wrap: wrap; margin-top: 8px;"></div>
+              <p id="ask-best-match-why" style="font-size: 13px; color: var(--text-secondary); margin-top: 10px; margin-bottom: 0; line-height: 1.5;"></p>
+              <div id="ask-best-match-why-not-cheapest" style="display: none; margin-top: 8px; padding: 8px 12px; background: rgba(59, 130, 246, 0.08); border-left: 3px solid #3b82f6; border-radius: 4px; font-size: 12px; color: var(--text-primary); line-height: 1.4;"></div>
             </div>
           </div>
 
@@ -509,6 +523,31 @@
               <div class="guidance-card-header">⏳ Consider Waiting</div>
               <ul id="ask-wait-list" class="guidance-list"></ul>
             </div>
+          </div>
+
+          <!-- Deal Analysis & Price Verification Card -->
+          <div id="ask-deal-analysis-box" style="margin-bottom: 24px; padding: 18px 20px; border-radius: var(--radius-lg); background: var(--bg-card, #ffffff); border: 1px solid var(--border-color, #e2e8f0);">
+            <div style="display: flex; align-items: center; justify-content: space-between; margin-bottom: 12px; flex-wrap: wrap; gap: 8px;">
+              <div style="font-size: 13px; font-weight: 800; text-transform: uppercase; letter-spacing: 0.5px; color: var(--text-primary); display: flex; align-items: center; gap: 6px;">
+                <span>📊</span> Deal Intelligence & Price Verification
+              </div>
+              <span id="ask-deal-score-badge" class="ask-meta-pill pill-purple" style="font-size: 11px;">Score: 80/100</span>
+            </div>
+            <div id="ask-deal-analysis-stats" style="display: grid; grid-template-columns: repeat(auto-fit, minmax(130px, 1fr)); gap: 10px; margin-bottom: 12px;">
+              <div style="background: rgba(0,0,0,0.03); padding: 10px; border-radius: 6px; border: 1px solid rgba(0,0,0,0.05);">
+                <div style="font-size: 11px; color: var(--text-muted);">Current Live Price</div>
+                <div id="ask-deal-current-price" style="font-size: 16px; font-weight: 800; color: #15803d; margin-top: 2px;">₹0</div>
+              </div>
+              <div style="background: rgba(0,0,0,0.03); padding: 10px; border-radius: 6px; border: 1px solid rgba(0,0,0,0.05);">
+                <div style="font-size: 11px; color: var(--text-muted);">Historical / MRP</div>
+                <div id="ask-deal-historical-price" style="font-size: 13px; font-weight: 600; color: var(--text-secondary); margin-top: 2px;">N/A</div>
+              </div>
+              <div style="background: rgba(0,0,0,0.03); padding: 10px; border-radius: 6px; border: 1px solid rgba(0,0,0,0.05);">
+                <div style="font-size: 11px; color: var(--text-muted);">Verified Discount</div>
+                <div id="ask-deal-discount" style="font-size: 16px; font-weight: 800; color: #2563eb; margin-top: 2px;">0%</div>
+              </div>
+            </div>
+            <p id="ask-deal-explanation" style="font-size: 13px; color: var(--text-secondary); margin: 0; line-height: 1.5;"></p>
           </div>
 
           <!-- Tradeoffs / Warnings -->

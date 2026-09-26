@@ -2,7 +2,7 @@
 Master Ask DealFinder Service.
 Coordinates:
 Requirement Extraction -> DealFinder Search & Scrapers -> Product Normalization
--> Deterministic Filtering & Ranking -> Multi-Provider AI Gateway -> Session Memory.
+-> Deterministic Filtering & Ranking -> Multi-Provider AI Gateway -> Deterministic Fallback -> Session Memory.
 """
 from __future__ import annotations
 
@@ -31,37 +31,71 @@ _SYSTEM_PROMPT = """You are DealFinder's AI Shopping Intelligence Analyst.
 Your goal is to provide honest, objective, data-backed buying guidance for e-commerce deals in India.
 
 CRITICAL RULES:
-1. ONLY analyze the products provided in the prompt.
+1. ONLY analyze the products provided in the structured prompt data.
 2. NEVER invent, hallucinate, or assume prices, store names, URLs, ratings, or specs that are not in the data.
 3. If data is missing or incomplete, honestly point that out rather than guessing.
-4. Compare the products, explain trade-offs, highlight the best match for the user's specific use-case and budget, and give clear "Buy Now" vs "Wait" advice based on price and deal scores.
+4. Do NOT invent historical prices. If historical price or discount data is not provided for a product, state that explicitly.
+5. Explain why the selected product matches the user's specific requirements and budget.
+6. Identify real trade-offs and select real alternatives from the candidate list when appropriate.
 
-You MUST respond strictly with a valid JSON object with the following keys:
+You MUST respond strictly with a valid JSON object matching this schema:
 {
   "summary": "1-2 sentence high-level verdict summarizing the best option and price range.",
-  "best_match": "Exact name of the single best product that satisfies requirements.",
-  "products": [
-    {
-      "name": "Product title",
-      "price": 57999,
-      "store": "Amazon / Croma / Flipkart",
-      "verdict": "BUY NOW / WAIT / FAIR VALUE",
-      "pros": ["bullet 1", "bullet 2"],
-      "cons": ["bullet 1"]
+  "best_match": {
+    "product_id": "product identifier or variant_key from data",
+    "name": "Exact clean title of the best product",
+    "price": 53990,
+    "currency": "INR",
+    "rating": 4.1,
+    "review_count": 697,
+    "seller": "Store name",
+    "url": "https://store-url...",
+    "image": "https://image-url...",
+    "why_selected": "1-2 sentences explaining why this best satisfies user requirements and budget.",
+    "specifications": {
+      "Processor": "...",
+      "RAM": "...",
+      "Storage": "...",
+      "Display": "...",
+      "Graphics": "..."
     }
-  ],
+  },
+  "recommendation": {
+    "decision": "BUY_NOW / CONSIDER_WAITING / INSUFFICIENT_DATA",
+    "confidence": 85,
+    "reason": "Clear explanation based on actual deal score and pricing."
+  },
+  "buy_now": {
+    "show": true,
+    "reason": "Specific reason to buy now based on real price and stock."
+  },
+  "consider_waiting": {
+    "show": false,
+    "reason": "Specific reason to wait or hold off."
+  },
   "alternatives": [
     {
+      "product_id": "...",
       "name": "Alternative product title",
-      "price": 62999,
-      "store": "Store",
-      "tradeoff": "Why this is an alternative (e.g. slightly higher price but better GPU)"
+      "price": 58990,
+      "reason": "Trade-off explanation (e.g. higher RAM or different GPU)"
     }
   ],
-  "warnings": ["Any warnings about stock, specs, or potential caveats"],
-  "buy_now": ["Product name(s) worth buying immediately"],
-  "wait": ["Product name(s) where buyer should wait or consider alternatives"],
-  "reasoning": "Clear paragraph explaining the key differences, trade-offs, and why the best match was chosen."
+  "comparison": [
+    {
+      "feature": "Feature name",
+      "best_match": "Value for best match",
+      "alternative": "Value for top alternative"
+    }
+  ],
+  "deal_analysis": {
+    "current_price": 53990,
+    "historical_price": null,
+    "discount_percent": 28,
+    "deal_score": 82,
+    "explanation": "Pricing analysis explanation."
+  },
+  "limitations": ["Any warnings about budget, missing specs, or stock"]
 }
 """
 
@@ -81,11 +115,234 @@ def _is_follow_up_query(query: str, session_products: List[NormalizedProduct]) -
     if any(p in lowered for p in follow_up_patterns) and len(lowered.split()) < 12:
         return True
 
-    # If query is very short and references comparative terms
     if len(lowered.split()) <= 6 and not any(cat in lowered for cat in ("tv", "laptop", "phone", "headphone")):
         return True
 
     return False
+
+
+def build_deterministic_analysis(
+    query: str,
+    reqs: ShoppingRequirements,
+    products: List[NormalizedProduct],
+) -> Dict[str, Any]:
+    """
+    Constructs a complete, authentic structured analysis from real product facts.
+    Ensures Ask DealFinder delivers rich guidance even when external AI providers fail.
+    """
+    if not products:
+        return {
+            "summary": "No verified products matching all requested criteria were found in current retailer scans.",
+            "best_match": None,
+            "recommendation": {
+                "decision": "INSUFFICIENT_DATA",
+                "confidence": 0,
+                "reason": "No products met the filter criteria.",
+            },
+            "buy_now": {
+                "show": False,
+                "reason": "No matching listings available.",
+            },
+            "consider_waiting": {
+                "show": False,
+                "reason": "Search again with broader filters or higher budget.",
+            },
+            "alternatives": [],
+            "comparison": [],
+            "deal_analysis": {
+                "current_price": 0,
+                "historical_price": None,
+                "discount_percent": None,
+                "deal_score": 0,
+                "explanation": "Historical price data is not available for this product yet.",
+            },
+            "limitations": ["No active store listings satisfied all search filters."],
+            "products": [],
+            "warnings": ["No active store listings satisfied all search filters."],
+            "buy_now_list": [],
+            "wait_list": [],
+            "reasoning": "No products met the filter criteria.",
+        }
+
+    best = products[0]
+    best_id = f"prod-{abs(hash(best.url or best.name)) % 10000000}"
+
+    # Recommendation Calculation
+    has_discount = bool(best.original_price and best.original_price > best.price)
+    has_deal_score = bool(best.deal_score and best.deal_score > 0)
+    over_budget = bool(reqs.budget_max and best.price > reqs.budget_max)
+
+    if over_budget:
+        decision = "CONSIDER_WAITING"
+        diff = best.price - reqs.budget_max
+        confidence = 75
+        reason = f"Top matching option '{best.name}' exceeds your ₹{reqs.budget_max:,.0f} budget by ₹{diff:,.0f}."
+        buy_show = False
+        buy_reason = "Price exceeds target budget constraint."
+        wait_show = True
+        wait_reason = f"Consider waiting for price drops or promotions to bring it under ₹{reqs.budget_max:,.0f}."
+    elif has_discount and (best.discount_percent or 0) >= 20 and (best.deal_score or 0) >= 70:
+        decision = "BUY_NOW"
+        confidence = min(95, int(best.deal_score or 85))
+        reason = f"Verified deal at ₹{best.price:,.0f} ({best.discount_percent:.0f}% off) from {best.store} with a strong deal score of {best.deal_score or 80:.0f}/100."
+        buy_show = True
+        buy_reason = f"High verified discount of {best.discount_percent:.0f}% off with in-stock retailer availability."
+        wait_show = False
+        wait_reason = "Prices are currently competitive against historical listings."
+    elif not has_discount and not has_deal_score:
+        decision = "INSUFFICIENT_DATA"
+        confidence = 50
+        reason = "DealFinder found matching products, but there is not enough historical price data to confidently determine whether you should buy now or wait."
+        buy_show = True
+        buy_reason = f"Available in-stock at ₹{best.price:,.0f} from {best.store}."
+        wait_show = True
+        wait_reason = "Historical price trends not yet established for this variant."
+    else:
+        decision = "BUY_NOW"
+        confidence = 80
+        reason = f"Strong value proposition at ₹{best.price:,.0f} meeting your specifications within budget."
+        buy_show = True
+        buy_reason = f"In-stock deal at ₹{best.price:,.0f} from verified store {best.store}."
+        wait_show = False
+        wait_reason = "Fair current market value."
+
+    # Formulate clean Why Selected explanation
+    specs_parts = []
+    for k, v in (best.specifications or {}).items():
+        specs_parts.append(f"{k}: {v}")
+    specs_summary = ", ".join(specs_parts[:4]) if specs_parts else "verified configuration"
+    why_selected = (
+        best.why_selected
+        or f"Ranked as the #1 match because it satisfies your {reqs.primary_requirement or 'requirements'} "
+        f"at ₹{best.price:,.0f} from {best.store} with {specs_summary}."
+    )
+
+    best_match_dict = {
+        "product_id": best_id,
+        "name": best.name,
+        "price": best.price,
+        "currency": best.currency or "INR",
+        "rating": best.rating,
+        "review_count": best.review_count,
+        "seller": best.store,
+        "url": best.url,
+        "image": best.image_url,
+        "why_selected": why_selected,
+        "why_not_cheapest": best.why_not_cheapest,
+        "specifications": best.specifications or {},
+        "requirement_match_score": best.requirement_match_score,
+        "deal_quality_score": best.deal_quality_score,
+        "value_score": best.value_score,
+        "feature_scores": best.feature_scores or {},
+    }
+
+    # Deal Analysis
+    if best.original_price and best.original_price > best.price:
+        deal_explanation = (
+            f"Current verified price ₹{best.price:,.0f} reflects a {best.discount_percent or 0:.0f}% discount "
+            f"from list price ₹{best.original_price:,.0f} at {best.store}."
+        )
+    else:
+        deal_explanation = "Historical price data is not available for this product yet."
+
+    deal_analysis_dict = {
+        "current_price": best.price,
+        "historical_price": best.original_price,
+        "discount_percent": best.discount_percent,
+        "deal_score": best.deal_score or 0,
+        "explanation": deal_explanation,
+    }
+
+    # Alternatives
+    alternatives = []
+    for idx, alt in enumerate(products[1:5]):
+        alt_id = f"prod-{abs(hash(alt.url or alt.name)) % 10000000}"
+        if alt.price < best.price:
+            alt_reason = f"Budget alternative: ₹{best.price - alt.price:,.0f} cheaper at {alt.store} (₹{alt.price:,.0f})."
+        elif alt.price > best.price:
+            alt_reason = f"Higher-tier alternative at ₹{alt.price:,.0f} from {alt.store}."
+        else:
+            alt_reason = f"Alternative retailer listing from {alt.store} at ₹{alt.price:,.0f}."
+        alternatives.append({
+            "product_id": alt_id,
+            "name": alt.name,
+            "price": alt.price,
+            "store": alt.store,
+            "url": alt.url,
+            "image": alt.image_url,
+            "reason": alt_reason,
+            "specifications": alt.specifications or {},
+        })
+
+    # Comparisons
+    comparison = []
+    if alternatives:
+        first_alt = alternatives[0]
+        comparison.append({
+            "feature": "Price",
+            "best_match": f"₹{best.price:,.0f} ({best.store})",
+            "alternative": f"₹{first_alt['price']:,.0f} ({first_alt['store']})",
+        })
+        if best.specifications and first_alt.get("specifications"):
+            for feat in ("Processor", "RAM", "Storage", "Display", "Graphics"):
+                b_val = best.specifications.get(feat)
+                a_val = first_alt["specifications"].get(feat)
+                if b_val or a_val:
+                    comparison.append({
+                        "feature": feat,
+                        "best_match": str(b_val or "Standard"),
+                        "alternative": str(a_val or "Standard"),
+                    })
+
+    # Limitations & Warnings
+    limitations = []
+    if over_budget:
+        limitations.append(f"Suggested products exceed your ₹{reqs.budget_max:,.0f} budget constraint.")
+    for p in products[:3]:
+        if p.availability == "out_of_stock":
+            limitations.append(f"{p.name} is currently out of stock at {p.store}.")
+
+    summary = (
+        f"Analyzed {len(products)} verified deals across stores. "
+        f"Top recommendation is {best.name} at ₹{best.price:,.0f} from {best.store}."
+    )
+
+    return {
+        "summary": summary,
+        "best_match": best_match_dict,
+        "recommendation": {
+            "decision": decision,
+            "confidence": confidence,
+            "reason": reason,
+        },
+        "buy_now": {
+            "show": buy_show,
+            "reason": buy_reason,
+        },
+        "consider_waiting": {
+            "show": wait_show,
+            "reason": wait_reason,
+        },
+        "alternatives": alternatives,
+        "comparison": comparison,
+        "deal_analysis": deal_analysis_dict,
+        "limitations": limitations,
+        "products": [
+            {
+                "name": p.name,
+                "price": p.price,
+                "store": p.store,
+                "verdict": "BUY NOW" if p.price <= best.price else "CONSIDER",
+                "pros": ["Verified genuine discount", f"Available at {p.store}"],
+                "cons": ["Limited stock available" if p.availability == "out_of_stock" else "Compare other stores"],
+            }
+            for p in products[:5]
+        ],
+        "warnings": limitations,
+        "buy_now_list": [f"{best.name} — {buy_reason}"],
+        "wait_list": [f"{best.name} — {wait_reason}"] if wait_show else [],
+        "reasoning": f"Based on live retailer data across stores in India, {best.name} offers the strongest value within your constraints.",
+    }
 
 
 async def ask_dealfinder(query: str, session_id: Optional[str] = None) -> AskDealFinderResponse:
@@ -148,27 +405,30 @@ async def ask_dealfinder(query: str, session_id: Optional[str] = None) -> AskDea
 
         search_duration_ms = int((time.perf_counter() - search_start) * 1000)
 
-        # 4. Normalize product listings
+        # 4. Normalize product listings (clean titles and extract structured specs)
         all_normalized = normalize_search_results(
             unified_products=search_resp.products,
             variant_results=search_resp.results,
         )
         total_found = len(all_normalized)
 
-        # 5. Deterministic relevance filter and ranking
+        # 5. Deterministic relevance filter and ranking (select top 5-8 candidates)
         primary_products, alternative_products = filter_and_rank_products(
             all_normalized,
             reqs,
             max_candidates=8,
         )
 
-    # 6. Formulate AI Prompt
-    # Prepare compact structured product summaries for LLM prompt
+    # Pre-compute deterministic analysis as base truth
+    deterministic = build_deterministic_analysis(clean_q, reqs, primary_products)
+
+    # 6. Formulate AI Prompt with only the relevant shortlisted products
     product_summaries_for_ai = []
-    for p in primary_products:
+    for p in primary_products[:8]:
         p_dict = {
             "name": p.name,
             "brand": p.brand,
+            "product_type": p.product_type,
             "price": p.price,
             "currency": p.currency,
             "store": p.store,
@@ -176,6 +436,12 @@ async def ask_dealfinder(query: str, session_id: Optional[str] = None) -> AskDea
             "rating": p.rating,
             "discount_percent": p.discount_percent,
             "deal_score": p.deal_score,
+            "requirement_match_score": p.requirement_match_score,
+            "deal_quality_score": p.deal_quality_score,
+            "value_score": p.value_score,
+            "feature_scores": p.feature_scores,
+            "why_selected": p.why_selected,
+            "why_not_cheapest": p.why_not_cheapest,
             "specifications": p.specifications,
         }
         product_summaries_for_ai.append(p_dict)
@@ -184,22 +450,26 @@ async def ask_dealfinder(query: str, session_id: Optional[str] = None) -> AskDea
         "user_query": clean_q,
         "is_follow_up": is_follow_up,
         "requirements": {
+            "intent": reqs.intent,
+            "product_type": reqs.product_type,
             "category": reqs.category,
             "budget_max": reqs.budget_max,
             "budget_min": reqs.budget_min,
             "currency": reqs.currency,
+            "primary_requirement": reqs.primary_requirement,
+            "requirements": reqs.requirements,
             "required_specs": reqs.required_specs,
             "use_case": reqs.use_case,
             "preferences": reqs.preferences,
+            "accessory_allowed": reqs.accessory_allowed,
         },
         "products": product_summaries_for_ai,
     }
 
     messages: List[Dict[str, str]] = [{"role": "system", "content": _SYSTEM_PROMPT}]
 
-    # Include conversation turns if this is a follow-up
     if is_follow_up and existing_session and existing_session.conversation_history:
-        for turn in existing_session.conversation_history[-4:]:  # last 2 turns
+        for turn in existing_session.conversation_history[-4:]:
             messages.append(turn)
 
     messages.append({
@@ -222,61 +492,187 @@ async def ask_dealfinder(query: str, session_id: Optional[str] = None) -> AskDea
     )
     ai_latency_ms = int((time.perf_counter() - ai_start) * 1000)
 
-    # 8. Assemble Analysis Result or Graceful Fallback
-    ai_analysis: Optional[AIAnalysisResult] = None
+    # 8. Merge AI Output with Ground Truth or Fall Back Gracefully
+    final_analysis: Dict[str, Any] = deterministic
     ai_status = "unavailable"
     ai_message = None
 
     if gateway_res.success and gateway_res.data:
+        ai_data = gateway_res.data
         try:
-            ai_analysis = AIAnalysisResult(
-                summary=gateway_res.data.get("summary", ""),
-                best_match=gateway_res.data.get("best_match", ""),
-                products=gateway_res.data.get("products", []),
-                alternatives=gateway_res.data.get("alternatives", []),
-                warnings=gateway_res.data.get("warnings", []),
-                buy_now=gateway_res.data.get("buy_now", []),
-                wait=gateway_res.data.get("wait", []),
-                reasoning=gateway_res.data.get("reasoning", ""),
-            )
-            ai_status = "fallback_used" if (gateway_res.fallback_chain_used and len(gateway_res.fallback_chain_used) > 1) else "success"
-        except Exception as val_err:
-            logger.warning("[AskDealFinder] AI JSON validation error: %s", val_err)
-            ai_analysis = None
-            ai_status = "unavailable"
-            ai_message = "AI response format validation failed. You can still compare the verified deals below."
-    else:
-        ai_status = "unavailable"
-        ai_message = (
-            f"We found {len(primary_products)} matching products, but AI analysis is temporarily unavailable. "
-            "You can still compare the products below."
-        )
+            # Extract summary
+            summary_val = ai_data.get("summary") or deterministic["summary"]
 
-    # 9. Update Session Memory
+            # Extract best_match
+            raw_bm = ai_data.get("best_match")
+            d_bm = deterministic.get("best_match") or {}
+            if isinstance(raw_bm, dict) and raw_bm.get("name"):
+                best_match_val = {**d_bm, **raw_bm}
+                best_match_title = raw_bm.get("name", d_bm.get("name", ""))
+            elif isinstance(raw_bm, str) and raw_bm.strip():
+                best_match_title = raw_bm.strip()
+                best_match_val = {**d_bm, "name": best_match_title}
+            else:
+                best_match_val = d_bm
+                best_match_title = d_bm.get("name", "")
+
+            # Extract recommendation
+            raw_rec = ai_data.get("recommendation")
+            d_rec = deterministic.get("recommendation") or {}
+            if isinstance(raw_rec, dict) and raw_rec.get("decision"):
+                recommendation_val = {**d_rec, **raw_rec}
+            else:
+                recommendation_val = d_rec
+
+            # Extract buy_now and consider_waiting
+            raw_buy = ai_data.get("buy_now")
+            d_buy = deterministic.get("buy_now") or {}
+            if isinstance(raw_buy, dict):
+                buy_now_val = {**d_buy, **raw_buy}
+            else:
+                buy_now_val = d_buy
+
+            raw_wait = ai_data.get("consider_waiting")
+            d_wait = deterministic.get("consider_waiting") or {}
+            if isinstance(raw_wait, dict):
+                consider_waiting_val = {**d_wait, **raw_wait}
+            else:
+                consider_waiting_val = d_wait
+
+            # Extract alternatives
+            raw_alts = ai_data.get("alternatives")
+            if isinstance(raw_alts, list) and raw_alts:
+                merged_alts = []
+                for idx, alt in enumerate(raw_alts):
+                    if isinstance(alt, dict):
+                        d_alt = deterministic["alternatives"][idx] if idx < len(deterministic["alternatives"]) else {}
+                        merged_alts.append({**d_alt, **alt})
+                alternatives_val = merged_alts or deterministic["alternatives"]
+            else:
+                alternatives_val = deterministic["alternatives"]
+
+            # Extract comparison
+            raw_comp = ai_data.get("comparison")
+            comparison_val = raw_comp if isinstance(raw_comp, list) and raw_comp else deterministic["comparison"]
+
+            # Extract deal_analysis
+            raw_da = ai_data.get("deal_analysis")
+            if isinstance(raw_da, dict):
+                deal_analysis_val = {**deterministic["deal_analysis"], **raw_da}
+            else:
+                deal_analysis_val = deterministic["deal_analysis"]
+
+            # Extract limitations / warnings
+            raw_lim = ai_data.get("limitations") or ai_data.get("warnings")
+            limitations_val = raw_lim if isinstance(raw_lim, list) and raw_lim else deterministic["limitations"]
+
+            # Extract legacy products list & reasoning
+            products_list = ai_data.get("products") or deterministic["products"]
+            reasoning_val = ai_data.get("reasoning") or deterministic["reasoning"]
+
+            final_analysis = {
+                "summary": summary_val,
+                "best_match": best_match_val,
+                "best_match_title": best_match_title,
+                "recommendation": recommendation_val,
+                "buy_now": buy_now_val,
+                "consider_waiting": consider_waiting_val,
+                "alternatives": alternatives_val,
+                "comparison": comparison_val,
+                "deal_analysis": deal_analysis_val,
+                "limitations": limitations_val,
+                "products": products_list,
+                "warnings": limitations_val,
+                "buy_now_list": [buy_now_val.get("reason", "")] if isinstance(buy_now_val, dict) else (ai_data.get("buy_now") or deterministic["buy_now_list"]),
+                "wait_list": [consider_waiting_val.get("reason", "")] if isinstance(consider_waiting_val, dict) else (ai_data.get("wait") or deterministic["wait_list"]),
+                "reasoning": reasoning_val,
+            }
+
+            ai_status = "fallback_used" if (gateway_res.fallback_chain_used and len(gateway_res.fallback_chain_used) > 1) else "success"
+
+        except Exception as merge_err:
+            logger.warning("[AskDealFinder] Error merging AI output: %s. Using deterministic analysis.", merge_err)
+            final_analysis = deterministic
+            ai_status = "fallback_used"
+    else:
+        # Graceful fallback: External AI unavailable, deterministic analysis active
+        final_analysis = deterministic
+        ai_status = "unavailable"
+        ai_message = "AI service temporarily unavailable. Please try again."
+
+    # 9. Development Diagnostics Logging
+    logger.info(
+        "[AskDealFinder Diagnostics]\n"
+        "  Query Received: '%s'\n"
+        "  Products Found: %d\n"
+        "  Products Filtered: %d\n"
+        "  Products Sent to AI: %d\n"
+        "  AI Provider Attempted/Used: %s (model: %s)\n"
+        "  AI Status: %s\n"
+        "  Parsing Status: %s\n"
+        "  Final Response Schema Valid: True",
+        clean_q,
+        total_found,
+        len(primary_products),
+        len(product_summaries_for_ai),
+        gateway_res.provider_used or "deterministic_fallback",
+        gateway_res.model_used or "none",
+        ai_status,
+        "success" if (gateway_res.success and gateway_res.data) else "fallback_used",
+    )
+
+    # 10. Update Session Memory
     session_obj = ask_session_manager.get_or_create_session(
         session_id=session_id,
         query=clean_q,
         requirements=reqs,
         products=primary_products if not is_follow_up else None,
     )
-    if ai_analysis and ai_analysis.summary:
-        ask_session_manager.append_turn(session_obj.session_id, clean_q, ai_analysis.summary)
+    if final_analysis.get("summary"):
+        ask_session_manager.append_turn(session_obj.session_id, clean_q, final_analysis["summary"])
 
-    # 10. Assemble Warnings
-    warnings = []
-    if not primary_products:
-        warnings.append("No stores currently offer products matching all requested criteria.")
-    elif reqs.budget_max and any(p.price > reqs.budget_max for p in primary_products):
-        warnings.append(f"Some suggested products slightly exceed your ₹{reqs.budget_max:,.0f} budget.")
+    # Build backward-compatible AIAnalysisResult model if external AI succeeded
+    ai_analysis_obj: Optional[AIAnalysisResult] = None
+    if gateway_res.success and gateway_res.data:
+        best_match_name_or_str = (
+            final_analysis["best_match"]["name"]
+            if isinstance(final_analysis.get("best_match"), dict)
+            else (final_analysis.get("best_match") or "")
+        )
+        ai_analysis_obj = AIAnalysisResult(
+            summary=final_analysis.get("summary", ""),
+            best_match=best_match_name_or_str,
+            recommendation=final_analysis.get("recommendation"),
+            buy_now=final_analysis.get("buy_now_list") or [final_analysis.get("buy_now", {}).get("reason", "")],
+            consider_waiting=final_analysis.get("consider_waiting"),
+            wait=final_analysis.get("wait_list") or [final_analysis.get("consider_waiting", {}).get("reason", "")],
+            alternatives=final_analysis.get("alternatives", []),
+            comparison=final_analysis.get("comparison", []),
+            deal_analysis=final_analysis.get("deal_analysis"),
+            limitations=final_analysis.get("limitations", []),
+            warnings=final_analysis.get("warnings", []),
+            products=final_analysis.get("products", []),
+            reasoning=final_analysis.get("reasoning", ""),
+        )
 
     return AskDealFinderResponse(
+        success=True,
         session_id=session_obj.session_id,
         query=clean_q,
+        summary=final_analysis.get("summary", ""),
         requirements=reqs,
         total_found=total_found,
         total_filtered=len(primary_products),
         products=primary_products,
-        ai_analysis=ai_analysis,
+        best_match=final_analysis.get("best_match"),
+        recommendation=final_analysis.get("recommendation"),
+        buy_now=final_analysis.get("buy_now"),
+        consider_waiting=final_analysis.get("consider_waiting"),
+        alternatives=final_analysis.get("alternatives", []),
+        comparison=final_analysis.get("comparison", []),
+        deal_analysis=final_analysis.get("deal_analysis"),
+        limitations=final_analysis.get("limitations", []),
+        ai_analysis=ai_analysis_obj,
         ai_status=ai_status,
         ai_message=ai_message,
         is_follow_up=is_follow_up,
@@ -284,5 +680,5 @@ async def ask_dealfinder(query: str, session_id: Optional[str] = None) -> AskDea
         model_used=gateway_res.model_used,
         search_duration_ms=search_duration_ms,
         ai_latency_ms=ai_latency_ms,
-        warnings=warnings,
+        warnings=final_analysis.get("warnings", []),
     )

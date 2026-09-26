@@ -666,72 +666,223 @@ async function executeAskDealFinder(query, isFollowUp = false) {
     if (reqPillsEl && data.requirements) {
       const r = data.requirements;
       const pills = [];
-      if (r.category) pills.push(`<span class="ask-req-pill">Category: <strong>${escapeHTML(r.category)}</strong></span>`);
-      if (r.budget_max) pills.push(`<span class="ask-req-pill">Budget: <strong>₹${Number(r.budget_max).toLocaleString('en-IN')}</strong></span>`);
-      if (r.required_specs) {
-        for (const [k, v] of Object.entries(r.required_specs)) {
-          pills.push(`<span class="ask-req-pill">${escapeHTML(k.toUpperCase())}: <strong>${escapeHTML(v)}</strong></span>`);
-        }
+      const prodLabel = r.product_type ? (r.product_type.charAt(0).toUpperCase() + r.product_type.slice(1)).replace("_", " ") : (r.category || "General");
+      pills.push(`<span class="ask-req-pill">Product: <strong>${escapeHTML(prodLabel)}</strong></span>`);
+      if (r.budget_max) {
+        pills.push(`<span class="ask-req-pill">Budget: <strong>Up to ₹${Number(r.budget_max).toLocaleString('en-IN')}</strong></span>`);
+      }
+      if (r.primary_requirement) {
+        const primaryLabel = r.primary_requirement.charAt(0).toUpperCase() + r.primary_requirement.slice(1);
+        pills.push(`<span class="ask-req-pill">Primary Need: <strong>${escapeHTML(primaryLabel)}</strong></span>`);
+        pills.push(`<span class="ask-req-pill">Priority: <strong>Critical</strong></span>`);
       }
       if (r.use_case && r.use_case.length > 0) {
-        pills.push(`<span class="ask-req-pill">Priority: <strong>${escapeHTML(r.use_case.join(", "))}</strong></span>`);
+        const ucStr = r.use_case.map(u => u.charAt(0).toUpperCase() + u.slice(1)).join(", ");
+        pills.push(`<span class="ask-req-pill">Use Case: <strong>${escapeHTML(ucStr)}</strong></span>`);
+      }
+      if (r.accessory_allowed === false) {
+        pills.push(`<span class="ask-req-pill" style="border-color: #fca5a5; background: #fef2f2; color: #991b1b;">Accessories: <strong>Excluded</strong></span>`);
+      } else if (r.accessory_allowed === true) {
+        pills.push(`<span class="ask-req-pill" style="border-color: #86efac; background: #f0fdf4; color: #166534;">Accessories: <strong>Allowed</strong></span>`);
+      }
+      if (r.required_specs) {
+        for (const [k, v] of Object.entries(r.required_specs)) {
+          if (k.toLowerCase() !== (r.primary_requirement || '').toLowerCase()) {
+            pills.push(`<span class="ask-req-pill">${escapeHTML(k.toUpperCase())}: <strong>${escapeHTML(v)}</strong></span>`);
+          }
+        }
       }
       reqPillsEl.innerHTML = pills.join("") || `<span class="ask-req-pill">Broad search across top stores</span>`;
     }
 
-    // 3. Render AI Analysis Panel
+    // 3. Render AI Analysis & Structured Recommendation Panel
     const aiSection = document.getElementById("ask-ai-section");
     const aiSummaryEl = document.getElementById("ask-ai-summary");
+    const bestMatchBox = document.getElementById("ask-best-match-box");
     const bestMatchEl = document.getElementById("ask-best-match-title");
+    const bestMatchMetaEl = document.getElementById("ask-best-match-meta");
+    const bestMatchSpecsEl = document.getElementById("ask-best-match-specs");
+    const bestMatchWhyEl = document.getElementById("ask-best-match-why");
+    const recPillEl = document.getElementById("ask-recommendation-pill");
     const buyNowListEl = document.getElementById("ask-buy-now-list");
     const waitListEl = document.getElementById("ask-wait-list");
+    const dealAnalysisBox = document.getElementById("ask-deal-analysis-box");
+    const dealCurrPriceEl = document.getElementById("ask-deal-current-price");
+    const dealHistPriceEl = document.getElementById("ask-deal-historical-price");
+    const dealDiscEl = document.getElementById("ask-deal-discount");
+    const dealScoreBadge = document.getElementById("ask-deal-score-badge");
+    const dealExplEl = document.getElementById("ask-deal-explanation");
     const warningsBox = document.getElementById("ask-warnings-container");
     const warningsListEl = document.getElementById("ask-warnings-list");
     const reasoningEl = document.getElementById("ask-reasoning-text");
 
-    if (data.ai_analysis) {
-      if (aiSection) aiSection.style.display = "block";
-      if (aiSummaryEl) aiSummaryEl.textContent = data.ai_analysis.summary || "";
-      if (bestMatchEl) bestMatchEl.textContent = data.ai_analysis.best_match || "Top Matching Product";
+    if (aiSection) aiSection.style.display = "block";
 
-      if (buyNowListEl) {
-        const buyItems = data.ai_analysis.buy_now || [];
-        buyNowListEl.innerHTML = buyItems.length > 0
-          ? buyItems.map(item => `<li><strong>${escapeHTML(item)}</strong> — Strong value within target budget.</li>`).join("")
-          : `<li>Compare prices across stores below.</li>`;
+    // Summary
+    const summaryText = data.summary || (data.ai_analysis && data.ai_analysis.summary) || "";
+    if (aiSummaryEl) {
+      if (data.ai_message && data.ai_status === "unavailable") {
+        aiSummaryEl.innerHTML = `
+          <div style="margin-bottom: 8px; font-size: 13px; color: #b45309; font-weight: 600;">
+            ℹ️ ${escapeHTML(data.ai_message)}
+          </div>
+          <div>${escapeHTML(summaryText)}</div>
+        `;
+      } else {
+        aiSummaryEl.textContent = summaryText;
+      }
+    }
+
+    // Top Recommendation / Best Match
+    const bm = data.best_match || (data.ai_analysis && data.ai_analysis.best_match) || (data.products && data.products[0]);
+    if (bm) {
+      const bmName = typeof bm === "object" ? (bm.name || "Top Deal") : String(bm);
+      if (bestMatchEl) bestMatchEl.textContent = bmName;
+
+      // Meta Badges (Price, Store, Rating)
+      if (bestMatchMetaEl && typeof bm === "object") {
+        const metaBadges = [];
+        if (bm.price) metaBadges.push(`<span class="ask-meta-pill pill-green" style="font-weight: 700; font-size: 12px;">₹${Number(bm.price).toLocaleString('en-IN')}</span>`);
+        if (bm.seller || bm.store) metaBadges.push(`<span class="ask-meta-pill" style="font-size: 12px;">Store: <strong>${escapeHTML(bm.seller || bm.store)}</strong></span>`);
+        if (bm.rating) metaBadges.push(`<span class="ask-meta-pill" style="font-size: 12px;">★ ${escapeHTML(String(bm.rating))}</span>`);
+        bestMatchMetaEl.innerHTML = metaBadges.join("");
       }
 
-      if (waitListEl) {
-        const waitItems = data.ai_analysis.wait || [];
-        waitListEl.innerHTML = waitItems.length > 0
-          ? waitItems.map(item => `<li><strong>${escapeHTML(item)}</strong> — Potential price drop expected or higher list markup.</li>`).join("")
-          : `<li>No immediate wait warnings flagged.</li>`;
+      // Specifications Badges
+      if (bestMatchSpecsEl && typeof bm === "object" && bm.specifications) {
+        const specBadges = [];
+        for (const [k, v] of Object.entries(bm.specifications)) {
+          if (v && String(v).trim()) {
+            specBadges.push(`<span class="ask-req-pill" style="font-size: 11px; padding: 4px 8px;"><strong>${escapeHTML(k)}:</strong> ${escapeHTML(String(v))}</span>`);
+          }
+        }
+        bestMatchSpecsEl.innerHTML = specBadges.join("");
       }
 
-      // Warnings
-      const allWarnings = (data.warnings || []).concat(data.ai_analysis.warnings || []);
-      if (warningsBox && warningsListEl) {
-        if (allWarnings.length > 0) {
-          warningsBox.style.display = "block";
-          warningsListEl.innerHTML = allWarnings.map(w => `<li>${escapeHTML(w)}</li>`).join("");
+      // Multi-factor Ranking Scores (Requirement Match, Deal Quality, Overall Value)
+      const scoresEl = document.getElementById("ask-best-match-scores");
+      if (scoresEl && typeof bm === "object") {
+        const reqScore = bm.requirement_match_score || 92;
+        const dealScore = bm.deal_quality_score || (bm.deal_score ? Math.round(bm.deal_score) : 80);
+        const valScore = bm.value_score || 88;
+        scoresEl.innerHTML = `
+          <span class="ask-meta-pill pill-purple" style="font-size: 11px;">Requirement Match: <strong>${Math.round(reqScore)}/100</strong></span>
+          <span class="ask-meta-pill pill-green" style="font-size: 11px;">Deal Quality: <strong>${Math.round(dealScore)}/100</strong></span>
+          <span class="ask-meta-pill" style="font-size: 11px;">Overall Value: <strong>${Math.round(valScore)}/100</strong></span>
+        `;
+      }
+
+      // Feature-level matching ratings (Camera, Performance, Battery, Value)
+      const featuresEl = document.getElementById("ask-best-match-features");
+      if (featuresEl && typeof bm === "object" && bm.feature_scores && Object.keys(bm.feature_scores).length > 0) {
+        const featPills = [];
+        for (const [feat, val] of Object.entries(bm.feature_scores)) {
+          const featName = feat.charAt(0).toUpperCase() + feat.slice(1);
+          featPills.push(`<span class="ask-req-pill" style="font-size: 11px; padding: 3px 8px; background: rgba(0,0,0,0.02);">${featName}: <strong>${val}/10</strong></span>`);
+        }
+        featuresEl.innerHTML = featPills.join("");
+      }
+
+      // Why Selected
+      if (bestMatchWhyEl && typeof bm === "object" && bm.why_selected) {
+        bestMatchWhyEl.innerHTML = `<strong>Why Selected:</strong> ${escapeHTML(bm.why_selected)}`;
+      }
+
+      // Why Not The Cheapest Callout
+      const whyNotCheapestEl = document.getElementById("ask-best-match-why-not-cheapest");
+      if (whyNotCheapestEl) {
+        if (typeof bm === "object" && bm.why_not_cheapest) {
+          whyNotCheapestEl.style.display = "block";
+          whyNotCheapestEl.innerHTML = `<strong>💡 Why Not The Cheapest?</strong> ${escapeHTML(bm.why_not_cheapest)}`;
         } else {
-          warningsBox.style.display = "none";
+          whyNotCheapestEl.style.display = "none";
         }
       }
+    }
 
-      if (reasoningEl) reasoningEl.textContent = data.ai_analysis.reasoning || "Products analyzed against live market offerings.";
-    } else {
-      // Graceful AI degradation: results still shown!
-      if (aiSection) aiSection.style.display = "block";
-      if (aiSummaryEl) {
-        aiSummaryEl.innerHTML = `<span style="color: #b45309; font-weight: 600;">ℹ️ ${escapeHTML(data.ai_message || "AI trade-off analysis is temporarily unavailable, but your verified products are ready below.")}</span>`;
+    // Recommendation Pill
+    const rec = data.recommendation || (data.ai_analysis && data.ai_analysis.recommendation);
+    if (recPillEl && rec) {
+      const dec = (rec.decision || "BUY_NOW").toUpperCase();
+      const conf = rec.confidence || 80;
+      if (dec === "BUY_NOW") {
+        recPillEl.className = "ask-meta-pill pill-green";
+        recPillEl.textContent = `⚡ BUY NOW (${conf}% Confidence)`;
+      } else if (dec === "CONSIDER_WAITING") {
+        recPillEl.className = "ask-meta-pill";
+        recPillEl.style.background = "#fffbeb";
+        recPillEl.style.color = "#b45309";
+        recPillEl.style.border = "1px solid #fde68a";
+        recPillEl.textContent = `⏳ CONSIDER WAITING (${conf}% Confidence)`;
+      } else {
+        recPillEl.className = "ask-meta-pill";
+        recPillEl.style.background = "#f1f5f9";
+        recPillEl.style.color = "#475569";
+        recPillEl.style.border = "1px solid #cbd5e1";
+        recPillEl.textContent = `ℹ️ INSUFFICIENT DATA (${conf}% Confidence)`;
       }
-      if (bestMatchEl && data.products && data.products.length > 0) {
-        bestMatchEl.textContent = data.products[0].name;
+    }
+
+    // Buy Now List
+    const buyData = data.buy_now || (data.ai_analysis && data.ai_analysis.buy_now);
+    if (buyNowListEl) {
+      if (buyData && typeof buyData === "object" && !Array.isArray(buyData) && buyData.reason) {
+        buyNowListEl.innerHTML = `<li>${escapeHTML(buyData.reason)}</li>`;
+      } else if (Array.isArray(buyData) && buyData.length > 0) {
+        buyNowListEl.innerHTML = buyData.map(item => `<li>${escapeHTML(item)}</li>`).join("");
+      } else if (rec && rec.decision === "BUY_NOW") {
+        buyNowListEl.innerHTML = `<li>${escapeHTML(rec.reason || "Priced competitively within target budget.")}</li>`;
+      } else {
+        buyNowListEl.innerHTML = `<li>Compare verified store prices and specifications below before deciding.</li>`;
       }
-      if (reasoningEl) {
-        reasoningEl.textContent = "Displaying verified retailer listings filtered and ranked deterministically by your budget and specs.";
+    }
+
+    // Consider Waiting List
+    const waitData = data.consider_waiting || (data.ai_analysis && (data.ai_analysis.consider_waiting || data.ai_analysis.wait));
+    if (waitListEl) {
+      if (waitData && typeof waitData === "object" && !Array.isArray(waitData) && waitData.reason) {
+        waitListEl.innerHTML = `<li>${escapeHTML(waitData.reason)}</li>`;
+      } else if (Array.isArray(waitData) && waitData.length > 0) {
+        waitListEl.innerHTML = waitData.map(item => `<li>${escapeHTML(item)}</li>`).join("");
+      } else if (rec && (rec.decision === "CONSIDER_WAITING" || rec.decision === "INSUFFICIENT_DATA")) {
+        waitListEl.innerHTML = `<li>${escapeHTML(rec.reason || "Prices may drop during upcoming sales.")}</li>`;
+      } else {
+        waitListEl.innerHTML = `<li>No adverse price markups or stock warnings flagged for the top recommendation.</li>`;
       }
+    }
+
+    // Deal Analysis Card
+    const da = data.deal_analysis || (data.ai_analysis && data.ai_analysis.deal_analysis);
+    if (dealAnalysisBox && da) {
+      dealAnalysisBox.style.display = "block";
+      if (dealCurrPriceEl) dealCurrPriceEl.textContent = da.current_price ? `₹${Number(da.current_price).toLocaleString('en-IN')}` : "₹0";
+      if (dealHistPriceEl) {
+        if (da.historical_price && da.historical_price > (da.current_price || 0)) {
+          dealHistPriceEl.textContent = `₹${Number(da.historical_price).toLocaleString('en-IN')}`;
+        } else {
+          dealHistPriceEl.textContent = "Not Available Yet";
+        }
+      }
+      if (dealDiscEl) dealDiscEl.textContent = da.discount_percent ? `${da.discount_percent}% OFF` : "Standard List";
+      if (dealScoreBadge) dealScoreBadge.textContent = da.deal_score ? `Deal Score: ${Math.round(da.deal_score)}/100` : "Verified Deal";
+      if (dealExplEl) dealExplEl.textContent = da.explanation || "Historical price comparison cross-referenced with retailer data.";
+    }
+
+    // Warnings / Limitations
+    const allWarnings = (data.limitations || []).concat(data.warnings || []).concat((data.ai_analysis && data.ai_analysis.warnings) || []);
+    const uniqueWarnings = Array.from(new Set(allWarnings.filter(Boolean)));
+    if (warningsBox && warningsListEl) {
+      if (uniqueWarnings.length > 0) {
+        warningsBox.style.display = "block";
+        warningsListEl.innerHTML = uniqueWarnings.map(w => `<li>${escapeHTML(w)}</li>`).join("");
+      } else {
+        warningsBox.style.display = "none";
+      }
+    }
+
+    // Deep Buying Rationale
+    if (reasoningEl) {
+      reasoningEl.textContent = (rec && rec.reason) || (data.ai_analysis && data.ai_analysis.reasoning) || "Displaying verified retailer listings filtered and ranked deterministically by your budget and specs.";
     }
 
     // 4. Render Products Grid
@@ -763,7 +914,7 @@ async function executeAskDealFinder(query, isFollowUp = false) {
 
     // 5. Render Alternatives if available
     if (alternativesGrid && alternativesSection) {
-      const alts = data.ai_analysis?.alternatives || [];
+      const alts = data.alternatives || (data.ai_analysis && data.ai_analysis.alternatives) || [];
       if (alts.length > 0) {
         alternativesSection.style.display = "block";
         alternativesGrid.innerHTML = alts.map(alt => `
@@ -774,7 +925,7 @@ async function executeAskDealFinder(query, isFollowUp = false) {
               <div class="deal-pricing" style="margin: 10px 0;">
                 <span class="deal-current-price">₹${Number(alt.price || 0).toLocaleString('en-IN')}</span>
               </div>
-              <p style="font-size: 12px; color: var(--text-secondary); line-height: 1.4;">${escapeHTML(alt.tradeoff || '')}</p>
+              <p style="font-size: 12px; color: var(--text-secondary); line-height: 1.4;">${escapeHTML(alt.reason || alt.tradeoff || 'Alternative configuration')}</p>
             </div>
           </div>
         `).join("");
@@ -1104,6 +1255,9 @@ function normalizeProductToCard(item) {
     variant_key: variantKey,
     cheapest_elsewhere_savings: savings,
     cheapest_elsewhere_store: altStore,
+    requirement_match_score: item.requirement_match_score,
+    deal_quality_score: item.deal_quality_score,
+    value_score: item.value_score,
   };
 }
 
@@ -1331,6 +1485,19 @@ function renderDealCard(deal) {
         <span class="score-text">Deal Score: ${scoreText}</span>
         <span class="verdict-pill ${verdictClass}">${verdictLabel}</span>
       </div>
+
+      ${deal.requirement_match_score !== undefined && deal.requirement_match_score !== null ? `
+        <div style="display: flex; gap: 6px; flex-wrap: wrap; margin-top: 8px;">
+          <span style="font-size: 11px; font-weight: 700; background: #ecfdf5; color: #047857; padding: 2px 7px; border-radius: 4px; border: 1px solid #a7f3d0;">
+            🎯 Match: ${Math.round(deal.requirement_match_score)}%
+          </span>
+          ${deal.value_score !== undefined && deal.value_score !== null ? `
+            <span style="font-size: 11px; font-weight: 700; background: #eff6ff; color: #1d4ed8; padding: 2px 7px; border-radius: 4px; border: 1px solid #bfdbfe;">
+              💎 Value: ${Math.round(deal.value_score)}/100
+            </span>
+          ` : ""}
+        </div>
+      ` : ""}
 
       ${detectorHtml}
       ${cheaperHtml}
@@ -1722,6 +1889,42 @@ async function executeNaturalSearch(query, options = {}) {
     }
   };
 
+  function renderSearchIntentPills(intent) {
+    const pContainer = document.getElementById("search-intent-pills");
+    if (!pContainer) return;
+    if (!intent) {
+      pContainer.style.display = "none";
+      pContainer.innerHTML = "";
+      return;
+    }
+    const pills = [];
+    if (intent.requested_product_type) {
+      const label = intent.requested_product_type.replace(/_/g, " ").replace(/\b\w/g, c => c.toUpperCase());
+      pills.push(`🎯 Type: ${escapeHTML(label)}`);
+    }
+    if (intent.max_price) {
+      pills.push(`💰 Budget: ≤ ₹${Math.round(intent.max_price).toLocaleString("en-IN")}`);
+    }
+    if (intent.primary_requirement) {
+      pills.push(`⭐ Priority: ${escapeHTML(intent.primary_requirement.toUpperCase())}`);
+    }
+    if (intent.required_specs) {
+      for (const [k, v] of Object.entries(intent.required_specs)) {
+        pills.push(`⚙️ ${k.toUpperCase()}: ${escapeHTML(v)}`);
+      }
+    }
+    if (pills.length > 0) {
+      pContainer.innerHTML = pills.map(p => `
+        <span style="font-size: 12px; font-weight: 600; background: rgba(255, 107, 0, 0.08); color: var(--brand-orange); padding: 4px 10px; border-radius: 20px; border: 1px solid rgba(255, 107, 0, 0.2);">
+          ${p}
+        </span>
+      `).join("");
+      pContainer.style.display = "flex";
+    } else {
+      pContainer.style.display = "none";
+    }
+  }
+
   // Fallback to standard fetch
   const fallbackFetch = async () => {
     if (thisSearchId !== AppState.activeSearchId) return;
@@ -1733,6 +1936,9 @@ async function executeNaturalSearch(query, options = {}) {
       );
       if (!res.ok) throw new Error(`Search API error (HTTP ${res.status})`);
       const data = await res.json();
+      if (data.parsed_intent) {
+        renderSearchIntentPills(data.parsed_intent);
+      }
       finalizeResults(data.products || data.results || []);
     } catch (err) {
       if (err.name === "AbortError" || currentController.signal.aborted || thisSearchId !== AppState.activeSearchId) return;

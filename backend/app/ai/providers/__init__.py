@@ -10,39 +10,68 @@ from .anthropic_provider import AnthropicProvider
 from .gemini_provider import GeminiProvider
 from .groq_provider import GroqProvider
 from .mock_provider import MockAIProvider
+from .nvidia_provider import NvidiaProvider
 from .ollama_provider import OllamaProvider
+from .opencode_provider import OpenCodeProvider
 from .openai_provider import OpenAIProvider
+from .openrouter_provider import OpenRouterProvider
 
 
 def create_provider(
     provider_name: str,
-    model_name: str,
+    model_name: Optional[str] = None,
     api_key: str = "",
     timeout_seconds: float = 12.0,
     base_url: Optional[str] = None,
+    fallback_model: Optional[str] = None,
 ) -> BaseAIProvider:
     """Factory creating an AI provider instance based on provider name."""
     norm_name = (provider_name or "").strip().lower()
 
-    if norm_name in ("openai", "chatgpt"):
+    if norm_name == "groq":
+        return GroqProvider(
+            model_name=model_name,
+            fallback_model_name=fallback_model,
+            api_key=api_key or None,
+            timeout_seconds=timeout_seconds,
+            base_url=base_url,
+        )
+    elif norm_name in ("nvidia", "nim"):
+        return NvidiaProvider(
+            model_name=model_name,
+            fallback_model_name=fallback_model,
+            api_key=api_key or None,
+            timeout_seconds=timeout_seconds,
+            base_url=base_url,
+        )
+    elif norm_name == "openrouter":
+        return OpenRouterProvider(
+            model_name=model_name,
+            api_key=api_key or None,
+            timeout_seconds=timeout_seconds,
+            base_url=base_url,
+        )
+    elif norm_name in ("gemini", "google"):
+        return GeminiProvider(
+            model_name=model_name,
+            fallback_model_name=fallback_model,
+            api_key=api_key or None,
+            timeout_seconds=timeout_seconds,
+        )
+    elif norm_name == "opencode":
+        return OpenCodeProvider(
+            model_name=model_name,
+            fallback_model_name=fallback_model,
+            api_key=api_key or None,
+            timeout_seconds=timeout_seconds,
+            base_url=base_url,
+        )
+    elif norm_name in ("openai", "chatgpt"):
         return OpenAIProvider(
             model_name=model_name or "gpt-4o-mini",
             api_key=api_key,
             timeout_seconds=timeout_seconds,
             base_url=base_url or "https://api.openai.com/v1",
-        )
-    elif norm_name in ("gemini", "google"):
-        return GeminiProvider(
-            model_name=model_name or "gemini-1.5-flash",
-            api_key=api_key,
-            timeout_seconds=timeout_seconds,
-        )
-    elif norm_name == "groq":
-        return GroqProvider(
-            model_name=model_name or "llama-3.1-70b-versatile",
-            api_key=api_key,
-            timeout_seconds=timeout_seconds,
-            base_url=base_url or "https://api.groq.com/openai/v1",
         )
     elif norm_name in ("anthropic", "claude"):
         return AnthropicProvider(
@@ -65,7 +94,6 @@ def create_provider(
             timeout_seconds=timeout_seconds,
         )
     else:
-        # Default fallback to mock provider if unknown
         return MockAIProvider(
             model_name=model_name or f"unknown-{norm_name}",
             api_key=api_key or "mock-key",
@@ -75,9 +103,12 @@ def create_provider(
 
 __all__ = [
     "create_provider",
-    "OpenAIProvider",
-    "GeminiProvider",
     "GroqProvider",
+    "NvidiaProvider",
+    "OpenRouterProvider",
+    "GeminiProvider",
+    "OpenCodeProvider",
+    "OpenAIProvider",
     "AnthropicProvider",
     "OllamaProvider",
     "MockAIProvider",

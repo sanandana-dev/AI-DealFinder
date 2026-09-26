@@ -377,6 +377,117 @@ def compute_deal_score_v2(
     competitor_prices: Optional[Sequence[float]] = None,
     observations: Optional[Sequence[PriceObservation]] = None,
 ) -> DealScoreOutput:
-    """Unified authoritative deal scorer."""
+    """Unified authoritative deal scorer. Retained as an alias to compute_deal_score for backward-compatibility."""
     return compute_deal_score(offer, history, confidence, competitor_prices, observations)
+
+
+def compute_requirement_match_score(offer: NormalizedOffer, intent: Optional[Any] = None) -> float:
+    """
+    Computes Requirement Match Score (0.0 to 100.0) measuring how well an offer satisfies
+    user intent requirements:
+      - Product type agreement (40%): devices must match device requests; accessories must not masquerade as devices
+      - Budget compliance & fit (25%): comfortably within budget, penalizes over-budget
+      - Mandatory spec satisfaction (20%): RAM, storage, GPU agreement
+      - Stated priority alignment (15%): textually evidenced priority (camera, gaming, battery, 5g)
+    """
+    if intent is None:
+        return 50.0
+
+    # 1. Product type match (40 pts)
+    pt_score = 40.0
+    offer_pt = getattr(offer.specs, "product_type", None)
+    req_pt = getattr(intent, "requested_product_type", None)
+    accessory_allowed = getattr(intent, "accessory_allowed", False)
+
+    if req_pt:
+        if offer_pt:
+            if offer_pt == req_pt:
+                pt_score = 40.0
+            else:
+                from .taxonomy import is_accessory
+                if is_accessory(offer_pt) and not accessory_allowed:
+                    pt_score = 0.0
+                else:
+                    pt_score = 10.0
+        else:
+            # Offer product_type is unknown: neutral/graceful score
+            pt_score = 25.0
+
+    # 2. Budget fit (25 pts)
+    budget_score = 25.0
+    price = offer.final_price
+    max_price = getattr(intent, "max_price", None)
+    if max_price and max_price > 0:
+        if price <= max_price:
+            ratio = price / max_price
+            if ratio >= 0.4:
+                # Sweet spot: healthy budget utilization
+                budget_score = 25.0
+            elif ratio >= 0.15:
+                budget_score = 20.0
+            else:
+                # Suspiciously cheap (< 15% of target budget, often an accessory or wrong item)
+                budget_score = 10.0
+        elif price <= max_price * 1.05:
+            # Slightly over budget
+            budget_score = 10.0
+        else:
+            budget_score = 0.0
+
+    # 3. Mandatory specs (20 pts)
+    spec_score = 20.0
+    required_specs = getattr(intent, "required_specs", {})
+    if required_specs:
+        matched = 0.0
+        total = len(required_specs)
+        for field, req_val in required_specs.items():
+            actual = getattr(offer.specs, field, None)
+            if actual:
+                if str(actual).lower() == str(req_val).lower():
+                    matched += 1.0
+                else:
+                    matched -= 1.0
+            else:
+                matched += 0.5  # neutral when spec not explicitly known
+        spec_score = max(0.0, min(20.0, (matched / total) * 20.0))
+
+    # 4. Primary requirement alignment (15 pts)
+    req_align_score = 15.0
+    primary_req = getattr(intent, "primary_requirement", None)
+    if primary_req:
+        title_lower = (offer.source_title or "").lower()
+        pr = primary_req
+
+        if pr == "camera":
+            if any(w in title_lower for w in ("camera", "mp", "megapixel", "clarity", "ois")):
+                req_align_score = 15.0
+            else:
+                # Honest graceful degradation
+                req_align_score = 8.0
+        elif pr == "gaming":
+            if any(w in title_lower for w in ("gaming", "rtx", "gtx", "snapdragon", "dimensity", "fps")):
+                req_align_score = 15.0
+            else:
+                req_align_score = 8.0
+        elif pr == "battery":
+            if any(w in title_lower for w in ("battery", "mah", "watt", "charging", "backup")):
+                req_align_score = 15.0
+            else:
+                req_align_score = 8.0
+        elif pr == "5g":
+            if "5g" in title_lower:
+                req_align_score = 15.0
+            else:
+                req_align_score = 5.0
+        elif pr == "display":
+            if any(w in title_lower for w in ("oled", "amoled", "120hz", "fhd", "4k", "display")):
+                req_align_score = 15.0
+            else:
+                req_align_score = 8.0
+        elif pr == "value":
+            req_align_score = 15.0
+
+    total_score = round(pt_score + budget_score + spec_score + req_align_score, 1)
+    return max(0.0, min(100.0, total_score))
+
 

@@ -40,9 +40,14 @@ from app.services.ask_dealfinder.session_manager import ask_session_manager
 
 @pytest.fixture(autouse=True)
 def isolated_db(tmp_path, monkeypatch):
+    from app.config import settings
+    from app.ai.health_manager import provider_health_manager
     monkeypatch.setattr(db_module, "DB_PATH", tmp_path / "test_ask.db")
+    monkeypatch.setattr(settings, "ai_test_mode", True)
+    provider_health_manager.reset()
     db_module.init_db()
     yield
+    provider_health_manager.reset()
 
 
 @pytest.fixture(autouse=True)

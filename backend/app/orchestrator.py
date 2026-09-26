@@ -38,7 +38,14 @@ from .models import (
 from .normalize import normalize_offer_specs
 from .pricing import compute_history_stats
 from .query_parser import parse_query
-from .scoring import compute_confidence, compute_deal_score, compute_verified_discount, detect_fake_discount
+from .scoring import (
+    compute_confidence,
+    compute_deal_score,
+    compute_requirement_match_score,
+    compute_verified_discount,
+    detect_fake_discount,
+    price_competitiveness,
+)
 from .empirical_scorer import PriceObservation
 
 CACHE_TTL = timedelta(hours=2)
@@ -246,6 +253,8 @@ async def run_search(
             )
             score, verdict, explanation = score_out.score, score_out.verdict, score_out.explanation
             emp = getattr(score_out, "empirical", None)
+            req_score = compute_requirement_match_score(offer, intent)
+            val_score = price_competitiveness(offer.final_price, history_stats.avg_30d) or (score if score is not None else 50.0)
             scored_offers.append(
                 ScoredOffer(
                     offer=offer,
@@ -262,6 +271,9 @@ async def run_search(
                     evidence=emp.evidence.model_dump() if emp else None,
                     summary_rationale=emp.summary_rationale if emp else None,
                     empirical_deal_score=emp.deal_score if emp else None,
+                    requirement_match_score=req_score,
+                    deal_quality_score=score,
+                    value_score=round(val_score, 1),
                 )
             )
 
@@ -276,10 +288,23 @@ async def run_search(
                 all_offers=sorted(scored_offers, key=lambda so: so.offer.final_price),
                 total_offers=len(scored_offers),
                 sources_checked=sources_checked,
+                requirement_match_score=best.requirement_match_score,
+                deal_quality_score=best.deal_quality_score,
+                value_score=best.value_score,
             )
         )
 
-    variant_results.sort(key=lambda v: v.best_offer.deal_score if v.best_offer.deal_score is not None else -1.0, reverse=True)
+    from .models import Availability
+
+    def _variant_sort_key(vr: VariantResult):
+        best = vr.best_offer
+        in_stock = 1 if best.offer.availability == Availability.IN_STOCK else 0
+        req_score = vr.requirement_match_score if vr.requirement_match_score is not None else 50.0
+        deal_score = best.deal_score if best.deal_score is not None else -1.0
+        confidence = best.confidence.overall if hasattr(best, "confidence") and best.confidence else 0.5
+        return (in_stock, round(req_score, 1), deal_score, confidence)
+
+    variant_results.sort(key=_variant_sort_key, reverse=True)
 
     # Persist price observations, products, and offers in a single atomic batch off the main event loop
     batch_obs, batch_prods, batch_offs = _prepare_batch_persistence_data(variant_results, all_observations, intent)
@@ -398,6 +423,9 @@ def _build_unified_products(variant_results: List[VariantResult]) -> List[Unifie
                 reviews=None,
                 deal_score=round(best.deal_score, 1) if best.deal_score is not None else None,
                 price_confidence=round(best.confidence.overall, 2),
+                requirement_match_score=vr.requirement_match_score,
+                deal_quality_score=vr.deal_quality_score,
+                value_score=vr.value_score,
                 last_checked=best_o.checked_at.isoformat() if hasattr(best_o.checked_at, "isoformat") else str(best_o.checked_at),
                 source=best_o.store_id,
                 stores_compared=stores_count,
@@ -491,6 +519,8 @@ def _apply_intent_filters(offers: List[NormalizedOffer], intent: ParsedIntent) -
     """Hard filters from the parsed query. Deliberately conservative: only
     filter on a field when we're confident we extracted it correctly, and
     only drop an offer when it CLEARLY violates a stated constraint."""
+    from .taxonomy import is_accessory, DEVICE_PRODUCT_TYPES
+
     out = []
     for o in offers:
         if intent.max_price and o.final_price > intent.max_price * 1.02:
@@ -499,10 +529,34 @@ def _apply_intent_filters(offers: List[NormalizedOffer], intent: ParsedIntent) -
             continue
         if intent.brand and o.specs.brand and o.specs.brand.lower() != intent.brand.lower():
             continue
+
+        # Hard eligibility gate: Product type & accessories
+        if intent.requested_product_type:
+            offer_pt = getattr(o.specs, "product_type", None)
+            if offer_pt:
+                # If query requested a device and accessories are NOT explicitly allowed
+                if intent.requested_product_type in DEVICE_PRODUCT_TYPES and not intent.accessory_allowed:
+                    if is_accessory(offer_pt):
+                        continue  # Exclude accessory masquerading as device
+                    if offer_pt in DEVICE_PRODUCT_TYPES and offer_pt != intent.requested_product_type:
+                        continue  # Exclude mismatched device (e.g. laptop for smartphone query)
+                # If query explicitly requested an accessory
+                elif is_accessory(intent.requested_product_type):
+                    if offer_pt in DEVICE_PRODUCT_TYPES:
+                        continue  # Exclude device when accessory was explicitly requested
+                    if offer_pt != intent.requested_product_type and offer_pt != "other_accessory":
+                        continue
+
+        # Spec filtering: Any mismatch on a stated requirement EXCLUDES the offer
+        spec_mismatch = False
         for field, required_value in intent.required_specs.items():
             actual = getattr(o.specs, field, None)
             if actual and actual.lower() != required_value.lower():
-                continue  # only informational spec constraints get soft-applied via ranking below
+                spec_mismatch = True
+                break
+        if spec_mismatch:
+            continue
+
         out.append(o)
     return out
 

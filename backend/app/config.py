@@ -73,30 +73,66 @@ class Settings(BaseSettings):
     # --- Admin Protection ---
     admin_api_key: str = ""
 
+    # --- Security & Network ---
+    cors_allowed_origins: str = "https://isroot.in,https://www.isroot.in,http://localhost:3000,http://localhost:8000,http://localhost:5500,http://127.0.0.1:8000,http://127.0.0.1:5500"
+    search_rate_limit_per_minute: int = 60
+
+    @property
+    def cors_origins_list(self) -> List[str]:
+        if not self.cors_allowed_origins:
+            return ["*"]
+        return [o.strip() for o in self.cors_allowed_origins.split(",") if o.strip()]
+
     # --- Affiliate Program Configuration ---
     amazon_associate_tag: str = ""  # e.g. "dealfinder-21"
     flipkart_affiliate_id: str = ""  # future official program stub
 
     # --- AI Shopping Assistant & Gateway Settings ---
-    primary_ai_provider: str = "openai"
-    primary_ai_model: str = "gpt-4o-mini"
-
-    fallback_ai_provider_1: str = "gemini"
-    fallback_ai_model_1: str = "gemini-1.5-flash"
-
-    fallback_ai_provider_2: str = "groq"
-    fallback_ai_model_2: str = "llama-3.1-70b-versatile"
-
-    fallback_ai_provider_3: str = "mock"
-    fallback_ai_model_3: str = "dealfinder-mock-v1"
-
+    ai_test_mode: bool = False
     ai_timeout_seconds: float = 12.0
     ai_max_retries_per_provider: int = 1
+    ai_provider_cooldown_seconds: float = 60.0
 
-    # Provider Credentials (loaded via env, never hardcoded)
-    openai_api_key: str = ""
-    gemini_api_key: str = ""
+    # 1. Groq (Primary Fast Provider)
     groq_api_key: str = ""
+    groq_primary_model: str = "llama-3.3-70b-versatile"
+    groq_fallback_model: str = "llama-3.1-8b-instant"
+
+    # 2. NVIDIA (Reasoning Provider)
+    nvidia_api_key: str = ""
+    nvidia_primary_model: str = "meta/llama-3.3-70b-instruct"
+    nvidia_fallback_model: str = "meta/llama-3.1-8b-instruct"
+    nvidia_base_url: str = "https://integrate.api.nvidia.com/v1"
+
+    # 3. Gemini (Multimodal / Long Analysis Provider)
+    gemini_api_key: str = ""
+    gemini_primary_model: str = "gemini-2.5-flash"
+    gemini_fallback_model: str = "gemini-1.5-flash"
+
+    # 4. OpenRouter (Fallback / Multi-Model Safety Layer)
+    openrouter_api_key: str = ""
+    openrouter_primary_model: str = "meta-llama/llama-3.3-70b-instruct"
+    openrouter_fallback_models: str = "meta-llama/llama-3.1-8b-instruct,mistralai/mistral-7b-instruct:free,google/gemini-2.0-flash-exp:free"
+    openrouter_base_url: str = "https://openrouter.ai/api/v1"
+
+    # 5. OpenCode (Configurable / Isolated Adapter)
+    opencode_api_key: str = ""
+    opencode_primary_model: str = "opencode-default"
+    opencode_fallback_model: str = "opencode-fallback"
+    opencode_base_url: str = "https://api.opencode.ai/v1"
+
+    # Backward-compatible provider fields
+    primary_ai_provider: str = "groq"
+    primary_ai_model: str = "llama-3.3-70b-versatile"
+    fallback_ai_provider_1: str = "nvidia"
+    fallback_ai_model_1: str = "meta/llama-3.3-70b-instruct"
+    fallback_ai_provider_2: str = "gemini"
+    fallback_ai_model_2: str = "gemini-2.5-flash"
+    fallback_ai_provider_3: str = "openrouter"
+    fallback_ai_model_3: str = "meta-llama/llama-3.3-70b-instruct"
+
+    # Legacy Provider Credentials
+    openai_api_key: str = ""
     anthropic_api_key: str = ""
     ollama_base_url: str = "http://localhost:11434/v1"
 
@@ -121,6 +157,10 @@ class Settings(BaseSettings):
         if self.scheduler_enabled is not None:
             return self.scheduler_enabled
         return self.run_scheduler
+
+    @property
+    def openrouter_fallback_model_list(self) -> List[str]:
+        return [m.strip() for m in self.openrouter_fallback_models.split(",") if m.strip()]
 
 
 settings = Settings()
