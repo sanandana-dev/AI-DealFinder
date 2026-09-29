@@ -1,0 +1,178 @@
+/* DealFinder Anywhere Try-On: Premium Responsive Stylesheet */
+
+/* Responsive Sheet: Floating modal on desktop, slide-up bottom sheet on mobile */
+@media (max-width: 768px) {
+  #modal-tryon .modal-content,
+  .tryon-modal-sheet {
+    position: fixed !important;
+    bottom: 0 !important;
+    left: 0 !important;
+    right: 0 !important;
+    top: auto !important;
+    max-height: 90vh !important;
+    width: 100% !important;
+    border-radius: 20px 20px 0 0 !important;
+    transform: translateY(0) !important;
+    animation: slideUpSheet 0.3s cubic-bezier(0.16, 1, 0.3, 1) !important;
+    overflow-y: auto !important;
+    padding: 20px 16px 28px !important;
+  }
+
+  .tryon-container-grid {
+    grid-template-columns: 1fr !important;
+    gap: 16px !important;
+  }
+
+  .tryon-product-sidebar {
+    border-right: none !important;
+    border-bottom: 1px solid var(--border-subtle, #334155) !important;
+    padding-bottom: 14px !important;
+  }
+}
+
+@keyframes slideUpSheet {
+  from {
+    transform: translateY(100%);
+  }
+  to {
+    transform: translateY(0);
+  }
+}
+
+/* Accessible tap targets (≥ 44px) */
+.tryon-tab-btn,
+.tryon-action-btn,
+.btn-tryon-action,
+.tryon-switch-thumb,
+.tryon-step-btn {
+  min-height: 44px;
+  min-width: 44px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  touch-action: manipulation;
+}
+
+/* Reduced motion support */
+@media (prefers-reduced-motion: reduce) {
+  #modal-tryon .modal-content,
+  .tryon-modal-sheet,
+  .tryon-comp-slider,
+  #tryon-progress-bar {
+    animation: none !important;
+    transition: none !important;
+  }
+}
+
+/* Mode Badges */
+.tryon-mode-badge {
+  font-size: 11px;
+  font-weight: 700;
+  padding: 4px 10px;
+  border-radius: 9999px;
+  letter-spacing: 0.5px;
+  text-transform: uppercase;
+}
+.tryon-mode-badge.live {
+  background: rgba(16, 185, 129, 0.15);
+  color: #10b981;
+  border: 1px solid rgba(16, 185, 129, 0.3);
+}
+.tryon-mode-badge.hd {
+  background: rgba(249, 115, 22, 0.15);
+  color: #f97316;
+  border: 1px solid rgba(249, 115, 22, 0.3);
+}
+
+/* Step Wizard Progress Bar */
+.tryon-wizard-steps {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 14px;
+  position: relative;
+}
+.tryon-step-item {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-dim, #64748b);
+  z-index: 2;
+}
+.tryon-step-item.active {
+  color: var(--text-primary, #ffffff);
+}
+.tryon-step-num {
+  width: 24px;
+  height: 24px;
+  border-radius: 50%;
+  background: var(--bg-surface-subtle, #334155);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 11px;
+}
+.tryon-step-item.active .tryon-step-num {
+  background: var(--brand-orange, #f97316);
+  color: #ffffff;
+}
+
+/* Interactive Before/After Split Viewer */
+.tryon-comparison-wrapper {
+  position: relative;
+  width: 100%;
+  aspect-ratio: 3 / 4;
+  max-height: 480px;
+  background: #0f172a;
+  border-radius: var(--radius-lg, 12px);
+  overflow: hidden;
+  user-select: none;
+  box-shadow: 0 10px 25px -5px rgba(0, 0, 0, 0.5);
+}
+
+.tryon-comp-img {
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+}
+
+.tryon-comp-after {
+  clip-path: polygon(50% 0, 100% 0, 100% 100%, 50% 100%);
+}
+
+.tryon-comp-divider {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 50%;
+  width: 2px;
+  background: #ffffff;
+  pointer-events: none;
+  z-index: 5;
+  box-shadow: 0 0 10px rgba(0, 0, 0, 0.6);
+}
+
+.tryon-comp-slider {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  opacity: 0;
+  cursor: ew-resize;
+  z-index: 10;
+}
+
+/* Floating Actions Bar */
+.tryon-result-actions {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  margin-top: 12px;
+}

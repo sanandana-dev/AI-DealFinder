@@ -83,6 +83,7 @@ class JobSubmissionBody(BaseModel):
     provider: Optional[str] = None
 
     # Backward compatibility with existing TryOnJobRequest fields
+    person_image: Optional[str] = None
     person_image_b64: Optional[str] = None
     garment_image_url: Optional[str] = None
     product_id: Optional[str] = None
@@ -109,7 +110,13 @@ def get_or_create_session(request: Request) -> str:
 
 def check_tryon_guards(request: Request, session_id: str) -> None:
     """Enforces TRYON_ENABLED gate, rate limits, and session/global quotas."""
-    if not getattr(settings, "tryon_enabled", False):
+    tryon_active = (
+        getattr(settings, "tryon_enabled", False)
+        or getattr(settings, "tryon_enable_mock_inference", False)
+        or getattr(settings, "virtual_tryon_dev_mode", False)
+        or (getattr(settings, "tryon_mode", "") == "local_gpu")
+    )
+    if not tryon_active:
         raise HTTPException(
             status_code=403,
             detail={
@@ -263,15 +270,39 @@ async def api_upload_person(
 @router.post("/jobs")
 async def api_submit_job(body: JobSubmissionBody, request: Request, response: Response):
     """Submits a try-on generation job with deduplication and state machine tracking."""
+    # Check hardware guard for local_gpu mode
+    if getattr(settings, "tryon_mode", "") == "local_gpu" and not getattr(settings, "tryon_enable_mock_inference", False):
+        if not inference_worker.is_cuda_available():
+            raise HTTPException(
+                status_code=503,
+                detail="Hardware constraint: Local GPU inference requires an NVIDIA GPU with at least 8 GB VRAM. Zero-cost browser-only mode is available.",
+            )
+
     session_id = get_or_create_session(request)
     check_tryon_guards(request, session_id)
 
     response.set_cookie(key="tryon_session", value=session_id, max_age=86400, httponly=True, samesite="lax")
 
-    # Support legacy TryOnJobRequest if person_image_b64 is supplied directly
-    if body.person_image_b64 and not body.person_id:
+    person_img = body.person_image or body.person_image_b64
+
+    # If direct image payload without person_id / garment_id, use legacy tryon_job_manager
+    if person_img and body.garment_image_url and not body.garment_id and not body.person_id:
+        legacy_req = TryOnJobRequest(
+            person_image=person_img,
+            person_image_b64=person_img,
+            garment_image_url=body.garment_image_url,
+            product_id=body.product_id or "deal_legacy",
+            deal_key=body.deal_key or "deal_legacy",
+            product_title=body.product_title or "Apparel",
+            category=body.category or "tops",
+            mode=body.mode or "balanced",
+        )
+        return await tryon_job_manager.create_job(legacy_req)
+
+    # Support legacy TryOnJobRequest if person_image is supplied directly
+    if person_img and not body.person_id:
         try:
-            b64_data = body.person_image_b64.split(",")[-1]
+            b64_data = person_img.split(",")[-1]
             raw_p = base64.b64decode(b64_data)
             body.person_id, _, _, _ = save_person_image(raw_p, session_id=session_id)
         except Exception as e:
@@ -293,7 +324,8 @@ async def api_submit_job(body: JobSubmissionBody, request: Request, response: Re
     if not body.person_id or not body.garment_id:
         # Fall back to legacy manager if existing schema
         legacy_req = TryOnJobRequest(
-            person_image_b64=body.person_image_b64 or "",
+            person_image=person_img or "",
+            person_image_b64=person_img or "",
             garment_image_url=body.garment_image_url or "",
             product_id=body.product_id or "deal_legacy",
             deal_key=body.deal_key or "deal_legacy",

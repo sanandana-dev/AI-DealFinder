@@ -8,6 +8,7 @@
   
   <!-- Modern Clean Typography & Styles -->
   <link rel="stylesheet" href="style.css" />
+  <link rel="stylesheet" href="tryon.css" />
   
   <!-- MediaPipe Pose WebAssembly for On-Device Live Mirror AR -->
   <script src="https://cdn.jsdelivr.net/npm/@mediapipe/camera_utils/camera_utils.js" crossorigin="anonymous"></script>
@@ -15,6 +16,7 @@
 
   <!-- Deferred Application Logic -->
   <script src="app.js" defer></script>
+  <script src="tryon.js" defer></script>
 </head>
 <body>
 
@@ -970,10 +972,15 @@
                     <div style="font-size: 32px; margin-bottom: 8px;">👤</div>
                     <h5 style="font-size: 14px; font-weight: 700; color: var(--text-primary); margin-bottom: 4px;">Provide Your Photo</h5>
                     <p style="font-size: 12px; color: var(--text-muted); margin-bottom: 14px;">Upload a full-length photo or snapshot</p>
-                    <label class="btn-ghost-nav" style="cursor: pointer; display: inline-block; font-size: 12px; padding: 6px 14px; border: 1px solid var(--border-subtle);">
-                      📁 Choose Photo
-                      <input type="file" id="tryon-file-input" accept="image/jpeg,image/png,image/webp" style="display: none;" />
-                    </label>
+                    <div style="display: flex; gap: 8px; justify-content: center; flex-wrap: wrap;">
+                      <label class="btn-ghost-nav" style="cursor: pointer; display: inline-block; font-size: 12px; padding: 6px 14px; border: 1px solid var(--border-subtle);">
+                        📁 Choose Photo
+                        <input type="file" id="tryon-file-input" accept="image/jpeg,image/png,image/webp" style="display: none;" />
+                      </label>
+                      <button id="btn-reuse-photo" type="button" class="btn-ghost-nav" style="display: none; font-size: 12px; padding: 6px 14px; border: 1px solid var(--border-subtle);">
+                        🔄 Reuse Last Photo
+                      </button>
+                    </div>
                   </div>
                 </div>
 
@@ -1031,16 +1038,22 @@
                 <input type="range" min="0" max="100" value="50" class="tryon-comp-slider" id="tryon-comp-slider" />
               </div>
 
-              <div style="display: flex; justify-content: space-between; align-items: center;">
+              <div style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 8px;">
                 <span id="tryon-render-time-badge" style="font-size: 12px; color: var(--text-dim);">
                   Generated in 4.2s (FASHN VTON v1.5)
                 </span>
-                <div style="display: flex; gap: 8px;">
+                <div style="display: flex; gap: 8px; flex-wrap: wrap;">
                   <button id="btn-reset-hd" class="btn-ghost-nav" style="font-size: 12px; padding: 6px 12px; border: 1px solid var(--border-subtle);">
                     🔄 Try Another
                   </button>
+                  <button id="btn-share-tryon" class="btn-ghost-nav" style="font-size: 12px; padding: 6px 12px; border: 1px solid var(--border-subtle);">
+                    🔗 Share
+                  </button>
                   <a id="btn-download-tryon" href="#" download="dealfinder_tryon.jpg" class="btn-primary-nav" style="font-size: 12px; padding: 6px 16px; text-decoration: none;">
-                    ⬇️ Download Result
+                    ⬇️ Save
+                  </a>
+                  <a id="btn-tryon-buy" href="#" target="_blank" rel="noopener noreferrer" class="btn-primary-nav" style="font-size: 12px; padding: 6px 16px; text-decoration: none; background: var(--accent-green, #10b981);">
+                    🛍️ Buy Product
                   </a>
                 </div>
               </div>
