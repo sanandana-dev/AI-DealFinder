@@ -140,6 +140,21 @@ class Settings(BaseSettings):
     ollama_base_url: str = "http://localhost:11434/v1"
 
     # --- Virtual Try-On (VTON) Subsystem ---
+    tryon_enabled: bool = False
+    tryon_url_import_enabled: bool = False
+    tryon_live_ar_enabled: bool = False
+    tryon_provider: str = "fashn"
+    tryon_provider_api_key: str = ""
+    tryon_timeout_seconds: float = 60.0
+    tryon_max_concurrent: int = 2
+    tryon_max_upload_mb: int = 8
+    tryon_result_ttl_minutes: int = 60
+    tryon_person_ttl_minutes: int = 30
+    tryon_daily_limit_per_session: int = 10
+    tryon_global_daily_limit: int = 100
+    tryon_allowed_fetch_hosts: str = ""
+
+    # Legacy & Pipeline Support
     tryon_mode: str = "browser_only"  # "browser_only", "local_gpu", "remote_worker"
     tryon_weights_dir: str = "./weights/fashn-vton-1.5"
     tryon_device: str = "auto"  # "auto", "cuda", "cpu"
@@ -176,6 +191,12 @@ class Settings(BaseSettings):
     @property
     def openrouter_fallback_model_list(self) -> List[str]:
         return [m.strip() for m in self.openrouter_fallback_models.split(",") if m.strip()]
+
+    @property
+    def tryon_allowed_hosts_list(self) -> List[str]:
+        if not self.tryon_allowed_fetch_hosts:
+            return []
+        return [h.strip().lower() for h in self.tryon_allowed_fetch_hosts.split(",") if h.strip()]
 
 
 settings = Settings()

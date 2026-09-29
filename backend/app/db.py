@@ -308,6 +308,60 @@ CREATE TABLE IF NOT EXISTS scheduler_locks (
     locked_by TEXT NOT NULL,
     expires_at TEXT NOT NULL
 );
+
+-- Virtual Try-On Subsystem (Phase 2)
+CREATE TABLE IF NOT EXISTS tryon_jobs (
+    id TEXT PRIMARY KEY,
+    session_id TEXT NOT NULL,
+    cache_key TEXT NOT NULL,
+    person_id TEXT,
+    garment_id TEXT,
+    category TEXT NOT NULL,
+    provider TEXT NOT NULL,
+    status TEXT NOT NULL,
+    error_code TEXT,
+    error_message TEXT,
+    progress_pct INTEGER DEFAULT 0,
+    result_url TEXT,
+    result_hash TEXT,
+    cost_units REAL DEFAULT 1.0,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    completed_at TEXT,
+    expires_at TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_tryon_jobs_session ON tryon_jobs(session_id);
+CREATE INDEX IF NOT EXISTS idx_tryon_jobs_cache_key ON tryon_jobs(cache_key);
+CREATE INDEX IF NOT EXISTS idx_tryon_jobs_status ON tryon_jobs(status);
+
+CREATE TABLE IF NOT EXISTS tryon_garments (
+    id TEXT PRIMARY KEY,
+    garment_hash TEXT NOT NULL,
+    category TEXT NOT NULL,
+    source_url TEXT,
+    deal_id INTEGER,
+    variant_key TEXT,
+    affiliate_url TEXT,
+    image_path TEXT NOT NULL,
+    width INTEGER,
+    height INTEGER,
+    colors TEXT,
+    created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_tryon_garments_hash ON tryon_garments(garment_hash);
+
+CREATE TABLE IF NOT EXISTS tryon_persons (
+    id TEXT PRIMARY KEY,
+    session_id TEXT NOT NULL,
+    person_hash TEXT NOT NULL,
+    image_path TEXT NOT NULL,
+    width INTEGER,
+    height INTEGER,
+    created_at TEXT NOT NULL,
+    expires_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_tryon_persons_session ON tryon_persons(session_id);
+CREATE INDEX IF NOT EXISTS idx_tryon_persons_expires ON tryon_persons(expires_at);
 """
 
 
@@ -490,6 +544,17 @@ def init_db() -> None:
                 conn.execute("ALTER TABLE price_alerts ADD COLUMN session_id TEXT NOT NULL DEFAULT 'default'")
             if "last_alerted_at" not in existing_alert_cols:
                 conn.execute("ALTER TABLE price_alerts ADD COLUMN last_alerted_at TEXT")
+
+            # Check/add Try-On additive columns (Phase 2)
+            cur_deals_tryon = conn.execute("PRAGMA table_info(deals)")
+            existing_deal_tryon_cols = {row["name"] for row in cur_deals_tryon.fetchall()}
+            if "garment_category" not in existing_deal_tryon_cols:
+                conn.execute("ALTER TABLE deals ADD COLUMN garment_category TEXT")
+
+            cur_offers_tryon = conn.execute("PRAGMA table_info(offers)")
+            existing_offer_tryon_cols = {row["name"] for row in cur_offers_tryon.fetchall()}
+            if "image_url" not in existing_offer_tryon_cols:
+                conn.execute("ALTER TABLE offers ADD COLUMN image_url TEXT")
 
             conn.execute("CREATE INDEX IF NOT EXISTS idx_deals_category ON deals(category)")
             conn.execute("CREATE INDEX IF NOT EXISTS idx_deals_category_subcat ON deals(primary_category, subcategory)")
@@ -2527,3 +2592,217 @@ def batch_persist_search_results(
                         )
         finally:
             conn.close()
+
+
+# ==============================================================================
+# Virtual Try-On Persistence Helpers (Phase 2)
+# ==============================================================================
+
+def save_tryon_job(job_dict: dict) -> None:
+    with _lock:
+        conn = get_conn()
+        try:
+            conn.execute(
+                """
+                INSERT INTO tryon_jobs (
+                    id, session_id, cache_key, person_id, garment_id,
+                    category, provider, status, error_code, error_message,
+                    progress_pct, result_url, result_hash, cost_units,
+                    created_at, updated_at, completed_at, expires_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(id) DO UPDATE SET
+                    status=excluded.status,
+                    error_code=excluded.error_code,
+                    error_message=excluded.error_message,
+                    progress_pct=excluded.progress_pct,
+                    result_url=excluded.result_url,
+                    result_hash=excluded.result_hash,
+                    updated_at=excluded.updated_at,
+                    completed_at=excluded.completed_at,
+                    expires_at=excluded.expires_at
+                """,
+                (
+                    job_dict["id"],
+                    job_dict.get("session_id", "default"),
+                    job_dict["cache_key"],
+                    job_dict.get("person_id"),
+                    job_dict.get("garment_id"),
+                    job_dict.get("category", "tops"),
+                    job_dict.get("provider", "fashn"),
+                    job_dict.get("status", "queued"),
+                    job_dict.get("error_code"),
+                    job_dict.get("error_message"),
+                    job_dict.get("progress_pct", 0),
+                    job_dict.get("result_url"),
+                    job_dict.get("result_hash"),
+                    job_dict.get("cost_units", 1.0),
+                    job_dict["created_at"],
+                    job_dict["updated_at"],
+                    job_dict.get("completed_at"),
+                    job_dict.get("expires_at"),
+                ),
+            )
+            conn.commit()
+        finally:
+            conn.close()
+
+
+def update_tryon_job(job_id: str, updates: dict) -> None:
+    if not updates:
+        return
+    with _lock:
+        conn = get_conn()
+        try:
+            fields = []
+            vals = []
+            for k, v in updates.items():
+                fields.append(f"{k} = ?")
+                vals.append(v)
+            vals.append(job_id)
+            query = f"UPDATE tryon_jobs SET {', '.join(fields)} WHERE id = ?"
+            conn.execute(query, tuple(vals))
+            conn.commit()
+        finally:
+            conn.close()
+
+
+def get_tryon_job(job_id: str) -> Optional[dict]:
+    with _lock:
+        conn = get_conn()
+        try:
+            cur = conn.execute("SELECT * FROM tryon_jobs WHERE id = ?", (job_id,))
+            row = cur.fetchone()
+            return dict(row) if row else None
+        finally:
+            conn.close()
+
+
+def get_tryon_job_by_cache_key(cache_key: str) -> Optional[dict]:
+    with _lock:
+        conn = get_conn()
+        try:
+            cur = conn.execute(
+                "SELECT * FROM tryon_jobs WHERE cache_key = ? AND status = 'done' ORDER BY created_at DESC LIMIT 1",
+                (cache_key,),
+            )
+            row = cur.fetchone()
+            return dict(row) if row else None
+        finally:
+            conn.close()
+
+
+def save_tryon_garment(garment_dict: dict) -> None:
+    with _lock:
+        conn = get_conn()
+        try:
+            conn.execute(
+                """
+                INSERT OR REPLACE INTO tryon_garments (
+                    id, garment_hash, category, source_url, deal_id,
+                    variant_key, affiliate_url, image_path, width, height,
+                    colors, created_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    garment_dict["id"],
+                    garment_dict["garment_hash"],
+                    garment_dict.get("category", "tops"),
+                    garment_dict.get("source_url"),
+                    garment_dict.get("deal_id"),
+                    garment_dict.get("variant_key"),
+                    garment_dict.get("affiliate_url"),
+                    garment_dict["image_path"],
+                    garment_dict.get("width"),
+                    garment_dict.get("height"),
+                    garment_dict.get("colors"),
+                    garment_dict["created_at"],
+                ),
+            )
+            conn.commit()
+        finally:
+            conn.close()
+
+
+def get_tryon_garment(garment_id: str) -> Optional[dict]:
+    with _lock:
+        conn = get_conn()
+        try:
+            cur = conn.execute("SELECT * FROM tryon_garments WHERE id = ?", (garment_id,))
+            row = cur.fetchone()
+            return dict(row) if row else None
+        finally:
+            conn.close()
+
+
+def get_tryon_garment_by_hash(garment_hash: str) -> Optional[dict]:
+    with _lock:
+        conn = get_conn()
+        try:
+            cur = conn.execute(
+                "SELECT * FROM tryon_garments WHERE garment_hash = ? ORDER BY created_at DESC LIMIT 1",
+                (garment_hash,),
+            )
+            row = cur.fetchone()
+            return dict(row) if row else None
+        finally:
+            conn.close()
+
+
+def save_tryon_person(
+    person_id: str,
+    session_id: str,
+    person_hash: str,
+    image_path: str,
+    width: int,
+    height: int,
+    created_at: str,
+    expires_at: str,
+) -> None:
+    with _lock:
+        conn = get_conn()
+        try:
+            conn.execute(
+                """
+                INSERT OR REPLACE INTO tryon_persons (
+                    id, session_id, person_hash, image_path, width, height, created_at, expires_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (person_id, session_id, person_hash, image_path, width, height, created_at, expires_at),
+            )
+            conn.commit()
+        finally:
+            conn.close()
+
+
+def get_tryon_person(person_id: str) -> Optional[dict]:
+    with _lock:
+        conn = get_conn()
+        try:
+            cur = conn.execute("SELECT * FROM tryon_persons WHERE id = ?", (person_id,))
+            row = cur.fetchone()
+            return dict(row) if row else None
+        finally:
+            conn.close()
+
+
+def delete_tryon_person(person_id: str) -> bool:
+    with _lock:
+        conn = get_conn()
+        try:
+            cur = conn.execute("DELETE FROM tryon_persons WHERE id = ?", (person_id,))
+            conn.commit()
+            return cur.rowcount > 0
+        finally:
+            conn.close()
+
+
+def get_expired_tryon_persons() -> List[dict]:
+    now_iso = datetime.now(timezone.utc).isoformat()
+    with _lock:
+        conn = get_conn()
+        try:
+            cur = conn.execute("SELECT * FROM tryon_persons WHERE expires_at <= ?", (now_iso,))
+            return [dict(r) for r in cur.fetchall()]
+        finally:
+            conn.close()
+

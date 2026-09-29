@@ -24,7 +24,6 @@ from urllib.parse import urljoin, urlparse
 from bs4 import BeautifulSoup
 
 from .. import db
-from ..adapters.scrapers.base_scraper import fetch_html
 
 logger = logging.getLogger("dealfinder.image_extractor")
 
@@ -458,6 +457,7 @@ async def fetch_and_extract_product_image(
     if not product_url or not product_url.startswith("http"):
         return None
 
+    from ..adapters.scrapers.base_scraper import fetch_html
     try:
         html, status = await fetch_html(
             product_url,

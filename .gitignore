@@ -95,4 +95,6 @@ weights/
 *.onnx
 backend/scratch/
 scratch/
+data/
+backend/app/data/
 

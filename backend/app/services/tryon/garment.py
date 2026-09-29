@@ -3,10 +3,13 @@ Garment preprocessor: category detection, image fetching, and optional backgroun
 """
 from __future__ import annotations
 
+from datetime import datetime, timezone
 import io
 import logging
+from pathlib import Path
 import re
 from typing import Optional, Dict
+import uuid
 
 import httpx
 from PIL import Image, ImageDraw, ImageFilter
@@ -194,4 +197,220 @@ class GarmentProcessor:
             _TRANSPARENT_GARMENT_CACHE.pop(next(iter(_TRANSPARENT_GARMENT_CACHE)))
         _TRANSPARENT_GARMENT_CACHE[valid_url] = png_bytes
         return png_bytes
+
+
+GARMENT_DIR = Path(__file__).resolve().parent.parent.parent / "data" / "tryon" / "garments"
+GARMENT_DIR.mkdir(parents=True, exist_ok=True)
+
+
+async def resolve_garment(
+    deal_id: Optional[int] = None,
+    variant_key: Optional[str] = None,
+    product_url: Optional[str] = None,
+    image_bytes: Optional[bytes] = None,
+    category_hint: Optional[str] = None,
+) -> Dict[str, Any]:
+    """Resolves and normalizes a garment from deal_id, variant_key, product_url, or direct image bytes.
+
+    Returns:
+        {
+            "garment_id": str,
+            "garment_hash": str,
+            "image_bytes": bytes,
+            "category": str,
+            "colors": Optional[str],
+            "source_url": Optional[str],
+            "deal_id": Optional[int],
+            "variant_key": Optional[str],
+            "affiliate_url": Optional[str],
+            "width": int,
+            "height": int,
+        }
+    """
+    from ... import db
+    from ..image_pipeline import process_image, ImagePipelineError
+    from ..url_safety import safe_fetch_url, validate_url
+    from ..image_extractor import fetch_and_extract_product_image
+
+    raw_bytes: Optional[bytes] = None
+    source_url: Optional[str] = None
+    affiliate_url: Optional[str] = None
+    title: str = ""
+    inferred_category = category_hint or "tops"
+    colors: Optional[str] = None
+
+    # 1. Direct upload bytes
+    if image_bytes:
+        raw_bytes = image_bytes
+        source_url = "upload://direct"
+
+    # 2. Resolve via deal_id
+    elif deal_id:
+        conn = db.get_conn()
+        try:
+            cur = conn.execute("SELECT * FROM deals WHERE id = ?", (deal_id,))
+            deal = cur.fetchone()
+            if not deal:
+                raise ValueError(f"Deal with id={deal_id} not found.")
+            deal_dict = dict(deal)
+            title = deal_dict.get("product_title", "")
+            source_url = deal_dict.get("url")
+            affiliate_url = deal_dict.get("affiliate_url")
+            variant_key = variant_key or deal_dict.get("variant_key")
+            img_candidate = deal_dict.get("image_url")
+            if img_candidate:
+                is_safe, _ = validate_url(img_candidate)
+                if is_safe:
+                    try:
+                        raw_bytes, _ = await safe_fetch_url(img_candidate)
+                    except Exception as e:
+                        logger.warning("Failed to fetch deal image %s: %e", img_candidate, e)
+            if not raw_bytes and source_url:
+                extracted = await fetch_and_extract_product_image(source_url)
+                if extracted:
+                    raw_bytes, _ = await safe_fetch_url(extracted)
+        finally:
+            conn.close()
+
+    # 3. Resolve via variant_key
+    elif variant_key:
+        conn = db.get_conn()
+        try:
+            cur = conn.execute(
+                "SELECT * FROM deals WHERE variant_key = ? ORDER BY deal_score DESC LIMIT 1",
+                (variant_key,)
+            )
+            deal = cur.fetchone()
+            if deal:
+                deal_dict = dict(deal)
+                deal_id = deal_dict.get("id")
+                title = deal_dict.get("product_title", "")
+                source_url = deal_dict.get("url")
+                affiliate_url = deal_dict.get("affiliate_url")
+                img_candidate = deal_dict.get("image_url")
+                if img_candidate:
+                    is_safe, _ = validate_url(img_candidate)
+                    if is_safe:
+                        try:
+                            raw_bytes, _ = await safe_fetch_url(img_candidate)
+                        except Exception:
+                            pass
+            if not raw_bytes:
+                # Try products table
+                cur_p = conn.execute("SELECT * FROM products WHERE variant_key = ?", (variant_key,))
+                prod = cur_p.fetchone()
+                if prod:
+                    prod_dict = dict(prod)
+                    title = prod_dict.get("canonical_title", "")
+                    colors = prod_dict.get("color")
+                    img_candidate = prod_dict.get("image_url")
+                    if img_candidate:
+                        is_safe, _ = validate_url(img_candidate)
+                        if is_safe:
+                            try:
+                                raw_bytes, _ = await safe_fetch_url(img_candidate)
+                            except Exception:
+                                pass
+        finally:
+            conn.close()
+
+    # 4. Resolve via product_url
+    elif product_url:
+        source_url = product_url
+        is_safe, reason = validate_url(product_url)
+        if not is_safe:
+            raise ValueError(f"Unsafe or forbidden product URL: {reason}")
+        extracted = await fetch_and_extract_product_image(product_url)
+        if extracted:
+            raw_bytes, _ = await safe_fetch_url(extracted)
+        else:
+            # Maybe the URL is a direct image URL
+            try:
+                raw_bytes, _ = await safe_fetch_url(product_url)
+            except Exception as e:
+                raise ValueError(f"Could not extract or fetch garment image from {product_url}: {e}")
+
+    if not raw_bytes:
+        raise ValueError("Could not resolve garment image from the provided inputs.")
+
+    # Determine apparel category
+    if not category_hint:
+        inferred = GarmentProcessor.infer_category(title)
+        inferred_category = inferred.value if hasattr(inferred, "value") else str(inferred)
+    else:
+        inferred_category = category_hint
+
+    # Process and sanitize garment image
+    # Note: Require min 512px short side if possible; if input is smaller, resize safely
+    try:
+        sanitized_bytes, g_hash, w, h = process_image(
+            raw_bytes,
+            max_long_side=1024,
+            min_short_side=512,
+            output_format="JPEG",
+            quality=92,
+        )
+    except ImagePipelineError:
+        # Fallback to lower threshold if retailer thumbnail
+        sanitized_bytes, g_hash, w, h = process_image(
+            raw_bytes,
+            max_long_side=1024,
+            min_short_side=256,
+            output_format="JPEG",
+            quality=92,
+        )
+
+    # Check existing garment by hash
+    existing = db.get_tryon_garment_by_hash(g_hash)
+    if existing:
+        garment_id = existing["id"]
+        return {
+            "garment_id": garment_id,
+            "garment_hash": g_hash,
+            "image_bytes": sanitized_bytes,
+            "category": existing.get("category", inferred_category),
+            "colors": existing.get("colors") or colors,
+            "source_url": existing.get("source_url") or source_url,
+            "deal_id": existing.get("deal_id") or deal_id,
+            "variant_key": existing.get("variant_key") or variant_key,
+            "affiliate_url": existing.get("affiliate_url") or affiliate_url,
+            "width": w,
+            "height": h,
+        }
+
+    garment_id = f"g_{uuid.uuid4().hex}"
+    file_path = GARMENT_DIR / f"{garment_id}.jpg"
+    file_path.write_bytes(sanitized_bytes)
+
+    now_iso = datetime.now(timezone.utc).isoformat()
+    garment_record = {
+        "id": garment_id,
+        "garment_hash": g_hash,
+        "category": inferred_category,
+        "source_url": source_url,
+        "deal_id": deal_id,
+        "variant_key": variant_key,
+        "affiliate_url": affiliate_url,
+        "image_path": str(file_path),
+        "width": w,
+        "height": h,
+        "colors": colors,
+        "created_at": now_iso,
+    }
+    db.save_tryon_garment(garment_record)
+
+    return {
+        "garment_id": garment_id,
+        "garment_hash": g_hash,
+        "image_bytes": sanitized_bytes,
+        "category": inferred_category,
+        "colors": colors,
+        "source_url": source_url,
+        "deal_id": deal_id,
+        "variant_key": variant_key,
+        "affiliate_url": affiliate_url,
+        "width": w,
+        "height": h,
+    }
+
 
