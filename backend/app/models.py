@@ -104,6 +104,12 @@ class NormalizedSpecs(BaseModel):
     generation: Optional[str] = None
     bundle: Optional[str] = None
     product_type: Optional[str] = None
+    gender: Optional[str] = None
+    fashion_fit: Optional[str] = None
+    fashion_style: Optional[str] = None
+    fashion_size: Optional[str] = None
+    fashion_age_min: Optional[int] = None
+    fashion_age_max: Optional[int] = None
 
     def variant_key(self) -> str:
         parts = [
@@ -117,6 +123,8 @@ class NormalizedSpecs(BaseModel):
             (self.generation or "none").lower().strip(),
             (self.bundle or "none").lower().strip(),
             (self.product_type or "none").lower().strip(),
+            (self.gender or "none").lower().strip(),
+            (self.fashion_size or "none").lower().strip(),
         ]
         return "|".join(parts)
 
@@ -262,6 +270,13 @@ class ParsedIntent(BaseModel):
     accessory_allowed: bool = False
     primary_requirement: Optional[str] = None
     secondary_requirements: List[str] = Field(default_factory=list)
+    gender: Optional[str] = None
+    age_min: Optional[int] = None
+    age_max: Optional[int] = None
+    style: Optional[str] = None
+    color: Optional[str] = None
+    fit: Optional[str] = None
+    fashion_attributes: Dict[str, str] = Field(default_factory=dict)
 
 
 class UnifiedProductOffer(BaseModel):

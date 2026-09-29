@@ -249,7 +249,8 @@ CREATE TABLE IF NOT EXISTS users (
     user_id TEXT PRIMARY KEY,
     email TEXT UNIQUE NOT NULL,
     password_hash TEXT NOT NULL,
-    created_at TEXT NOT NULL
+    created_at TEXT NOT NULL,
+    tier TEXT DEFAULT 'free'
 );
 CREATE INDEX IF NOT EXISTS idx_users_email ON users(email);
 
@@ -377,6 +378,13 @@ def init_db() -> None:
                     conn.execute("ALTER TABLE price_alerts ADD COLUMN last_alerted_at TEXT")
 
             conn.executescript(SCHEMA)
+
+            # Check/add tier column to users if migrating
+            cur_users = conn.execute("PRAGMA table_info(users)")
+            existing_user_cols = {row["name"] for row in cur_users.fetchall()}
+            if "tier" not in existing_user_cols:
+                conn.execute("ALTER TABLE users ADD COLUMN tier TEXT DEFAULT 'free'")
+
             # Check/add columns to deals if migrating from earlier schema
             cur = conn.execute("PRAGMA table_info(deals)")
             existing_cols = {row["name"] for row in cur.fetchall()}
@@ -2010,19 +2018,20 @@ def format_deal_row(deal: Union[sqlite3.Row, Dict[str, Any]]) -> Dict[str, Any]:
 # User Accounts & Auth DB Operations (Phase 3.1)
 # ---------------------------------------------------------------------------
 
-def create_user(user_id: str, email: str, password_hash: str) -> dict:
+def create_user(user_id: str, email: str, password_hash: str, tier: str = "free") -> dict:
     created_at = datetime.now(timezone.utc).isoformat()
+    clean_tier = (tier or "free").lower().strip()
     with _lock:
         conn = get_conn()
         try:
             conn.execute(
-                "INSERT INTO users (user_id, email, password_hash, created_at) VALUES (?, ?, ?, ?)",
-                (user_id, email.lower().strip(), password_hash, created_at),
+                "INSERT INTO users (user_id, email, password_hash, created_at, tier) VALUES (?, ?, ?, ?, ?)",
+                (user_id, email.lower().strip(), password_hash, created_at, clean_tier),
             )
             conn.commit()
         finally:
             conn.close()
-    return {"user_id": user_id, "email": email.lower().strip(), "created_at": created_at}
+    return {"user_id": user_id, "email": email.lower().strip(), "created_at": created_at, "tier": clean_tier}
 
 
 def get_user_by_email(email: str) -> Optional[dict]:
@@ -2030,7 +2039,7 @@ def get_user_by_email(email: str) -> Optional[dict]:
         conn = get_conn()
         try:
             cur = conn.execute(
-                "SELECT user_id, email, password_hash, created_at FROM users WHERE email = ?",
+                "SELECT user_id, email, password_hash, created_at, COALESCE(tier, 'free') as tier FROM users WHERE email = ?",
                 (email.lower().strip(),),
             )
             row = cur.fetchone()
@@ -2044,11 +2053,23 @@ def get_user_by_id(user_id: str) -> Optional[dict]:
         conn = get_conn()
         try:
             cur = conn.execute(
-                "SELECT user_id, email, password_hash, created_at FROM users WHERE user_id = ?",
+                "SELECT user_id, email, password_hash, created_at, COALESCE(tier, 'free') as tier FROM users WHERE user_id = ?",
                 (user_id,),
             )
             row = cur.fetchone()
             return dict(row) if row else None
+        finally:
+            conn.close()
+
+
+def update_user_tier(user_id: str, tier: str) -> bool:
+    clean_tier = (tier or "free").lower().strip()
+    with _lock:
+        conn = get_conn()
+        try:
+            cur = conn.execute("UPDATE users SET tier = ? WHERE user_id = ?", (clean_tier, user_id))
+            conn.commit()
+            return cur.rowcount > 0
         finally:
             conn.close()
 
@@ -2076,7 +2097,7 @@ def get_user_by_token(token: str) -> Optional[dict]:
         try:
             cur = conn.execute(
                 """
-                SELECT u.user_id, u.email, u.created_at, s.expires_at
+                SELECT u.user_id, u.email, COALESCE(u.tier, 'free') as tier, u.created_at, s.expires_at
                 FROM user_sessions s
                 JOIN users u ON s.user_id = u.user_id
                 WHERE s.token = ? AND (s.expires_at IS NULL OR s.expires_at > ?)
@@ -2089,6 +2110,7 @@ def get_user_by_token(token: str) -> Optional[dict]:
             return {
                 "user_id": row["user_id"],
                 "email": row["email"],
+                "tier": row["tier"] or "free",
                 "created_at": row["created_at"],
             }
         finally:

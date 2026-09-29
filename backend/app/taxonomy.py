@@ -36,6 +36,22 @@ class ProductType(str, Enum):
     REPLACEMENT_PART = "replacement_part"
     OTHER_ACCESSORY = "other_accessory"
 
+    # Fashion
+    T_SHIRT = "t_shirt"
+    SHIRT = "shirt"
+    JEANS = "jeans"
+    TROUSERS = "trousers"
+    HOODIE = "hoodie"
+    JACKET = "jacket"
+    KURTI = "kurti"
+    SAREE = "saree"
+    DRESS = "dress"
+    TOP = "top"
+    SHORTS = "shorts"
+    SHOES = "shoes"
+    SNEAKERS = "sneakers"
+    SANDALS = "sandals"
+
 
 DEVICE_PRODUCT_TYPES: Set[str] = {
     ProductType.SMARTPHONE.value,
@@ -62,6 +78,23 @@ ACCESSORY_PRODUCT_TYPES: Set[str] = {
     ProductType.PHONE_HOLDER.value,
     ProductType.REPLACEMENT_PART.value,
     ProductType.OTHER_ACCESSORY.value,
+}
+
+FASHION_PRODUCT_TYPES: Set[str] = {
+    ProductType.T_SHIRT.value,
+    ProductType.SHIRT.value,
+    ProductType.JEANS.value,
+    ProductType.TROUSERS.value,
+    ProductType.HOODIE.value,
+    ProductType.JACKET.value,
+    ProductType.KURTI.value,
+    ProductType.SAREE.value,
+    ProductType.DRESS.value,
+    ProductType.TOP.value,
+    ProductType.SHORTS.value,
+    ProductType.SHOES.value,
+    ProductType.SNEAKERS.value,
+    ProductType.SANDALS.value,
 }
 
 
@@ -199,6 +232,23 @@ _CAMERA_RE = re.compile(
     re.I,
 )
 
+# ── Fashion Patterns ──────────────────────────────────────────────────────────
+
+_T_SHIRT_RE = re.compile(r"\b(t[- ]?shirts?|tees?|polo\s*(?:t[- ]?shirt|tee)?)\b", re.I)
+_HOODIE_RE = re.compile(r"\b(hoodies?|sweatshirts?)\b", re.I)
+_JACKET_RE = re.compile(r"\b(jackets?|blazers?|coats?|bomber\s*jacket|windbreaker)\b", re.I)
+_KURTI_RE = re.compile(r"\b(kurtis?|kurtas?|anarkali|kurta\s*set)\b", re.I)
+_SAREE_RE = re.compile(r"\b(sarees?|saris?)\b", re.I)
+_DRESS_RE = re.compile(r"\b(dress(?:es)?|gowns?|maxi\s*dress|frocks?|jumpsuits?)\b", re.I)
+_JEANS_RE = re.compile(r"\b(jeans?|denims?)\b", re.I)
+_TROUSERS_RE = re.compile(r"\b(trousers?|pants?|chinos?|cargo\s*pants?|joggers?|track\s*pants?)\b", re.I)
+_TOP_RE = re.compile(r"\b(tops?|tunics?|crop\s*tops?)\b", re.I)
+_SHORTS_RE = re.compile(r"\b(shorts?|bermudas?)\b", re.I)
+_SNEAKERS_RE = re.compile(r"\b(sneakers?|running\s*shoes?|sports\s*shoes?|canvas\s*shoes?)\b", re.I)
+_SANDALS_RE = re.compile(r"\b(sandals?|slippers?|flip[- ]flops?|slides|clogs?)\b", re.I)
+_SHOES_RE = re.compile(r"\b(shoes?|footwear|loafers?|boots?|formal\s*shoes?|heels?|flats?)\b", re.I)
+_SHIRT_RE = re.compile(r"\b(shirts?|formal\s*shirt|casual\s*shirt)\b", re.I)
+
 
 def classify_product_type(title: str, price: Optional[float] = None) -> Optional[str]:
     """
@@ -264,6 +314,36 @@ def classify_product_type(title: str, price: Optional[float] = None) -> Optional
             return ProductType.OTHER_ACCESSORY.value
         return ProductType.SMARTPHONE.value
 
+    # 3. Canonical fashion classification
+    if _T_SHIRT_RE.search(t):
+        return ProductType.T_SHIRT.value
+    if _HOODIE_RE.search(t):
+        return ProductType.HOODIE.value
+    if _JACKET_RE.search(t):
+        return ProductType.JACKET.value
+    if _KURTI_RE.search(t):
+        return ProductType.KURTI.value
+    if _SAREE_RE.search(t):
+        return ProductType.SAREE.value
+    if _DRESS_RE.search(t):
+        return ProductType.DRESS.value
+    if _JEANS_RE.search(t):
+        return ProductType.JEANS.value
+    if _TROUSERS_RE.search(t):
+        return ProductType.TROUSERS.value
+    if _TOP_RE.search(t):
+        return ProductType.TOP.value
+    if _SHORTS_RE.search(t):
+        return ProductType.SHORTS.value
+    if _SNEAKERS_RE.search(t):
+        return ProductType.SNEAKERS.value
+    if _SANDALS_RE.search(t):
+        return ProductType.SANDALS.value
+    if _SHOES_RE.search(t):
+        return ProductType.SHOES.value
+    if _SHIRT_RE.search(t):
+        return ProductType.SHIRT.value
+
     # Return None rather than guessing
     return None
 
@@ -311,5 +391,35 @@ def classify_query_intent(query: str) -> Tuple[Optional[str], bool]:
         return ProductType.TV.value, False
     if re.search(r"\b(monitor)\b", q):
         return ProductType.MONITOR.value, False
+
+    # 3. Did the user ask for fashion apparel or footwear?
+    if _T_SHIRT_RE.search(q):
+        return ProductType.T_SHIRT.value, False
+    if _HOODIE_RE.search(q):
+        return ProductType.HOODIE.value, False
+    if _JACKET_RE.search(q):
+        return ProductType.JACKET.value, False
+    if _KURTI_RE.search(q):
+        return ProductType.KURTI.value, False
+    if _SAREE_RE.search(q):
+        return ProductType.SAREE.value, False
+    if _DRESS_RE.search(q):
+        return ProductType.DRESS.value, False
+    if _JEANS_RE.search(q):
+        return ProductType.JEANS.value, False
+    if _TROUSERS_RE.search(q):
+        return ProductType.TROUSERS.value, False
+    if _TOP_RE.search(q):
+        return ProductType.TOP.value, False
+    if _SHORTS_RE.search(q):
+        return ProductType.SHORTS.value, False
+    if _SNEAKERS_RE.search(q):
+        return ProductType.SNEAKERS.value, False
+    if _SANDALS_RE.search(q):
+        return ProductType.SANDALS.value, False
+    if _SHOES_RE.search(q):
+        return ProductType.SHOES.value, False
+    if _SHIRT_RE.search(q):
+        return ProductType.SHIRT.value, False
 
     return None, False

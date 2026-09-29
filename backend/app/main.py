@@ -114,6 +114,7 @@ def require_admin_key(
 app.add_middleware(
     CORSMiddleware,
     allow_origins=settings.cors_origins_list,
+    allow_origin_regex=r"^https?://(localhost|127\.0\.0\.1)(:\d+)?$",
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
@@ -121,6 +122,9 @@ app.add_middleware(
 
 from .auth import get_current_user, router as auth_router
 app.include_router(auth_router)
+
+from .services.tryon import tryon_router
+app.include_router(tryon_router)
 
 ALLOWED_DOMAINS = {
     "amazon.in",
@@ -135,6 +139,12 @@ ALLOWED_DOMAINS = {
     "www.snapdeal.com",
     "tatacliq.com",
     "www.tatacliq.com",
+    "myntra.com",
+    "www.myntra.com",
+    "ajio.com",
+    "www.ajio.com",
+    "meesho.com",
+    "www.meesho.com",
 }
 
 

@@ -30,3 +30,14 @@ def test_screen_size_extraction():
     intent = parse_query("Samsung 55 inch 4K TV")
     assert intent.brand == "Samsung"
     assert intent.category == "television"
+
+
+def test_shirt_for_boys_age_range():
+    intent = parse_query("Shirt for boys 9 to 10 years")
+    assert intent.category == "fashion"
+    assert intent.requested_product_type == "shirt"
+    assert intent.gender == "kids"
+    assert intent.age_min == 9
+    assert intent.age_max == 10
+    assert intent.min_price is None
+    assert intent.max_price is None

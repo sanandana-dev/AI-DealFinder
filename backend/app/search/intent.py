@@ -50,10 +50,19 @@ _AMAZON_ASIN_RE = re.compile(r"amazon\.(?:in|com)/.*?/(?:dp|gp/product)/([A-Z0-9
 _FLIPKART_PID_RE = re.compile(r"flipkart\.com/.*?/p/([a-zA-Z0-9]+)", re.IGNORECASE)
 _CROMA_PID_RE = re.compile(r"croma\.com/.*?/p/([0-9]+)", re.IGNORECASE)
 
+# Regex for non-budget units (age, dimensions, generations)
+_NON_BUDGET_UNITS = re.compile(
+    r"^\s*(?:years?|yrs?|yr|y|months?|m|days?|hours?|hrs?|am|pm|cm|mm|inches?|inch|\"|old|standard|std|class|grade|gen|generation)\b",
+    re.I,
+)
+
 # Regex for price extraction
 _UNDER_RE = re.compile(r"\b(?:under|below|less than|<=?)\s*(?:rs\.?|inr|\u20b9)?\s*([\d,]+)\s*(k)?\b", re.IGNORECASE)
 _OVER_RE = re.compile(r"\b(?:over|above|greater than|>=?)\s*(?:rs\.?|inr|\u20b9)?\s*([\d,]+)\s*(k)?\b", re.IGNORECASE)
-_RANGE_RE = re.compile(r"(?:rs\.?|inr|\u20b9)?\s*([\d,]+)\s*(k)?\s*(?:-|to)\s*(?:rs\.?|inr|\u20b9)?\s*([\d,]+)\s*(k)?", re.IGNORECASE)
+_RANGE_RE = re.compile(
+    r"\b(?:(between|from|price range|range)\s+)?(?:(rs\.?|inr|\u20b9)\s*)?([\d,]+)\s*(k)?\s*(?:-|to|and)\s*(?:(rs\.?|inr|\u20b9)\s*)?([\d,]+)\s*(k)?\b",
+    re.IGNORECASE,
+)
 
 # Discovery intent indicators
 _DISCOVERY_KEYWORDS = {
@@ -134,13 +143,26 @@ def classify_intent(query_str: str, category_override: Optional[str] = None, sub
     over_m = _OVER_RE.search(lowered)
 
     if range_m:
-        min_price = _to_num(range_m.group(1), range_m.group(2))
-        max_price = _to_num(range_m.group(3), range_m.group(4))
-    else:
+        kw, cur1, lo, lo_k, cur2, hi, hi_k = range_m.groups()
+        after = lowered[range_m.end():]
+        if not _NON_BUDGET_UNITS.match(after):
+            has_currency = bool(cur1 or cur2 or lo_k or hi_k)
+            has_keyword = bool(kw)
+            lo_val = _to_num(lo, lo_k)
+            hi_val = _to_num(hi, hi_k)
+            if has_currency or has_keyword or (lo_val >= 100 and hi_val >= 100):
+                min_price = lo_val
+                max_price = hi_val
+
+    if max_price is None and min_price is None:
         if under_m:
-            max_price = _to_num(under_m.group(1), under_m.group(2))
+            after = lowered[under_m.end():]
+            if not _NON_BUDGET_UNITS.match(after):
+                max_price = _to_num(under_m.group(1), under_m.group(2))
         if over_m:
-            min_price = _to_num(over_m.group(1), over_m.group(2))
+            after = lowered[over_m.end():]
+            if not _NON_BUDGET_UNITS.match(after):
+                min_price = _to_num(over_m.group(1), over_m.group(2))
 
     # 3. Detect Brand and Specs
     brand = normalize_brand(lowered)

@@ -9,6 +9,7 @@ from __future__ import annotations
 import re
 from typing import Any, Dict, List, Optional, Tuple
 
+from ...query_parser import parse_query
 from ...search.intent_parser import parse_shopping_query_rule_based
 from .models import ShoppingRequirements
 
@@ -51,6 +52,7 @@ def extract_requirements(query: str) -> ShoppingRequirements:
     """
     raw_query = (query or "").strip()
     parsed_base = parse_shopping_query_rule_based(raw_query)
+    parsed_intent = parse_query(raw_query)
 
     lowered = raw_query.lower()
 
@@ -207,6 +209,10 @@ def extract_requirements(query: str) -> ShoppingRequirements:
         category_str = "Smartwatches"
     elif product_type in ("tv", "monitor"):
         category_str = "TVs & Displays"
+    elif (parsed_base.category and parsed_base.category.lower() == "fashion") or parsed_intent.category == "fashion":
+        category_str = "Fashion"
+        if product_type == "general" and parsed_intent.requested_product_type:
+            product_type = parsed_intent.requested_product_type
     elif accessory_allowed:
         category_str = "Accessories"
 
@@ -243,6 +249,24 @@ def extract_requirements(query: str) -> ShoppingRequirements:
     elif product_type == "screen_protector":
         target = brand_prefix or parsed_base.clean_query or "phone"
         clean_terms.append(f"{target} tempered glass")
+    elif category_str == "Fashion" or parsed_intent.category == "fashion":
+        f_parts = []
+        if parsed_intent.gender:
+            f_parts.append(parsed_intent.gender)
+        if parsed_intent.fit:
+            f_parts.append(parsed_intent.fit)
+        if parsed_intent.color:
+            f_parts.append(parsed_intent.color)
+        if parsed_intent.style:
+            f_parts.append(parsed_intent.style)
+        if product_type != "general":
+            f_parts.append(product_type.replace("_", " "))
+        elif parsed_base.clean_query:
+            f_parts.append(parsed_base.clean_query)
+        if f_parts:
+            clean_terms.append(" ".join(f_parts))
+        elif parsed_base.clean_query:
+            clean_terms.append(parsed_base.clean_query)
     else:
         # Fallback to sanitized clean query
         if parsed_base.clean_query:
@@ -272,8 +296,12 @@ def extract_requirements(query: str) -> ShoppingRequirements:
         intent="purchase",
         product_type=product_type,
         category=category_str,
-        budget_max=parsed_base.budget_max,
-        budget_min=parsed_base.budget_min,
+        gender=parsed_intent.gender,
+        fit=parsed_intent.fit,
+        style=parsed_intent.style,
+        color=parsed_intent.color,
+        budget_max=parsed_base.budget_max or parsed_intent.max_price,
+        budget_min=parsed_base.budget_min or parsed_intent.min_price,
         currency="INR",
         primary_requirement=primary_requirement,
         requirements=requirements_dict,

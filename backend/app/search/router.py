@@ -28,9 +28,14 @@ class SearchRouter:
     Unified entry point for search execution across all categories and intents.
     """
 
-    def __init__(self) -> None:
+    def __init__(self, adapters: Optional[List[BaseStoreAdapter]] = None) -> None:
         self.coalescer = single_flight_coalescer
         self.cache = search_lru_cache
+        self.adapters = adapters
+
+    async def route_search(self, *args, **kwargs) -> SearchResponse:
+        """Alias for route_and_search for backward/test compatibility."""
+        return await self.route_and_search(*args, **kwargs)
 
     async def route_and_search(
         self,
@@ -75,6 +80,33 @@ class SearchRouter:
         if shopping_intent.key_specs:
             intent.detected_specs.update(shopping_intent.key_specs)
 
+        # Enrich intent with fine-grained parsed attributes
+        from ..query_parser import parse_query
+        pq = parse_query(query)
+        if pq.gender:
+            setattr(intent, "gender", pq.gender)
+        if pq.age_min is not None:
+            setattr(intent, "age_min", pq.age_min)
+        if pq.age_max is not None:
+            setattr(intent, "age_max", pq.age_max)
+        if pq.requested_product_type:
+            setattr(intent, "requested_product_type", pq.requested_product_type)
+        if pq.fit:
+            setattr(intent, "fit", pq.fit)
+        if pq.style:
+            setattr(intent, "style", pq.style)
+        if pq.color:
+            setattr(intent, "color", pq.color)
+        if pq.fashion_attributes:
+            setattr(intent, "fashion_attributes", pq.fashion_attributes)
+        if pq.category == "fashion" and not category:
+            intent.primary_category = "fashion"
+
+        if min_price is None:
+            intent.min_price = pq.min_price or shopping_intent.budget_min
+        if max_price is None:
+            intent.max_price = pq.max_price or shopping_intent.budget_max
+
         # Determine target primary category
         primary_cat = intent.primary_category or "electronics"
         sub_cat = intent.subcategory
@@ -98,7 +130,7 @@ class SearchRouter:
                     )
 
         # 5. Filter Store Adapters based on Category Strategy
-        all_adapters = real_adapters()
+        all_adapters = self.adapters if self.adapters is not None else real_adapters()
         targeted_adapters = strategy.filter_adapters(all_adapters)
 
         # Clean search terms for scrapers (e.g. "Gaming laptop" instead of "Gaming laptop under 60000")
@@ -114,11 +146,55 @@ class SearchRouter:
 
         async def _execute_search_job() -> SearchResponse:
             from .. import db as db_module
-            # Run search with targeted stores using clean sanitized search query
-            try:
-                resp = await run_search(clean_search_query, targeted_adapters, use_cache=False)
-            except asyncio.CancelledError:
-                raise
+
+            if strategy.has_staged_search():
+                tier_1_adapters = strategy.get_tier_adapters(all_adapters, 1)
+                tier_2_adapters = strategy.get_tier_adapters(all_adapters, 2)
+
+                logger.info(
+                    f"[SearchRouter] Staged search: Launching Stage 1 stores ({[a.store_id for a in tier_1_adapters]})"
+                )
+                try:
+                    resp = await run_search(clean_search_query, tier_1_adapters, use_cache=False)
+                except asyncio.CancelledError:
+                    raise
+
+                # Check if Stage 1 yields sufficient relevant results
+                if strategy.is_tier_1_sufficient(resp.results, intent):
+                    logger.info(
+                        f"[SearchRouter] Stage 1 ({[a.store_id for a in tier_1_adapters]}) produced {len(resp.results)} quality results for '{query}'. Early terminating without calling Stage 2."
+                    )
+                else:
+                    logger.info(
+                        f"[SearchRouter] Stage 1 produced {len(resp.results)} results for '{query}'. Continuing to Stage 2 stores ({[a.store_id for a in tier_2_adapters]})."
+                    )
+                    try:
+                        resp_tier_2 = await run_search(clean_search_query, tier_2_adapters, use_cache=False)
+                    except asyncio.CancelledError:
+                        raise
+
+                    # Merge Stage 2 results with deduplication
+                    existing_vkeys = {r.variant_key for r in resp.results}
+                    for r2 in resp_tier_2.results:
+                        if r2.variant_key not in existing_vkeys:
+                            resp.results.append(r2)
+                            existing_vkeys.add(r2.variant_key)
+                        else:
+                            for existing_r in resp.results:
+                                if existing_r.variant_key == r2.variant_key:
+                                    existing_r.all_offers.extend(r2.all_offers)
+                                    existing_r.total_offers = len(existing_r.all_offers)
+                                    break
+
+                    resp.sources_checked += resp_tier_2.sources_checked
+                    resp.sources_successful += resp_tier_2.sources_successful
+                    resp.source_errors.extend(resp_tier_2.source_errors)
+                    resp.warnings.extend(resp_tier_2.warnings)
+            else:
+                try:
+                    resp = await run_search(clean_search_query, targeted_adapters, use_cache=False)
+                except asyncio.CancelledError:
+                    raise
 
             # Strategy-specific attribute extraction and facet annotation
             extracted_attrs = strategy.extract_attributes(clean_search_query)
@@ -127,6 +203,8 @@ class SearchRouter:
 
             # Strategy-specific result ranking
             resp.results = strategy.rank_results(resp.results, intent)
+            resp.total_matches = len(resp.results)
+            resp.products = _build_unified_products(resp.results)
 
             # Store in both in-memory LRU cache and persistent DB cache
             await self.cache.set(cache_key, resp, ttl_seconds=900)
@@ -136,9 +214,22 @@ class SearchRouter:
                 pass
             return resp
 
-        # Coalesce concurrent identical executions
+        # Coalesce concurrent identical executions with hard global deadline
         try:
-            response: SearchResponse = await self.coalescer.execute(coalesce_key, _execute_search_job)
+            response: SearchResponse = await asyncio.wait_for(
+                self.coalescer.execute(coalesce_key, _execute_search_job),
+                timeout=16.0,
+            )
+        except asyncio.TimeoutError:
+            logger.warning("[SearchRouter] Global search deadline (16s) reached for query '%s'", query)
+            response = SearchResponse(
+                query=query,
+                status="timeout",
+                search_time_ms=int((time.perf_counter() - start_time) * 1000),
+                stores_compared=0,
+                products=[],
+                warnings=["Search timed out waiting for stores to respond."],
+            )
         except asyncio.CancelledError:
             logger.info("[SearchRouter] Search cancelled for query '%s'", query)
             raise

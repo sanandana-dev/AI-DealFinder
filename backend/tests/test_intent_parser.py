@@ -78,3 +78,12 @@ async def test_use_cases_extraction():
 
     c2 = parse_shopping_query_rule_based("lightweight laptop for student under 40000")
     assert c2.primary_use_case in ("student", "travel")
+
+
+@pytest.mark.asyncio
+async def test_age_range_not_misidentified_as_budget():
+    """Verify 'Shirt for boys 9 to 10 years' does NOT extract budget_min=9, budget_max=10."""
+    intent = await parse_shopping_query("Shirt for boys 9 to 10 years")
+    assert intent.budget_min is None
+    assert intent.budget_max is None
+    assert "9 to 10 years" in intent.clean_query.lower()

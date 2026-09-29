@@ -249,6 +249,54 @@ def normalize_offer_specs(offer: RawOffer, hint_brand: Optional[str] = None) -> 
     from .taxonomy import classify_product_type
     product_type = classify_product_type(title, price=offer.raw_price)
 
+    # Fashion facets
+    lowered_title = title.lower()
+    gender = None
+    if re.search(r"\b(women|women's|womens|female|ladies|lady)\b", lowered_title):
+        gender = "women"
+    elif re.search(r"\b(men|men's|mens|male|gentleman)\b", lowered_title):
+        gender = "men"
+    elif re.search(r"\b(kids|children|baby|boys?|girls?)\b", lowered_title):
+        gender = "kids"
+    elif re.search(r"\b(unisex)\b", lowered_title):
+        gender = "unisex"
+
+    fashion_age_min = None
+    fashion_age_max = None
+    m_age_range = re.search(r"\b(?:age[s]?\s*)?(\d{1,2})\s*(?:to|-|and)\s*(\d{1,2})\s*(?:years?|yrs?|yr|y)\b", lowered_title)
+    if m_age_range:
+        try:
+            fashion_age_min = int(m_age_range.group(1))
+            fashion_age_max = int(m_age_range.group(2))
+            gender = "kids"
+        except (ValueError, TypeError):
+            pass
+    else:
+        m_age_single = re.search(r"\b(\d{1,2})\s*(?:years?|yrs?|yr|y)(?:\s*old)?\b", lowered_title)
+        if m_age_single:
+            try:
+                single_age = int(m_age_single.group(1))
+                fashion_age_min = single_age
+                fashion_age_max = single_age
+                gender = "kids"
+            except (ValueError, TypeError):
+                pass
+
+    fashion_fit = None
+    for fit_k in ("oversized", "slim fit", "regular fit", "relaxed fit", "loose fit"):
+        if fit_k in lowered_title:
+            fashion_fit = fit_k
+            break
+
+    fashion_style = None
+    for st_k in ("ethnic", "traditional", "party", "formal", "casual", "college"):
+        if st_k in lowered_title:
+            fashion_style = st_k
+            break
+
+    m_sz = re.search(r"\bsize\s*([smlxl]{1,4}|\d{1,2})\b", lowered_title)
+    fashion_size = m_sz.group(1).upper() if m_sz else offer.raw_specs.get("size")
+
     return NormalizedSpecs(
         brand=brand,
         model=extract_model(title, brand),
@@ -262,4 +310,10 @@ def normalize_offer_specs(offer: RawOffer, hint_brand: Optional[str] = None) -> 
         generation=generation,
         bundle=bundle,
         product_type=product_type,
+        gender=gender,
+        fashion_fit=fashion_fit,
+        fashion_style=fashion_style,
+        fashion_size=fashion_size,
+        fashion_age_min=fashion_age_min,
+        fashion_age_max=fashion_age_max,
     )

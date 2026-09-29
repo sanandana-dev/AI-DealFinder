@@ -67,6 +67,12 @@ _ABOVE_BUDGET_RE = re.compile(
     re.IGNORECASE,
 )
 
+# Units and suffixes that indicate an age, duration, dimension, or spec rather than price
+_NON_BUDGET_UNITS = re.compile(
+    r"^\s*(?:years?|yrs?|yr|y|months?|m|days?|hours?|hrs?|am|pm|cm|mm|inches?|inch|\"|old|standard|std|class|grade|gen|generation)\b",
+    re.IGNORECASE,
+)
+
 # ---------------------------------------------------------------------------
 # Key Specs Regexes
 # ---------------------------------------------------------------------------
@@ -158,18 +164,41 @@ def parse_shopping_query_rule_based(raw_query: str) -> ParsedShoppingIntent:
     budget_max: Optional[float] = None
 
     # 1. Check Range Budget (e.g., "between 40k and 60k", "40000 - 60000")
-    m_range = _RANGE_BUDGET_RE.search(clean)
-    if m_range:
+    for m_range in _RANGE_BUDGET_RE.finditer(clean):
+        tail = clean[m_range.end():]
+        if _NON_BUDGET_UNITS.match(tail):
+            continue  # Age or dimension, not budget
+        full_match = m_range.group(0).lower()
+        has_currency = any(c in full_match for c in ("rs", "inr", "₹", "k", "lakh", "lac", "between"))
+        try:
+            val1 = float(m_range.group(1).replace(",", ""))
+            val2 = float(m_range.group(3).replace(",", ""))
+        except (ValueError, TypeError):
+            continue
+        # If no currency marker, reject small numbers (< 100) or things without price context
+        if not has_currency and (val1 < 100 or val2 < 100):
+            continue
         budget_min = _parse_amount(m_range.group(1), m_range.group(2))
         budget_max = _parse_amount(m_range.group(3), m_range.group(4))
-        # Remove matched range from clean_query
         clean = clean[:m_range.start()] + " " + clean[m_range.end():]
+        break
 
     # 2. Check Under / Max Budget (e.g., "under 60000", "under 60k", "budget is 25000 rs")
-    m_under = _UNDER_BUDGET_RE.search(clean)
-    if m_under:
+    for m_under in _UNDER_BUDGET_RE.finditer(clean):
+        tail = clean[m_under.end():]
+        if _NON_BUDGET_UNITS.match(tail):
+            continue  # e.g., "under 10 years" is age, not budget!
+        full_match = m_under.group(0).lower()
+        has_currency = any(c in full_match for c in ("rs", "inr", "₹", "k", "lakh", "lac", "rupees", "budget"))
+        try:
+            val = float(m_under.group(1).replace(",", ""))
+        except (ValueError, TypeError):
+            continue
+        if not has_currency and val < 100:
+            continue
         budget_max = _parse_amount(m_under.group(1), m_under.group(2))
         clean = clean[:m_under.start()] + " " + clean[m_under.end():]
+        break
 
     # 2b. Check Reverse Budget (e.g., "25000 rs budget", "25k budget")
     m_rev = _REVERSE_BUDGET_RE.search(clean)
@@ -178,10 +207,21 @@ def parse_shopping_query_rule_based(raw_query: str) -> ParsedShoppingIntent:
         clean = clean[:m_rev.start()] + " " + clean[m_rev.end():]
 
     # 3. Check Above / Min Budget (e.g., "above 20000", "above 20k")
-    m_above = _ABOVE_BUDGET_RE.search(clean)
-    if m_above:
+    for m_above in _ABOVE_BUDGET_RE.finditer(clean):
+        tail = clean[m_above.end():]
+        if _NON_BUDGET_UNITS.match(tail):
+            continue
+        full_match = m_above.group(0).lower()
+        has_currency = any(c in full_match for c in ("rs", "inr", "₹", "k", "lakh", "lac", "rupees", "budget", "min", "above", "over"))
+        try:
+            val = float(m_above.group(1).replace(",", ""))
+        except (ValueError, TypeError):
+            continue
+        if not has_currency and val < 100:
+            continue
         budget_min = _parse_amount(m_above.group(1), m_above.group(2))
         clean = clean[:m_above.start()] + " " + clean[m_above.end():]
+        break
 
     # Sanitize clean query
     clean = re.sub(r"\s+", " ", clean).strip()

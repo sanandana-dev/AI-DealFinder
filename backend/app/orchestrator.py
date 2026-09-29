@@ -63,6 +63,9 @@ def real_adapters() -> List[BaseStoreAdapter]:
     from .adapters.scrapers.reliance_digital import RelianceDigitalAdapter
     from .adapters.scrapers.tatacliq import TataCliqAdapter
     from .adapters.scrapers.snapdeal import SnapdealAdapter
+    from .adapters.scrapers.myntra import MyntraAdapter
+    from .adapters.scrapers.ajio import AjioAdapter
+    from .adapters.scrapers.meesho import MeeshoAdapter
     from .config import settings
 
     adapters = [AmazonInAdapter(), FlipkartAdapter(), DealFeedAdapter()]
@@ -74,6 +77,12 @@ def real_adapters() -> List[BaseStoreAdapter]:
         adapters.append(TataCliqAdapter())
     if settings.snapdeal_enabled:
         adapters.append(SnapdealAdapter())
+    if settings.myntra_enabled:
+        adapters.append(MyntraAdapter())
+    if settings.ajio_enabled:
+        adapters.append(AjioAdapter())
+    if settings.meesho_enabled:
+        adapters.append(MeeshoAdapter())
     return adapters
 
 
@@ -155,6 +164,13 @@ async def run_search(
     STORE_NAMES = {
         "amazon_in": "Amazon",
         "flipkart": "Flipkart",
+        "myntra": "Myntra",
+        "ajio": "AJIO",
+        "meesho": "Meesho",
+        "tatacliq": "Tata CLiQ",
+        "snapdeal": "Snapdeal",
+        "croma": "Croma",
+        "reliance_digital": "Reliance Digital",
         "desidime_feed": "DesiDime",
         "duckduckgo": "Web search",
     }

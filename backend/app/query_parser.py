@@ -20,11 +20,26 @@ from .normalize import (
     normalize_screen,
     normalize_storage,
 )
-from .taxonomy import classify_query_intent
+from .taxonomy import classify_query_intent, FASHION_PRODUCT_TYPES
+
+_NON_BUDGET_UNITS = re.compile(
+    r"^\s*(?:years?|yrs?|yr|y|months?|m|days?|hours?|hrs?|am|pm|cm|mm|inches?|inch|\"|old|standard|std|class|grade|gen|generation)\b",
+    re.I,
+)
+
+_AGE_RANGE_RE = re.compile(
+    r"\b(?:age[s]?\s*)?(\d{1,2})\s*(?:to|-|and)\s*(\d{1,2})\s*(?:years?|yrs?|yr|y)\b",
+    re.I,
+)
+
+_AGE_SINGLE_RE = re.compile(
+    r"\b(?:age[s]?\s*)?(\d{1,2})\s*(?:years?|yrs?|yr|y)(?:\s*old)?\b",
+    re.I,
+)
 
 _UNDER_RE = re.compile(
     r"\b(?:under|below|less than|<=?|budget\s*(?:is|of|around|approx|approximately)?|"
-    r"my\s+budget\s*(?:is|of)?|around|approx|approximately|within|up\s*to|upto)\s*"
+    r"my\s+budget\s*(?:is|of)?|around|approx|approximately|within|up\s*to|upto|maximum|max)\s*"
     r"(?:rs\.?|inr|\u20b9)?\s*([\d,]+)\s*(k)?\b",
     re.I,
 )
@@ -35,7 +50,7 @@ _OVER_RE = re.compile(
 )
 
 _RANGE_RE = re.compile(
-    r"\b(?:between|from|price range|range)?\s*(?:rs\.?|inr|\u20b9)?\s*([\d,]+)\s*(k)?\s*(?:-|to|and)\s*(?:rs\.?|inr|\u20b9)?\s*([\d,]+)\s*(k)?\b",
+    r"\b(?:(between|from|price range|range)\s+)?(?:(rs\.?|inr|\u20b9)\s*)?([\d,]+)\s*(k)?\s*(?:-|to|and)\s*(?:(rs\.?|inr|\u20b9)\s*)?([\d,]+)\s*(k)?\b",
     re.I,
 )
 
@@ -62,6 +77,28 @@ _CATEGORY_KEYWORDS = {
     "television": "television",
     "watch": "smartwatch",
     "tablet": "tablet",
+    "t-shirt": "fashion",
+    "tshirt": "fashion",
+    "tee": "fashion",
+    "shirt": "fashion",
+    "jeans": "fashion",
+    "trousers": "fashion",
+    "pants": "fashion",
+    "hoodie": "fashion",
+    "jacket": "fashion",
+    "kurti": "fashion",
+    "kurta": "fashion",
+    "saree": "fashion",
+    "dress": "fashion",
+    "top": "fashion",
+    "shorts": "fashion",
+    "shoes": "fashion",
+    "sneakers": "fashion",
+    "sandals": "fashion",
+    "boots": "fashion",
+    "clothing": "fashion",
+    "apparel": "fashion",
+    "fashion": "fashion",
 }
 
 _STOPWORDS = {
@@ -79,6 +116,34 @@ _REQUIREMENT_PATTERNS = [
     ("value", re.compile(r"\b(cheap|cheapest|value|budget|deal|discount)\b", re.I)),
 ]
 
+_GENDER_PATTERNS = [
+    ("men", re.compile(r"\b(men|men's|mens|male|gentleman|gents)\b", re.I)),
+    ("women", re.compile(r"\b(women|women's|womens|female|ladies|lady)\b", re.I)),
+    ("kids", re.compile(r"\b(kids|children|baby|boys?|girls?)\b", re.I)),
+    ("unisex", re.compile(r"\b(unisex)\b", re.I)),
+]
+
+_FIT_PATTERNS = [
+    ("oversized", re.compile(r"\b(oversized|oversize|loose\s*fit|baggy)\b", re.I)),
+    ("slim", re.compile(r"\b(slim\s*fit|skinny)\b", re.I)),
+    ("regular", re.compile(r"\b(regular\s*fit|classic\s*fit)\b", re.I)),
+    ("relaxed", re.compile(r"\b(relaxed\s*fit)\b", re.I)),
+]
+
+_STYLE_PATTERNS = [
+    ("ethnic", re.compile(r"\b(ethnic|traditional|indian|festive|wedding)\b", re.I)),
+    ("party", re.compile(r"\b(party|party\s*wear|clubwear|evening)\b", re.I)),
+    ("formal", re.compile(r"\b(formal|office\s*wear|business\s*casual)\b", re.I)),
+    ("casual", re.compile(r"\b(casual|daily\s*wear|streetwear)\b", re.I)),
+    ("college", re.compile(r"\b(college|campus|student)\b", re.I)),
+]
+
+_FASHION_COLORS = [
+    "black", "white", "blue", "navy", "red", "green", "grey", "gray",
+    "yellow", "pink", "brown", "beige", "purple", "maroon", "orange",
+    "olive", "cream", "charcoal", "teal", "mustard"
+]
+
 
 def _to_number(raw: str, is_k: Optional[str]) -> float:
     value = float(raw.replace(",", ""))
@@ -93,24 +158,56 @@ def parse_query(raw_query: str) -> ParsedIntent:
 
     intent = ParsedIntent(raw_query=raw_query)
 
+    # --- age specifications (e.g. 9 to 10 years, 5 yrs old) ---
+    age_m = _AGE_RANGE_RE.search(lowered)
+    if age_m:
+        intent.age_min = int(age_m.group(1))
+        intent.age_max = int(age_m.group(2))
+        intent.fashion_attributes["age_range"] = f"{intent.age_min}-{intent.age_max}y"
+        intent.gender = "kids"
+        intent.fashion_attributes["gender"] = "kids"
+    else:
+        age_s = _AGE_SINGLE_RE.search(lowered)
+        if age_s:
+            single_a = int(age_s.group(1))
+            intent.age_min = single_a
+            intent.age_max = single_a
+            intent.fashion_attributes["age_range"] = f"{single_a}y"
+            intent.gender = "kids"
+            intent.fashion_attributes["gender"] = "kids"
+
     # --- budget ---
     range_match = _RANGE_RE.search(lowered)
     under_match = _UNDER_RE.search(lowered)
     over_match = _OVER_RE.search(lowered)
 
     if range_match:
-        lo, lo_k, hi, hi_k = range_match.groups()
-        intent.min_price = _to_number(lo, lo_k)
-        intent.max_price = _to_number(hi, hi_k)
-    else:
+        kw, cur1, lo, lo_k, cur2, hi, hi_k = range_match.groups()
+        after = lowered[range_match.end():]
+        if not _NON_BUDGET_UNITS.match(after):
+            has_currency = bool(cur1 or cur2 or lo_k or hi_k)
+            has_keyword = bool(kw)
+            lo_val = _to_number(lo, lo_k)
+            hi_val = _to_number(hi, hi_k)
+            if has_currency or has_keyword or (lo_val >= 100 and hi_val >= 100):
+                intent.min_price = lo_val
+                intent.max_price = hi_val
+
+    if not intent.max_price and not intent.min_price:
         if under_match:
-            intent.max_price = _to_number(under_match.group(1), under_match.group(2))
+            after = lowered[under_match.end():]
+            if not _NON_BUDGET_UNITS.match(after):
+                intent.max_price = _to_number(under_match.group(1), under_match.group(2))
         if over_match:
-            intent.min_price = _to_number(over_match.group(1), over_match.group(2))
+            after = lowered[over_match.end():]
+            if not _NON_BUDGET_UNITS.match(after):
+                intent.min_price = _to_number(over_match.group(1), over_match.group(2))
         if not intent.max_price and not intent.min_price:
             rev_match = _REVERSE_BUDGET_RE.search(lowered)
             if rev_match:
-                intent.max_price = _to_number(rev_match.group(1), rev_match.group(2))
+                after = lowered[rev_match.end():]
+                if not _NON_BUDGET_UNITS.match(after):
+                    intent.max_price = _to_number(rev_match.group(1), rev_match.group(2))
 
     # --- category ---
     for kw, cat in _CATEGORY_KEYWORDS.items():
@@ -129,6 +226,36 @@ def parse_query(raw_query: str) -> ParsedIntent:
             intent.category = "smartphone"
         elif req_pt in ("laptop", "tablet", "television", "smartwatch", "headphones", "earbuds"):
             intent.category = req_pt
+        elif req_pt in FASHION_PRODUCT_TYPES:
+            intent.category = "fashion"
+
+    # --- fashion attributes ---
+    for g_name, g_pat in _GENDER_PATTERNS:
+        if g_pat.search(lowered):
+            intent.gender = g_name
+            intent.fashion_attributes["gender"] = g_name
+            break
+
+    for fit_name, fit_pat in _FIT_PATTERNS:
+        if fit_pat.search(lowered):
+            intent.fit = fit_name
+            intent.fashion_attributes["fit"] = fit_name
+            break
+
+    for style_name, style_pat in _STYLE_PATTERNS:
+        if style_pat.search(lowered):
+            intent.style = style_name
+            intent.fashion_attributes["style"] = style_name
+            break
+
+    for col in _FASHION_COLORS:
+        if re.search(rf"\b{col}\b", lowered):
+            intent.color = col
+            intent.fashion_attributes["color"] = col
+            break
+
+    if intent.requested_product_type in FASHION_PRODUCT_TYPES or (intent.gender and (intent.fit or intent.style or intent.color)):
+        intent.category = "fashion"
 
     # --- requirements / priorities ---
     for req_name, pat in _REQUIREMENT_PATTERNS:

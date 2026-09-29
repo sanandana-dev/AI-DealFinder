@@ -3,28 +3,84 @@
  * Client-Side Router, Dynamic Category Engine, API Orchestrator & UI Controllers
  */
 
-let API_BASE = (window.location.protocol === 'file:' || (window.location.port !== '8000' && window.location.port !== '8080' && window.location.port !== ''))
-  ? (localStorage.getItem('dealfinder_backend_url') || 'http://127.0.0.1:8000/api/v1')
-  : window.location.origin + '/api/v1';
+// Determine initial API_BASE (prioritizes active port 8001, detects host, supports ?port= query param)
+function resolveInitialApiBase() {
+  try {
+    const params = new URLSearchParams(window.location.search);
+    const explicitApi = params.get('api') || params.get('backend');
+    if (explicitApi) {
+      const clean = explicitApi.replace(/\/+$/, '');
+      return clean.endsWith('/api/v1') ? clean : `${clean}/api/v1`;
+    }
+    const explicitPort = params.get('port');
+    if (explicitPort) {
+      return `http://127.0.0.1:${explicitPort}/api/v1`;
+    }
+  } catch (_) {}
 
-// Auto-discover backend port if on Live Server (5500)
-async function autoDiscoverBackend() {
-  if (window.location.protocol === 'http:' && window.location.port !== '8000' && window.location.port !== '8080' && window.location.port !== '') {
-    for (const port of [8000, 8080]) {
-      try {
-        const ctrl = new AbortController();
-        const tm = setTimeout(() => ctrl.abort(), 1200);
-        const r = await fetch(`http://127.0.0.1:${port}/api/v1/health`, { signal: ctrl.signal });
-        clearTimeout(tm);
-        if (r.ok) {
-          API_BASE = `http://127.0.0.1:${port}/api/v1`;
-          localStorage.setItem('dealfinder_backend_url', API_BASE);
-          console.log(`[DEALFINDER] Connected to backend on port ${port}`);
-          break;
-        }
-      } catch (_) {}
+  // If loaded directly from a FastAPI backend port (e.g. 8000, 8001, 8080)
+  if (window.location.protocol === 'http:' || window.location.protocol === 'https:') {
+    const p = window.location.port;
+    if (p === '8000' || p === '8001' || p === '8080') {
+      return window.location.origin + '/api/v1';
     }
   }
+
+  // Check localStorage cached backend URL
+  try {
+    const cached = localStorage.getItem('dealfinder_backend_url');
+    if (cached && typeof cached === 'string' && cached.startsWith('http')) {
+      return cached;
+    }
+  } catch (_) {}
+
+  // Default fallback for external frontend hosts (e.g. Live Server 5500)
+  return 'http://127.0.0.1:8001/api/v1';
+}
+
+let API_BASE = resolveInitialApiBase();
+
+// Auto-discover and verify active backend port (handles Live Server 5500, dynamic port shifts, etc.)
+async function autoDiscoverBackend() {
+  const p = window.location.port;
+  if ((window.location.protocol === 'http:' || window.location.protocol === 'https:') && 
+      (p === '8000' || p === '8001' || p === '8080')) {
+    return API_BASE;
+  }
+
+  const candidateBases = [
+    API_BASE,
+    'http://127.0.0.1:8001/api/v1',
+    'http://localhost:8001/api/v1',
+    'http://127.0.0.1:8000/api/v1',
+    'http://localhost:8000/api/v1',
+    'http://127.0.0.1:8080/api/v1'
+  ];
+
+  const uniqueCandidates = [...new Set(candidateBases)];
+
+  for (const base of uniqueCandidates) {
+    try {
+      const ctrl = new AbortController();
+      const tm = setTimeout(() => ctrl.abort(), 1200);
+      const r = await fetch(`${base}/health`, { signal: ctrl.signal });
+      clearTimeout(tm);
+      if (r.ok) {
+        const oldBase = API_BASE;
+        API_BASE = base;
+        try {
+          localStorage.setItem('dealfinder_backend_url', API_BASE);
+        } catch (_) {}
+        if (oldBase !== API_BASE) {
+          console.log(`[DEALFINDER] Connected to backend at ${API_BASE}`);
+          pollScannerStatus();
+          loadDashboardData({ isBackground: true });
+        }
+        return API_BASE;
+      }
+    } catch (_) {}
+  }
+  return API_BASE;
 }
 autoDiscoverBackend();
 
@@ -227,12 +283,11 @@ document.addEventListener("DOMContentLoaded", () => {
   initAuthUI();
   loadDashboardData();
 
-  // Delay telemetry polling by 3s so it never competes with initial render or hero focus.
-  // After the first poll, continue on a 20-second cycle.
+  // Trigger scanner status check promptly (400ms), then continue on a 20-second cycle
   setTimeout(() => {
     pollScannerStatus();
     setInterval(pollScannerStatus, 20000);
-  }, 3000);
+  }, 400);
 });
 
 // ==========================================================================
@@ -345,10 +400,8 @@ function showSearchView(query) {
   const isNewQuery = normalizedQuery !== (AppState.currentSearchQuery || "");
 
   AppState.activeCategory = "search";
-  if (isNewQuery) {
-    AppState.activeSubcategory = "all";
-    AppState.activePriceBracket = "all";
-  }
+  AppState.activeSubcategory = "all";
+  AppState.activePriceBracket = "all";
 
   // Sync search input boxes
   const heroInput = document.getElementById("hero-search-input");
@@ -381,11 +434,13 @@ function renderSearchShell(query, isNewQuery = true) {
   const titleEl = document.getElementById("category-header-title");
   const descEl = document.getElementById("category-header-desc");
   const countEl = document.getElementById("category-metric-count");
+  const storesBadge = document.getElementById("category-metric-stores");
 
   if (breadcrumbEl) breadcrumbEl.textContent = query ? `Search: "${query}"` : "Search";
   if (iconEl) iconEl.textContent = "🔍";
   if (titleEl) titleEl.textContent = query ? `Results for "${query}"` : "Product Search";
-  if (descEl) descEl.textContent = "Cross-checking 6 active shopping stores with empirical 90-day history.";
+  if (descEl) descEl.textContent = "Cross-checking 10 active shopping stores with empirical 90-day history.";
+  if (storesBadge) storesBadge.textContent = "10 stores tracked";
   if (isNewQuery && countEl) countEl.textContent = "Searching...";
 
   // Render Electronics subcategories for filtering search results:
@@ -679,6 +734,18 @@ async function executeAskDealFinder(query, isFollowUp = false) {
       if (r.use_case && r.use_case.length > 0) {
         const ucStr = r.use_case.map(u => u.charAt(0).toUpperCase() + u.slice(1)).join(", ");
         pills.push(`<span class="ask-req-pill">Use Case: <strong>${escapeHTML(ucStr)}</strong></span>`);
+      }
+      if (r.gender) {
+        pills.push(`<span class="ask-req-pill">Gender: <strong>${escapeHTML(r.gender.charAt(0).toUpperCase() + r.gender.slice(1))}</strong></span>`);
+      }
+      if (r.fit) {
+        pills.push(`<span class="ask-req-pill">Fit: <strong>${escapeHTML(r.fit.charAt(0).toUpperCase() + r.fit.slice(1))}</strong></span>`);
+      }
+      if (r.style) {
+        pills.push(`<span class="ask-req-pill">Style: <strong>${escapeHTML(r.style.charAt(0).toUpperCase() + r.style.slice(1))}</strong></span>`);
+      }
+      if (r.color) {
+        pills.push(`<span class="ask-req-pill">Color: <strong>${escapeHTML(r.color.charAt(0).toUpperCase() + r.color.slice(1))}</strong></span>`);
       }
       if (r.accessory_allowed === false) {
         pills.push(`<span class="ask-req-pill" style="border-color: #fca5a5; background: #fef2f2; color: #991b1b;">Accessories: <strong>Excluded</strong></span>`);
@@ -1049,6 +1116,8 @@ function renderCategoryShell(slug) {
   if (iconEl) iconEl.textContent = meta.icon;
   if (titleEl) titleEl.textContent = meta.name;
   if (descEl) descEl.textContent = meta.desc;
+  const storesBadge = document.getElementById("category-metric-stores");
+  if (storesBadge) storesBadge.textContent = "10 stores tracked";
 
   // Subcategory Pills
   const pillsWrap = document.getElementById("category-subcategories-bar");
@@ -1462,6 +1531,10 @@ function renderDealCard(deal) {
     `;
   }
 
+  const titleLower = (title || "").toLowerCase();
+  const isFashionItem = AppState.activeCategory === "fashion" ||
+    /\b(shirt|t-shirt|tee|top|dress|kurti|kurta|jacket|hoodie|jeans|trouser|pant|sweatshirt|blazer|coat|shorts|skirt|saree)\b/i.test(titleLower);
+
   return `
     <div class="deal-card" data-vkey="${escapeHTML(vKey)}" data-deal-key="${escapeHTML(vKey)}" data-price="${price !== undefined ? price : 0}" data-score="${deal.deal_score !== null && deal.deal_score !== undefined ? deal.deal_score : ''}">
       <div class="card-header-tags">
@@ -1506,6 +1579,11 @@ function renderDealCard(deal) {
         <a href="${escapeHTML(url)}" target="_blank" rel="noopener noreferrer" class="btn-buy-deal">
           Buy at ${escapeHTML(store)}
         </a>
+        ${isFashionItem ? `
+          <button class="btn-tryon-action" title="Virtual Try-On (Live AR & HD)" onclick="openTryOnModal('${escapeHTML(vKey)}', '${escapeHTML(title)}', '${escapeHTML(imgUrl)}', '${escapeHTML(store)}', ${price || 0})">
+            👕 Try On
+          </button>
+        ` : ""}
         <button class="btn-icon-action" title="View Price History & Quality" onclick="openPriceHistoryModal('${escapeHTML(vKey)}', '${escapeHTML(title)}', ${price || 0}, '${escapeHTML(store)}')">
           📈
         </button>
@@ -1547,7 +1625,7 @@ function renderEmptyState(message, retryFn = null) {
   return `
     <div style="grid-column: 1/-1; background: #ffffff; border: 1px solid var(--border-subtle); border-radius: var(--radius-xl); padding: 48px 24px; text-align: center;">
       <div style="font-size: 36px; margin-bottom: 12px;">⏳</div>
-      <h4 style="font-size: 16px; font-weight: 700; color: var(--text-primary); margin-bottom: 6px;">No Deals Found</h4>
+      <h4 style="font-size: 16px; font-weight: 700; color: var(--text-primary); margin-bottom: 6px;">No Matching Products Found</h4>
       <p style="font-size: 13px; color: var(--text-muted); max-width: 480px; margin: 0 auto 16px auto;">${escapeHTML(message)}</p>
       ${retryFn ? `<button onclick="${retryFn}" class="btn-primary-nav" style="font-size: 13px;">Refresh Feed</button>` : ""}
     </div>
@@ -1641,7 +1719,7 @@ function cancelActiveSearch(reason = "user_cancelled") {
   console.log(`[SEARCH] Search cancelled (${reason}).`);
 }
 
-const DEFAULT_STORE_CHIPS = ["Amazon", "Flipkart", "Croma", "Reliance Digital", "Tata CLiQ", "Snapdeal", "DesiDime"];
+const DEFAULT_STORE_CHIPS = ["Amazon", "Flipkart", "Myntra", "AJIO", "Meesho", "Croma", "Reliance Digital", "Tata CLiQ", "Snapdeal", "DesiDime"];
 
 function initStoreChips(storeNames = DEFAULT_STORE_CHIPS) {
   const chipsContainer = document.getElementById("search-store-chips");
@@ -1677,25 +1755,47 @@ function initStoreChips(storeNames = DEFAULT_STORE_CHIPS) {
   chipsContainer.style.display = "flex";
 }
 
-function updateStoreChip(storeName, status, durationMs) {
+function updateStoreChip(storeName, status, durationMs, offersFound = null) {
   const chipId = `chip-${storeName.toLowerCase().replace(/[^a-z0-9]/g, '')}`;
   const chip = document.getElementById(chipId);
   if (!chip) return;
 
   // Direct CSS class toggling without destroying or recreating badge DOM nodes
-  chip.classList.remove("searching", "done", "success", "timeout", "error");
-  chip.classList.add(status);
+  chip.classList.remove("searching", "done", "success", "timeout", "error", "omitted");
+  chip.classList.add(status === "n/a" ? "omitted" : status);
 
   const statusEl = chip.querySelector(".chip-status");
   if (statusEl) {
     if (status === "done" || status === "success") {
-      statusEl.textContent = `Done (${Math.round(durationMs || 0)}ms)`;
+      if (offersFound !== null && offersFound !== undefined) {
+        statusEl.textContent = offersFound > 0 ? `${offersFound} found` : "0 found";
+      } else {
+        statusEl.textContent = durationMs ? `Done (${Math.round(durationMs)}ms)` : "Done";
+      }
     } else if (status === "timeout") {
       statusEl.textContent = "Timed out";
     } else if (status === "searching") {
       statusEl.textContent = "Searching...";
+    } else if (status === "n/a" || status === "omitted") {
+      statusEl.textContent = "N/A";
     } else {
       statusEl.textContent = status;
+    }
+  }
+}
+
+function finalizeAllStoreChips() {
+  const chipsContainer = document.getElementById("search-store-chips");
+  if (!chipsContainer) return;
+  const chips = chipsContainer.querySelectorAll(".store-status-chip");
+  for (const chip of chips) {
+    if (chip.classList.contains("searching")) {
+      chip.classList.remove("searching");
+      chip.classList.add("timeout");
+      const statusEl = chip.querySelector(".chip-status");
+      if (statusEl) {
+        statusEl.textContent = "Timed out";
+      }
     }
   }
 }
@@ -1808,6 +1908,29 @@ async function executeNaturalSearch(query, options = {}) {
 
   AppState.currentSearchQuery = normalizedQuery;
   AppState.isSearching = true;
+  AppState.activePriceBracket = "all";
+  AppState.activeSubcategory = "all";
+
+  // Sync price bracket buttons
+  const priceBtns = document.querySelectorAll(".price-bracket-btn");
+  priceBtns.forEach(b => {
+    if (b.getAttribute("data-bracket") === "all") {
+      b.classList.add("active");
+    } else {
+      b.classList.remove("active");
+    }
+  });
+
+  // Sync subcategory pills
+  const subcatPills = document.querySelectorAll(".subcat-pill");
+  subcatPills.forEach(p => {
+    if (p.textContent.trim().toLowerCase() === "all") {
+      p.classList.add("active");
+    } else {
+      p.classList.remove("active");
+    }
+  });
+
   const currentController = new AbortController();
   AppState.searchAbortController = currentController;
   updateCancelButtonVisibility(!isBackground);
@@ -1854,19 +1977,40 @@ async function executeNaturalSearch(query, options = {}) {
     setGlobalSyncState(true);
   }
 
+  const FRONTEND_SEARCH_DEADLINE_MS = 18000;
+  let searchSafetyTimeoutId = setTimeout(() => {
+    if (AppState.isSearching && AppState.activeSearchId === thisSearchId) {
+      console.warn("[FRONTEND] Hard search safety deadline reached (18s). Finalizing search.");
+      if (AppState.searchEventSource) {
+        try { AppState.searchEventSource.close(); } catch (_) {}
+        AppState.searchEventSource = null;
+      }
+      finalizeResults(AppState.categoryDealsCache["search"] || []);
+    }
+  }, FRONTEND_SEARCH_DEADLINE_MS);
+
   // Finalizer helper
   const finalizeResults = (rawItems) => {
     if (thisSearchId !== AppState.activeSearchId) return;
 
+    if (searchSafetyTimeoutId) {
+      clearTimeout(searchSafetyTimeoutId);
+      searchSafetyTimeoutId = null;
+    }
     AppState.isSearching = false;
     if (AppState.searchProgressTimer) {
       clearInterval(AppState.searchProgressTimer);
       AppState.searchProgressTimer = null;
     }
+    finalizeAllStoreChips();
     setGlobalSyncState(false);
     updateCancelButtonVisibility(false);
     if (AppState.searchAbortController === currentController) {
       AppState.searchAbortController = null;
+    }
+    if (AppState.searchEventSource) {
+      try { AppState.searchEventSource.close(); } catch (_) {}
+      AppState.searchEventSource = null;
     }
 
     const totalDuration = Math.round(performance.now() - AppState.searchTelemetry.startTime);
@@ -1908,6 +2052,18 @@ async function executeNaturalSearch(query, options = {}) {
     if (intent.primary_requirement) {
       pills.push(`⭐ Priority: ${escapeHTML(intent.primary_requirement.toUpperCase())}`);
     }
+    if (intent.gender) {
+      pills.push(`👤 Gender: ${escapeHTML(intent.gender.toUpperCase())}`);
+    }
+    if (intent.fit) {
+      pills.push(`✂️ Fit: ${escapeHTML(intent.fit.toUpperCase())}`);
+    }
+    if (intent.style) {
+      pills.push(`✨ Style: ${escapeHTML(intent.style.toUpperCase())}`);
+    }
+    if (intent.color) {
+      pills.push(`🎨 Color: ${escapeHTML(intent.color.toUpperCase())}`);
+    }
     if (intent.required_specs) {
       for (const [k, v] of Object.entries(intent.required_specs)) {
         pills.push(`⚙️ ${k.toUpperCase()}: ${escapeHTML(v)}`);
@@ -1943,18 +2099,7 @@ async function executeNaturalSearch(query, options = {}) {
     } catch (err) {
       if (err.name === "AbortError" || currentController.signal.aborted || thisSearchId !== AppState.activeSearchId) return;
       console.error("Fetch search failed:", err);
-      if (!hasExistingResults || !isBackground) {
-        AppState.categoryDealsCache["search"] = [];
-        if (countEl) countEl.textContent = "--";
-        if (container) {
-          container.innerHTML = renderEmptyState(
-            `Search is temporarily unavailable. Please try again.`,
-            `executeNaturalSearch('${escapeHTML(query)}')`
-          );
-        }
-      }
-      setGlobalSyncState(false);
-      updateCancelButtonVisibility(false);
+      finalizeResults([]);
     }
   };
 
@@ -1975,6 +2120,18 @@ async function executeNaturalSearch(query, options = {}) {
         console.log(`[FRONTEND TELEMETRY] time_to_first_chunk_ms=${AppState.searchTelemetry.timeToFirstChunk}`);
       }
     };
+
+    es.addEventListener("targeted_stores", (e) => {
+      if (thisSearchId !== AppState.activeSearchId || currentController.signal.aborted) return;
+      try {
+        const payload = JSON.parse(e.data);
+        if (payload.targeted_stores && payload.targeted_stores.length > 0) {
+          initStoreChips(payload.targeted_stores);
+        }
+      } catch (err) {
+        console.warn("[SSE] Failed parsing targeted_stores event:", err);
+      }
+    });
 
     es.addEventListener("cached_results", (e) => {
       if (thisSearchId !== AppState.activeSearchId || currentController.signal.aborted) return;
@@ -2038,6 +2195,10 @@ async function executeNaturalSearch(query, options = {}) {
         if (progressEl && payload.store_name) {
           progressEl.textContent = `Checked ${payload.store_name} (${payload.offers_found} offers) • Scanning remaining stores (${payload.completed_stores}/${payload.total_stores})...`;
         }
+        if (payload.store_name) {
+          const statusText = (payload.offers_found !== undefined && payload.offers_found > 0) ? "done" : (payload.status === "no_results" ? "done" : payload.status);
+          updateStoreChip(payload.store_name, statusText, payload.duration_ms, payload.offers_found);
+        }
 
         if (payload.new_products && payload.new_products.length > 0) {
           renderIncrementalCards(container, payload.new_products, false);
@@ -2085,8 +2246,7 @@ async function executeNaturalSearch(query, options = {}) {
       if (!receivedAnyData && !currentController.signal.aborted && thisSearchId === AppState.activeSearchId) {
         fallbackFetch();
       } else {
-        setGlobalSyncState(false);
-        updateCancelButtonVisibility(false);
+        finalizeResults(AppState.categoryDealsCache["search"] || []);
       }
     };
   } else {
@@ -2205,11 +2365,40 @@ async function pollScannerStatus() {
   if (AppState.isSearching) {
     return; // Pause background telemetry polling while active search is executing
   }
+
+  console.log(`[Scanner] Checking...`);
+
   try {
-    const [statRes, stateRes] = await Promise.allSettled([
-      fetchWithTimeout(`${API_BASE}/scheduler/status`, {}, 5000).then(r => r.ok ? r.json() : null),
-      fetchWithTimeout(`${API_BASE}/scheduler/scan-state`, {}, 5000).then(r => r.ok ? r.json() : null),
-    ]);
+    let statRes, stateRes;
+    try {
+      [statRes, stateRes] = await Promise.allSettled([
+        fetchWithTimeout(`${API_BASE}/scheduler/status`, {}, 5000).then(r => {
+          if (!r.ok) throw new Error(`HTTP ${r.status} ${r.statusText}`);
+          return r.json();
+        }),
+        fetchWithTimeout(`${API_BASE}/scheduler/scan-state`, {}, 5000).then(r => {
+          if (!r.ok) throw new Error(`HTTP ${r.status} ${r.statusText}`);
+          return r.json();
+        }),
+      ]);
+    } catch (netErr) {
+      statRes = { status: "rejected", reason: netErr };
+      stateRes = { status: "rejected", reason: netErr };
+    }
+
+    // If initial fetch failed on current API_BASE, attempt rapid auto-discovery across candidate ports
+    if (statRes.status === "rejected" || !statRes.value) {
+      const discovered = await autoDiscoverBackend();
+      if (discovered && discovered !== API_BASE) {
+        // Re-attempt with newly discovered active backend base
+        try {
+          [statRes, stateRes] = await Promise.allSettled([
+            fetchWithTimeout(`${API_BASE}/scheduler/status`, {}, 5000).then(r => r.ok ? r.json() : null),
+            fetchWithTimeout(`${API_BASE}/scheduler/scan-state`, {}, 5000).then(r => r.ok ? r.json() : null),
+          ]);
+        } catch (_) {}
+      }
+    }
 
     const dot = document.getElementById("scheduler-dot");
     const txt = document.getElementById("scheduler-status-text");
@@ -2228,27 +2417,46 @@ async function pollScannerStatus() {
     if (isScanning) {
       dot.style.background = "#3b82f6";
       txt.textContent = "Scanning deals...";
+      console.log("[Scanner] Online (scanning in progress)");
       return;
     }
 
     if (statRes.status === "fulfilled" && statRes.value && statRes.value.scheduler_running) {
       const val = statRes.value;
       dot.style.background = "#10b981";
+      txt.textContent = "Scanner online";
       if (val.next_run_at) {
         const msUntil = new Date(val.next_run_at).getTime() - Date.now();
         if (msUntil > 0) {
           const m = Math.max(1, Math.round(msUntil / 60000));
-          txt.textContent = `Live · Next in ${m}m`;
-          return;
+          txt.title = `Live Scanner Active · Next sweep in ~${m}m (${val.next_run_at})`;
         }
+      } else {
+        txt.title = "Live Scanner Active · Periodic deal discovery running";
       }
-      txt.textContent = "Scanner online";
+      console.log(`[Scanner] Online`);
     } else {
       dot.style.background = "#ef4444";
       txt.textContent = "Scanner offline";
+      
+      let errorReason = "Unknown status response";
+      if (statRes.status === "rejected") {
+        errorReason = `Network error connecting to ${API_BASE}/scheduler/status (${statRes.reason?.message || statRes.reason})`;
+      } else if (!statRes.value) {
+        errorReason = `Backend returned non-OK HTTP status at ${API_BASE}/scheduler/status`;
+      } else if (!statRes.value.scheduler_running) {
+        errorReason = `Backend scheduler service is reported as stopped (enabled: ${statRes.value.enabled}, last_status: ${statRes.value.last_run_status})`;
+      }
+      console.warn(`[Scanner] Offline`);
+      console.error(`[Scanner] Error: ${errorReason}`);
     }
   } catch (e) {
-    console.debug("Telemetry poll skipped:", e);
+    console.warn(`[Scanner] Offline`);
+    console.error(`[Scanner] Error: ${e.message || e}`);
+    const dot = document.getElementById("scheduler-dot");
+    const txt = document.getElementById("scheduler-status-text");
+    if (dot) dot.style.background = "#ef4444";
+    if (txt) txt.textContent = "Scanner offline";
   }
 }
 
@@ -2800,4 +3008,1471 @@ function renderHistorySvgChart(container, points, medianVal, lowVal, currentPric
       ${circles}
     </svg>
   `;
+}
+
+// ==========================================================================
+// Virtual Try-On Subsystem (Live Mirror AR + HD Neural Try-On Controller)
+// ==========================================================================
+
+const TryOnState = {
+  activeProduct: null,
+  currentTab: "live",
+  webcamStream: null,
+  poseDetector: null,
+  garmentImg: null,
+  transparentGarmentCanvas: null,
+  transparentGarmentReady: false,
+  isPaused: false,
+  facingMode: "user",
+  scale: 1.0,
+  offsetY: 0,
+  animationFrameId: null,
+  fpsCounter: {
+    lastTime: performance.now(),
+    frames: 0,
+    currentFps: 30,
+    history: [],
+  },
+  personImageBase64: null,
+  activeJobId: null,
+  sseEventSource: null,
+  hardwareInfo: null,
+  isProcessingPose: false,
+  latestLandmarks: null,
+  isUltraVerified: false,
+  webglRenderer: null,
+  temporalFilter: null,
+};
+
+// ==========================================================================
+// Temporal Smoothing Filter (One-Euro / Adaptive Moving Average)
+// Prevents high-frequency landmark jitter while maintaining low-latency tracking
+// ==========================================================================
+class TemporalLandmarkFilter {
+  constructor(minAlpha = 0.22, maxAlpha = 0.8) {
+    this.history = {};
+    this.minAlpha = minAlpha;
+    this.maxAlpha = maxAlpha;
+  }
+
+  smooth(index, currentX, currentY, currentZ = 0) {
+    if (!this.history[index]) {
+      this.history[index] = { x: currentX, y: currentY, z: currentZ, vel: 0 };
+      return { x: currentX, y: currentY, z: currentZ };
+    }
+
+    const prev = this.history[index];
+    const dist = Math.hypot(currentX - prev.x, currentY - prev.y);
+    
+    // Dynamic alpha: Small tremors (dist < 3px) -> low alpha (rock-steady).
+    // Fast movements (dist > 15px) -> high alpha (immediate zero-lag responsiveness).
+    const alpha = Math.min(this.maxAlpha, Math.max(this.minAlpha, dist / 18.0));
+
+    const smoothX = prev.x + alpha * (currentX - prev.x);
+    const smoothY = prev.y + alpha * (currentY - prev.y);
+    const smoothZ = prev.z + alpha * (currentZ - prev.z);
+
+    this.history[index] = { x: smoothX, y: smoothY, z: smoothZ, vel: dist };
+    return { x: smoothX, y: smoothY, z: smoothZ };
+  }
+
+  reset() {
+    this.history = {};
+  }
+}
+
+// ==========================================================================
+// WebGL2 Deformable Garment Mesh Renderer
+// Deforms 2D garment texture over anatomical anchors (Shoulders, Neck, Hips)
+// ==========================================================================
+class WebGLTryOnRenderer {
+  constructor(canvas) {
+    this.canvas = canvas;
+    this.gl = canvas.getContext("webgl2", { alpha: true, premultipliedAlpha: false });
+    this.isWebGL2 = !!this.gl;
+    if (!this.gl) {
+      this.gl = canvas.getContext("webgl", { alpha: true, premultipliedAlpha: false });
+    }
+
+    this.program = null;
+    this.positionBuffer = null;
+    this.texCoordBuffer = null;
+    this.indexBuffer = null;
+    this.garmentTexture = null;
+    this.videoTexture = null;
+    this.gridRows = 3;
+    this.gridCols = 3;
+    this.indexCount = 0;
+
+    if (this.gl) {
+      this.initShaders();
+      this.initMeshGeometry();
+    }
+  }
+
+  initShaders() {
+    const gl = this.gl;
+    const vsSource = `#version 300 es
+      in vec2 a_position;
+      in vec2 a_texCoord;
+      uniform vec2 u_resolution;
+      out vec2 v_texCoord;
+
+      void main() {
+        // Convert from pixel space to clip space [-1, 1]
+        vec2 zeroToOne = a_position / u_resolution;
+        vec2 clipSpace = (zeroToOne * 2.0) - 1.0;
+        gl_Position = vec4(clipSpace.x, -clipSpace.y, 0.0, 1.0);
+        v_texCoord = a_texCoord;
+      }
+    `;
+
+    const fsSource = `#version 300 es
+      precision mediump float;
+      uniform sampler2D u_image;
+      uniform float u_opacity;
+      in vec2 v_texCoord;
+      out vec4 outColor;
+
+      void main() {
+        vec4 tex = texture(u_image, v_texCoord);
+        outColor = vec4(tex.rgb, tex.a * u_opacity);
+      }
+    `;
+
+    // Fallback for WebGL1 if WebGL2 not supported
+    const vs1Source = `
+      attribute vec2 a_position;
+      attribute vec2 a_texCoord;
+      uniform vec2 u_resolution;
+      varying vec2 v_texCoord;
+      void main() {
+        vec2 zeroToOne = a_position / u_resolution;
+        vec2 clipSpace = (zeroToOne * 2.0) - 1.0;
+        gl_Position = vec4(clipSpace.x, -clipSpace.y, 0.0, 1.0);
+        v_texCoord = a_texCoord;
+      }
+    `;
+    const fs1Source = `
+      precision mediump float;
+      uniform sampler2D u_image;
+      uniform float u_opacity;
+      varying vec2 v_texCoord;
+      void main() {
+        vec4 tex = texture2D(u_image, v_texCoord);
+        gl_FragColor = vec4(tex.rgb, tex.a * u_opacity);
+      }
+    `;
+
+    const vs = this.compileShader(gl.VERTEX_SHADER, this.isWebGL2 ? vsSource : vs1Source);
+    const fs = this.compileShader(gl.FRAGMENT_SHADER, this.isWebGL2 ? fsSource : fs1Source);
+
+    const program = gl.createProgram();
+    gl.attachShader(program, vs);
+    gl.attachShader(program, fs);
+    gl.linkProgram(program);
+
+    if (!gl.getProgramParameter(program, gl.LINK_STATUS)) {
+      console.error("[WebGL AR] Program linking error:", gl.getProgramInfoLog(program));
+      return;
+    }
+
+    this.program = program;
+    this.a_position = gl.getAttribLocation(program, "a_position");
+    this.a_texCoord = gl.getAttribLocation(program, "a_texCoord");
+    this.u_resolution = gl.getUniformLocation(program, "u_resolution");
+    this.u_image = gl.getUniformLocation(program, "u_image");
+    this.u_opacity = gl.getUniformLocation(program, "u_opacity");
+  }
+
+  compileShader(type, source) {
+    const gl = this.gl;
+    const shader = gl.createShader(type);
+    gl.shaderSource(shader, source);
+    gl.compileShader(shader);
+    if (!gl.getShaderParameter(shader, gl.COMPILE_STATUS)) {
+      console.error("[WebGL AR] Shader compile error:", gl.getShaderInfoLog(shader));
+    }
+    return shader;
+  }
+
+  initMeshGeometry() {
+    const gl = this.gl;
+    // 4x4 Grid of nodes (3x3 quads = 18 triangles)
+    const rows = 4;
+    const cols = 4;
+    const texCoords = [];
+    const indices = [];
+
+    for (let r = 0; r < rows; r++) {
+      for (let c = 0; c < cols; c++) {
+        texCoords.push(c / (cols - 1), r / (rows - 1));
+      }
+    }
+
+    for (let r = 0; r < rows - 1; r++) {
+      for (let c = 0; c < cols - 1; c++) {
+        const i0 = r * cols + c;
+        const i1 = i0 + 1;
+        const i2 = (r + 1) * cols + c;
+        const i3 = i2 + 1;
+
+        // Two triangles per quad
+        indices.push(i0, i1, i2);
+        indices.push(i1, i3, i2);
+      }
+    }
+
+    this.indexCount = indices.length;
+
+    this.positionBuffer = gl.createBuffer();
+    this.texCoordBuffer = gl.createBuffer();
+    gl.bindBuffer(gl.ARRAY_BUFFER, this.texCoordBuffer);
+    gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(texCoords), gl.STATIC_DRAW);
+
+    this.indexBuffer = gl.createBuffer();
+    gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, this.indexBuffer);
+    gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, new Uint16Array(indices), gl.STATIC_DRAW);
+  }
+
+  updateGarmentTexture(imageSource) {
+    const gl = this.gl;
+    if (!gl || !imageSource) return;
+
+    if (!this.garmentTexture) {
+      this.garmentTexture = gl.createTexture();
+    }
+
+    gl.bindTexture(gl.TEXTURE_2D, this.garmentTexture);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+
+    gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, false);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, imageSource);
+  }
+
+  renderDeformedMesh(positions, width, height, opacity = 1.0) {
+    const gl = this.gl;
+    if (!gl || !this.program || !this.garmentTexture) return;
+
+    gl.viewport(0, 0, width, height);
+    gl.useProgram(this.program);
+
+    gl.enable(gl.BLEND);
+    gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
+
+    gl.uniform2f(this.u_resolution, width, height);
+    gl.uniform1f(this.u_opacity, opacity);
+
+    // Bind Position Buffer
+    gl.bindBuffer(gl.ARRAY_BUFFER, this.positionBuffer);
+    gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(positions), gl.DYNAMIC_DRAW);
+    gl.enableVertexAttribArray(this.a_position);
+    gl.vertexAttribPointer(this.a_position, 2, gl.FLOAT, false, 0, 0);
+
+    // Bind Texture Coordinates
+    gl.bindBuffer(gl.ARRAY_BUFFER, this.texCoordBuffer);
+    gl.enableVertexAttribArray(this.a_texCoord);
+    gl.vertexAttribPointer(this.a_texCoord, 2, gl.FLOAT, false, 0, 0);
+
+    // Bind Texture
+    gl.activeTexture(gl.TEXTURE0);
+    gl.bindTexture(gl.TEXTURE_2D, this.garmentTexture);
+    gl.uniform1i(this.u_image, 0);
+
+    // Draw Triangles
+    gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, this.indexBuffer);
+    gl.drawElements(gl.TRIANGLES, this.indexCount, gl.UNSIGNED_SHORT, 0);
+  }
+}
+
+// ==========================================================================
+// Client-Side Edge-Preserving Garment Isolator (Removes background completely)
+// Guarantees zero solid background rectangle even without backend network
+// ==========================================================================
+function extractClientSideTransparentGarment(imgElement) {
+  const offscreen = document.createElement("canvas");
+  const w = imgElement.naturalWidth || imgElement.width || 300;
+  const h = imgElement.naturalHeight || imgElement.height || 400;
+  offscreen.width = w;
+  offscreen.height = h;
+
+  const ctx = offscreen.getContext("2d", { willReadFrequently: true });
+  ctx.drawImage(imgElement, 0, 0, w, h);
+
+  const imgData = ctx.getImageData(0, 0, w, h);
+  const data = imgData.data;
+
+  // 1. Sample perimeter border pixels to determine dominant background tone
+  let bgR = 0, bgG = 0, bgB = 0, count = 0;
+  const samplePoints = [
+    [0, 0], [w - 1, 0], [0, h - 1], [w - 1, h - 1],
+    [Math.floor(w / 2), 0], [Math.floor(w / 2), h - 1],
+    [0, Math.floor(h / 2)], [w - 1, Math.floor(h / 2)],
+    [10, 10], [w - 11, 10], [10, h - 11], [w - 11, h - 11]
+  ];
+
+  for (const [sx, sy] of samplePoints) {
+    if (sx >= 0 && sx < w && sy >= 0 && sy < h) {
+      const idx = (sy * w + sx) * 4;
+      bgR += data[idx];
+      bgG += data[idx + 1];
+      bgB += data[idx + 2];
+      count++;
+    }
+  }
+
+  bgR /= count;
+  bgG /= count;
+  bgB /= count;
+
+  // 2. Perform color distance alpha extraction with edge feathering
+  const tolMin = 28.0;
+  const tolMax = 58.0;
+
+  for (let i = 0; i < data.length; i += 4) {
+    const r = data[i];
+    const g = data[i + 1];
+    const b = data[i + 2];
+
+    const dist = Math.hypot(r - bgR, g - bgG, b - bgB);
+    if (dist < tolMin) {
+      data[i + 3] = 0; // Pure transparent background
+    } else if (dist < tolMax) {
+      // Smooth feather transition
+      data[i + 3] = Math.round(255 * ((dist - tolMin) / (tolMax - tolMin)));
+    }
+  }
+
+  ctx.putImageData(imgData, 0, 0);
+  return offscreen;
+}
+
+// ==========================================================================
+// Ultra Access Control & Membership Gate (with Local Dev Mode Bypass)
+// ==========================================================================
+function isTryOnDevModeEnabled() {
+  // 1. Explicit query parameter override (?tryon_dev=1 or ?tryon_dev=0)
+  try {
+    const params = new URLSearchParams(window.location.search);
+    if (params.get("tryon_dev") === "0" || params.get("tryon_dev") === "false") return false;
+    if (params.get("tryon_dev") === "1" || params.get("tryon_dev") === "true") return true;
+  } catch (_) {}
+
+  // 2. Global window flag override (window.VIRTUAL_TRYON_DEV_MODE)
+  if (typeof window.VIRTUAL_TRYON_DEV_MODE === "boolean") {
+    return window.VIRTUAL_TRYON_DEV_MODE;
+  }
+
+  // 3. LocalStorage override
+  try {
+    const localFlag = localStorage.getItem("dealfinder_tryon_dev_mode");
+    if (localFlag === "false" || localFlag === "0") return false;
+    if (localFlag === "true" || localFlag === "1") return true;
+  } catch (_) {}
+
+  // 4. Local development environments default to dev mode (bypass Ultra gate for local testing)
+  const isLocalHost = (
+    window.location.hostname === "127.0.0.1" ||
+    window.location.hostname === "localhost" ||
+    window.location.protocol === "file:"
+  );
+  return isLocalHost;
+}
+
+async function verifyUltraTryOnAccess() {
+  const gateEl = document.getElementById("tryon-ultra-gate");
+  const planEl = document.getElementById("tryon-user-current-plan");
+
+  // Local Development Mode: Bypass Ultra gate directly for testing without login/subscription
+  if (isTryOnDevModeEnabled()) {
+    console.log("[TryOn Access] Development mode active: Ultra access gate bypassed for local AR testing.");
+    if (gateEl) gateEl.style.display = "none";
+    TryOnState.isUltraVerified = true;
+    return true;
+  }
+
+  if (!AppState.authToken) {
+    if (gateEl) gateEl.style.display = "flex";
+    if (planEl) planEl.textContent = "Not Logged In (Free)";
+    TryOnState.isUltraVerified = false;
+    return false;
+  }
+
+  try {
+    const res = await fetch(`${API_BASE}/tryon/verify-access`, {
+      headers: { "Authorization": `Bearer ${AppState.authToken}` }
+    });
+
+    if (res.ok) {
+      const data = await res.json();
+      if (data.has_access && (data.tier === "ultra" || data.dev_mode)) {
+        if (gateEl) gateEl.style.display = "none";
+        TryOnState.isUltraVerified = true;
+        return true;
+      }
+    }
+
+    // Free or Pro tier
+    if (gateEl) gateEl.style.display = "flex";
+    const currentTier = (AppState.currentUser && AppState.currentUser.tier) || "Free";
+    if (planEl) planEl.textContent = currentTier.toUpperCase();
+    TryOnState.isUltraVerified = false;
+    return false;
+  } catch (err) {
+    console.warn("[TryOn Access] Verification check error:", err);
+    if (gateEl) gateEl.style.display = "flex";
+    TryOnState.isUltraVerified = false;
+    return false;
+  }
+}
+
+async function handleActivateUltraTrial() {
+  const btn = document.getElementById("btn-activate-ultra-trial");
+  if (btn) btn.textContent = "Activating ULTRA Pass...";
+
+  try {
+    // If not logged in, create an instant guest Ultra test session
+    if (!AppState.authToken) {
+      const guestEmail = `ultra_guest_${Date.now()}@dealfinder.test`;
+      const signupRes = await fetch(`${API_BASE}/auth/signup`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ email: guestEmail, password: "UltraPassword123!" }),
+      });
+      if (signupRes.ok) {
+        const signupData = await signupRes.json();
+        AppState.authToken = signupData.token;
+        AppState.currentUser = { email: signupData.email, userId: signupData.user_id, tier: "free" };
+        localStorage.setItem("dealfinder_auth_token", signupData.token);
+        localStorage.setItem("dealfinder_auth_user", JSON.stringify(AppState.currentUser));
+      }
+    }
+
+    // Upgrade session to Ultra
+    const upgRes = await fetch(`${API_BASE}/auth/upgrade`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "Authorization": `Bearer ${AppState.authToken}`,
+      },
+      body: JSON.stringify({ tier: "ultra" }),
+    });
+
+    if (upgRes.ok) {
+      if (AppState.currentUser) AppState.currentUser.tier = "ultra";
+      localStorage.setItem("dealfinder_auth_user", JSON.stringify(AppState.currentUser));
+      updateAuthButtonState();
+
+      const gateEl = document.getElementById("tryon-ultra-gate");
+      if (gateEl) gateEl.style.display = "none";
+      TryOnState.isUltraVerified = true;
+
+      // Start webcam live mirror immediately
+      await startLiveMirrorWebcam();
+    } else {
+      alert("Could not activate Ultra Pass. Please try logging in.");
+    }
+  } catch (e) {
+    console.error("[Ultra Pass] Error activating trial:", e);
+    alert("Activation error. Please check your connection.");
+  } finally {
+    if (btn) btn.textContent = "✨ Activate Instant Ultra Pass (Free Trial)";
+  }
+}
+
+function inferCategoryFromTitle(title) {
+  const t = (title || "").toLowerCase();
+  if (/\b(dress|kurti|kurta|jumpsuit|gown|saree|romper|suit|anarkali|lehenga)\b/i.test(t)) {
+    return "one-pieces";
+  }
+  if (/\b(jeans|trouser|pant|pants|shorts|skirt|trackpant|jogger|joggers|legging|leggings)\b/i.test(t)) {
+    return "bottoms";
+  }
+  return "tops"; // default
+}
+
+async function loadTryOnHardwareInfo() {
+  try {
+    const res = await fetch("/api/v1/tryon/health");
+    if (res.ok) {
+      const data = await res.json();
+      TryOnState.hardwareInfo = data;
+      const badge = document.getElementById("tryon-hardware-badge");
+      const gpuText = document.getElementById("tryon-gpu-status-text");
+
+      if (badge) {
+        if (data.cuda_available) {
+          badge.textContent = `🟢 GPU Ready (${data.device_name || "CUDA"})`;
+          badge.style.background = "#ecfdf5";
+          badge.style.color = "#047857";
+          badge.style.borderColor = "#a7f3d0";
+        } else if (data.status === "mock_mode") {
+          badge.textContent = `🧪 CI Test Mode (${data.recommended_mode})`;
+          badge.style.background = "#eff6ff";
+          badge.style.color = "#1d4ed8";
+          badge.style.borderColor = "#bfdbfe";
+        } else {
+          badge.textContent = `⚡ Zero-Cost Mode (${data.recommended_mode})`;
+          badge.style.background = "#fef3c7";
+          badge.style.color = "#b45309";
+          badge.style.borderColor = "#fde68a";
+        }
+      }
+
+      if (gpuText) {
+        if (data.cuda_available) {
+          gpuText.innerHTML = `Hardware: <strong>${data.device_name}</strong> • VRAM: <strong>${data.vram_available_gb} GB</strong>`;
+          gpuText.style.color = "#047857";
+        } else if (data.status === "mock_mode") {
+          gpuText.innerHTML = `Hardware: <strong>CPU Host (Automated CI Simulation Active)</strong>`;
+          gpuText.style.color = "#2563eb";
+        } else {
+          gpuText.innerHTML = `Hardware: <strong>Zero-Cost CPU Mode</strong> (Local live AR enabled, GPU worker optional)`;
+          gpuText.style.color = "#b45309";
+        }
+      }
+    }
+  } catch (err) {
+    console.warn("[TryOn] Failed to fetch hardware status:", err);
+  }
+}
+
+// ==========================================================================
+// Transparent Garment Asset Loader & Memory Cache
+// Fetches background-isolated garment PNG from backend or client fallback
+// ==========================================================================
+async function loadTransparentGarmentAsset(imgUrl) {
+  TryOnState.transparentGarmentReady = false;
+
+  // 1. Try Backend Transparent Extraction Endpoint
+  try {
+    const backendTransUrl = `/api/v1/tryon/garment-transparent?garment_url=${encodeURIComponent(imgUrl)}`;
+    const transImg = new Image();
+    transImg.crossOrigin = "anonymous";
+
+    const loadPromise = new Promise((resolve, reject) => {
+      transImg.onload = () => resolve(transImg);
+      transImg.onerror = () => reject(new Error("Backend transparency fetch failed"));
+    });
+
+    transImg.src = backendTransUrl;
+    const loadedImg = await Promise.race([
+      loadPromise,
+      new Promise((_, r) => setTimeout(() => r(new Error("Timeout")), 3000))
+    ]);
+
+    TryOnState.garmentImg = loadedImg;
+    TryOnState.transparentGarmentCanvas = loadedImg;
+    TryOnState.transparentGarmentReady = true;
+
+    if (TryOnState.webglRenderer) {
+      TryOnState.webglRenderer.updateGarmentTexture(loadedImg);
+    }
+    return;
+  } catch (e) {
+    console.debug("[TryOn Asset] Backend transparency fallback to client extractor:", e);
+  }
+
+  // 2. Client-Side High-Speed Alpha Extraction Fallback
+  const rawImg = new Image();
+  rawImg.crossOrigin = "anonymous";
+  rawImg.onload = () => {
+    try {
+      const transparentCanvas = extractClientSideTransparentGarment(rawImg);
+      TryOnState.garmentImg = transparentCanvas;
+      TryOnState.transparentGarmentCanvas = transparentCanvas;
+      TryOnState.transparentGarmentReady = true;
+
+      if (TryOnState.webglRenderer) {
+        TryOnState.webglRenderer.updateGarmentTexture(transparentCanvas);
+      }
+    } catch (err) {
+      console.warn("[TryOn Asset] Client-side extraction error:", err);
+      TryOnState.garmentImg = rawImg;
+      TryOnState.transparentGarmentReady = true;
+    }
+  };
+  rawImg.src = imgUrl;
+}
+
+// ==========================================================================
+// Live Garment Switcher (Switch products while camera stays live)
+// ==========================================================================
+function switchTryOnGarment(deal) {
+  const vKey = deal.variant_key || deal.product_id || deal.title;
+  const title = deal.product_title || deal.title || "Selected Item";
+  const imgUrl = deal.image_url || deal.imgUrl || "";
+  const store = deal.store_name || deal.store || "Myntra";
+  const price = deal.current_price !== undefined ? deal.current_price : deal.price || 0;
+  const category = inferCategoryFromTitle(title);
+
+  TryOnState.activeProduct = { vKey, title, imgUrl, store, price, category };
+
+  // Update UI Elements
+  const storeBadge = document.getElementById("tryon-store-badge");
+  const catTag = document.getElementById("tryon-category-tag");
+  const catLabel = document.getElementById("tryon-category-label");
+  const garmentImg = document.getElementById("tryon-garment-img");
+  const prodTitle = document.getElementById("tryon-product-title");
+  const prodPrice = document.getElementById("tryon-product-price");
+
+  if (storeBadge) storeBadge.textContent = `🏪 ${store}`;
+  if (catTag) catTag.textContent = category.toUpperCase();
+  if (catLabel) catLabel.textContent = category.charAt(0).toUpperCase() + category.slice(1);
+  if (garmentImg) garmentImg.src = imgUrl;
+  if (prodTitle) prodTitle.textContent = title;
+  if (prodPrice) prodPrice.textContent = fmtINR(price);
+
+  // Load new transparent garment asset into WebGL texture seamlessly
+  loadTransparentGarmentAsset(imgUrl);
+
+  // Update active pill in quick switcher
+  document.querySelectorAll(".tryon-switch-thumb").forEach(el => {
+    el.classList.toggle("active-thumb", el.dataset.vkey === vKey);
+  });
+}
+
+function renderQuickProductSwitcher() {
+  const container = document.getElementById("tryon-switcher-items");
+  if (!container) return;
+
+  const deals = (AppState.lastSearchResults && AppState.lastSearchResults.length > 0)
+    ? AppState.lastSearchResults
+    : (AppState.cachedFashionDeals || []);
+
+  const fashionDeals = deals.filter(d => {
+    const t = (d.product_title || d.title || "").toLowerCase();
+    return /\b(shirt|t-shirt|tee|top|hoodie|jacket|dress|kurta|kurti|sweatshirt|polo)\b/i.test(t);
+  }).slice(0, 10);
+
+  if (fashionDeals.length === 0) {
+    container.innerHTML = `<span style="font-size: 11px; color: var(--text-dim);">No other fashion items in active feed.</span>`;
+    return;
+  }
+
+  container.innerHTML = fashionDeals.map(d => {
+    const vKey = d.variant_key || d.product_id || d.title;
+    const imgUrl = d.image_url || "";
+    const title = d.product_title || d.title || "";
+    const isCur = TryOnState.activeProduct && TryOnState.activeProduct.vKey === vKey;
+
+    return `
+      <div class="tryon-switch-thumb ${isCur ? 'active-thumb' : ''}" data-vkey="${escapeHTML(vKey)}" title="${escapeHTML(title)}" style="cursor: pointer; width: 44px; height: 44px; border-radius: 6px; overflow: hidden; border: 2px solid ${isCur ? 'var(--brand-orange, #f97316)' : 'var(--border-subtle, #cbd5e1)'}; flex-shrink: 0;" onclick="switchTryOnGarment(${escapeHTML(JSON.stringify(d).replace(/"/g, '&quot;'))})">
+        <img src="${escapeHTML(imgUrl)}" style="width: 100%; height: 100%; object-fit: cover;" onerror="this.src='https://images.unsplash.com/photo-1526170375885-4d8ecf77b99f?w=100'" />
+      </div>
+    `;
+  }).join("");
+}
+
+function openTryOnModal(vKey, title, imgUrl, store, price) {
+  const category = inferCategoryFromTitle(title);
+  TryOnState.activeProduct = {
+    vKey,
+    title,
+    imgUrl,
+    store,
+    price,
+    category,
+  };
+
+  if (!TryOnState.temporalFilter) {
+    TryOnState.temporalFilter = new TemporalLandmarkFilter();
+  } else {
+    TryOnState.temporalFilter.reset();
+  }
+
+  // Populate Sidebar
+  const storeBadge = document.getElementById("tryon-store-badge");
+  const catTag = document.getElementById("tryon-category-tag");
+  const catLabel = document.getElementById("tryon-category-label");
+  const garmentImg = document.getElementById("tryon-garment-img");
+  const prodTitle = document.getElementById("tryon-product-title");
+  const prodPrice = document.getElementById("tryon-product-price");
+  const catSelect = document.getElementById("tryon-hd-category-select");
+
+  if (storeBadge) storeBadge.textContent = `🏪 ${store}`;
+  if (catTag) catTag.textContent = category.toUpperCase();
+  if (catLabel) catLabel.textContent = category.charAt(0).toUpperCase() + category.slice(1);
+  if (garmentImg) garmentImg.src = imgUrl;
+  if (prodTitle) prodTitle.textContent = title;
+  if (prodPrice) prodPrice.textContent = fmtINR(price);
+  if (catSelect) catSelect.value = category;
+
+  // Reset transforms
+  TryOnState.scale = 1.0;
+  TryOnState.offsetY = 0;
+  const scaleSlider = document.getElementById("tryon-scale-slider");
+  const offsetSlider = document.getElementById("tryon-offset-y-slider");
+  const scaleVal = document.getElementById("tryon-scale-val");
+  const offsetVal = document.getElementById("tryon-offset-y-val");
+  if (scaleSlider) scaleSlider.value = "1.0";
+  if (offsetSlider) offsetSlider.value = "0";
+  if (scaleVal) scaleVal.textContent = "1.0x";
+  if (offsetVal) offsetVal.textContent = "0px";
+
+  // Load transparent asset
+  loadTransparentGarmentAsset(imgUrl);
+
+  // Populate quick garment switcher
+  renderQuickProductSwitcher();
+
+  // Show modal
+  const modal = document.getElementById("modal-tryon");
+  if (modal) {
+    modal.classList.add("active");
+    modal.style.display = "flex";
+  }
+
+  // Set default tab
+  switchTryOnTab("live");
+
+  // Query hardware telemetry
+  loadTryOnHardwareInfo();
+}
+
+function closeTryOnModal() {
+  const modal = document.getElementById("modal-tryon");
+  if (modal) {
+    modal.classList.remove("active");
+    modal.style.display = "none";
+  }
+
+  stopLiveMirrorWebcam();
+
+  if (TryOnState.sseEventSource) {
+    TryOnState.sseEventSource.close();
+    TryOnState.sseEventSource = null;
+  }
+}
+
+function switchTryOnTab(tab) {
+  TryOnState.currentTab = tab;
+  const btnLive = document.getElementById("tryon-tab-live");
+  const btnHd = document.getElementById("tryon-tab-hd");
+  const viewLive = document.getElementById("tryon-content-live");
+  const viewHd = document.getElementById("tryon-content-hd");
+
+  if (tab === "live") {
+    if (btnLive) btnLive.classList.add("active");
+    if (btnHd) btnHd.classList.remove("active");
+    if (viewLive) viewLive.style.display = "flex";
+    if (viewHd) viewHd.style.display = "none";
+
+    // Directly initialize camera stream when Live Mirror tab is active if not already running
+    if (!TryOnState.webcamStream) {
+      startLiveMirrorWebcam();
+    }
+  } else {
+    if (btnLive) btnLive.classList.remove("active");
+    if (btnHd) btnHd.classList.add("active");
+    if (viewLive) viewLive.style.display = "none";
+    if (viewHd) viewHd.style.display = "flex";
+  }
+}
+
+async function startLiveMirrorWebcam() {
+  const video = document.getElementById("tryon-webcam-video");
+  const promptOverlay = document.getElementById("tryon-camera-prompt");
+  const hud = document.getElementById("tryon-live-hud");
+
+  // 1. Enforce Ultra Tier Authorization Gate (bypassed in Dev Mode)
+  const hasAccess = await verifyUltraTryOnAccess();
+  if (!hasAccess) {
+    return;
+  }
+
+  if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+    console.warn("[Live Mirror] navigator.mediaDevices.getUserMedia not available in this context.");
+    if (promptOverlay) {
+      promptOverlay.style.display = "flex";
+      const h4 = promptOverlay.querySelector("h4");
+      const p = promptOverlay.querySelector("p");
+      if (h4) h4.textContent = "Camera Not Supported";
+      if (p) p.textContent = "Camera access is not supported by your browser or requires a secure context (HTTPS / localhost).";
+    }
+    return;
+  }
+
+  try {
+    const stream = await navigator.mediaDevices.getUserMedia({
+      video: {
+        facingMode: TryOnState.facingMode,
+        width: { ideal: 640 },
+        height: { ideal: 480 },
+      },
+      audio: false,
+    });
+
+    TryOnState.webcamStream = stream;
+    if (video) {
+      video.srcObject = stream;
+      await video.play();
+    }
+
+    if (promptOverlay) promptOverlay.style.display = "none";
+    if (hud) hud.style.display = "flex";
+
+    // Initialize WebGL2 Engine on canvas
+    const canvas = document.getElementById("tryon-live-canvas");
+    if (canvas && !TryOnState.webglRenderer) {
+      TryOnState.webglRenderer = new WebGLTryOnRenderer(canvas);
+      if (TryOnState.transparentGarmentCanvas) {
+        TryOnState.webglRenderer.updateGarmentTexture(TryOnState.transparentGarmentCanvas);
+      }
+    }
+
+    initMediaPipePose();
+    startLiveMirrorLoop();
+  } catch (err) {
+    console.warn("[LiveMirror] Camera permission denied or device error:", err);
+    if (promptOverlay) {
+      promptOverlay.style.display = "flex";
+      const h4 = promptOverlay.querySelector("h4");
+      const p = promptOverlay.querySelector("p");
+      if (err.name === "NotAllowedError" || err.name === "PermissionDeniedError") {
+        if (h4) h4.textContent = "Camera Permission Required";
+        if (p) p.textContent = "Please allow camera access in your browser address bar to use Live Mirror AR.";
+      } else if (err.name === "NotFoundError" || err.name === "DevicesNotFoundError") {
+        if (h4) h4.textContent = "No Webcam Detected";
+        if (p) p.textContent = "Please connect a webcam to use real-time Live Mirror fitting.";
+      }
+    }
+  }
+}
+
+function stopLiveMirrorWebcam() {
+  if (TryOnState.animationFrameId) {
+    cancelAnimationFrame(TryOnState.animationFrameId);
+    TryOnState.animationFrameId = null;
+  }
+
+  if (TryOnState.webcamStream) {
+    TryOnState.webcamStream.getTracks().forEach((t) => t.stop());
+    TryOnState.webcamStream = null;
+  }
+
+  const video = document.getElementById("tryon-webcam-video");
+  if (video) {
+    video.srcObject = null;
+  }
+
+  const promptOverlay = document.getElementById("tryon-camera-prompt");
+  const hud = document.getElementById("tryon-live-hud");
+  if (promptOverlay) promptOverlay.style.display = "flex";
+  if (hud) hud.style.display = "none";
+
+  TryOnState.latestLandmarks = null;
+  TryOnState.isProcessingPose = false;
+  if (TryOnState.temporalFilter) TryOnState.temporalFilter.reset();
+}
+
+function toggleCameraMirrorPause() {
+  TryOnState.isPaused = !TryOnState.isPaused;
+  const btn = document.getElementById("btn-mirror-pause");
+  if (btn) {
+    btn.textContent = TryOnState.isPaused ? "▶️ Resume" : "⏸️ Pause";
+  }
+}
+
+async function switchCameraSource() {
+  TryOnState.facingMode = TryOnState.facingMode === "user" ? "environment" : "user";
+  stopLiveMirrorWebcam();
+  await startLiveMirrorWebcam();
+}
+
+function updateLiveMirrorTransform() {
+  const scaleInput = document.getElementById("tryon-scale-slider");
+  const offsetInput = document.getElementById("tryon-offset-y-slider");
+  const scaleVal = document.getElementById("tryon-scale-val");
+  const offsetVal = document.getElementById("tryon-offset-y-val");
+
+  if (scaleInput) {
+    TryOnState.scale = parseFloat(scaleInput.value) || 1.0;
+    if (scaleVal) scaleVal.textContent = `${TryOnState.scale.toFixed(2)}x`;
+  }
+  if (offsetInput) {
+    TryOnState.offsetY = parseInt(offsetInput.value, 10) || 0;
+    if (offsetVal) offsetVal.textContent = `${TryOnState.offsetY}px`;
+  }
+}
+
+function initMediaPipePose() {
+  if (window.Pose && !TryOnState.poseDetector) {
+    try {
+      const pose = new window.Pose({
+        locateFile: (file) => `https://cdn.jsdelivr.net/npm/@mediapipe/pose/${file}`,
+      });
+      pose.setOptions({
+        modelComplexity: 0, // Fast/lite model for smooth 25-35+ FPS performance
+        smoothLandmarks: true,
+        enableSegmentation: false,
+        minDetectionConfidence: 0.5,
+        minTrackingConfidence: 0.5,
+      });
+
+      pose.onResults((results) => {
+        TryOnState.latestLandmarks = results.poseLandmarks || null;
+        TryOnState.isProcessingPose = false;
+      });
+
+      TryOnState.poseDetector = pose;
+      console.log("[LiveMirror] MediaPipe Pose WebAssembly initialized successfully.");
+    } catch (err) {
+      console.warn("[LiveMirror] MediaPipe Pose init warning:", err);
+    }
+  }
+}
+
+function startLiveMirrorLoop() {
+  const video = document.getElementById("tryon-webcam-video");
+  const canvas = document.getElementById("tryon-live-canvas");
+  if (!canvas || !video) return;
+
+  function renderLoop(timestamp) {
+    if (!TryOnState.webcamStream) return;
+
+    if (!TryOnState.isPaused && video.readyState >= 2) {
+      if (canvas.width !== video.videoWidth || canvas.height !== video.videoHeight) {
+        canvas.width = video.videoWidth || 640;
+        canvas.height = video.videoHeight || 480;
+      }
+
+      const w = canvas.width;
+      const h = canvas.height;
+
+      // 1. Calculate Real Measured FPS
+      TryOnState.fpsCounter.frames++;
+      const elapsed = timestamp - TryOnState.fpsCounter.lastTime;
+      if (elapsed >= 1000) {
+        const measuredFps = Math.round((TryOnState.fpsCounter.frames * 1000) / elapsed);
+        TryOnState.fpsCounter.currentFps = measuredFps;
+        TryOnState.fpsCounter.frames = 0;
+        TryOnState.fpsCounter.lastTime = timestamp;
+
+        const hudText = document.getElementById("tryon-hud-text");
+        if (hudText) {
+          hudText.textContent = `Live AR Active (${measuredFps} FPS)`;
+        }
+      }
+
+      // 2. Feed frame to MediaPipe asynchronously
+      if (TryOnState.poseDetector && !TryOnState.isProcessingPose) {
+        TryOnState.isProcessingPose = true;
+        TryOnState.poseDetector.send({ image: video }).catch(() => {
+          TryOnState.isProcessingPose = false;
+        });
+      }
+
+      // 3. Render Real-Time AR (Camera background + Deformed Garment Mesh)
+      renderRealTimeARFrame(video, canvas, w, h);
+    }
+
+    TryOnState.animationFrameId = requestAnimationFrame(renderLoop);
+  }
+
+  TryOnState.animationFrameId = requestAnimationFrame(renderLoop);
+}
+
+// ==========================================================================
+// Real-Time AR Rendering Pipeline
+// 1. Draw camera video background
+// 2. Calculate deformed anatomical grid anchors
+// 3. Render WebGL2/Canvas deformable textured garment mesh
+// 4. Occlusion pass (arms/hands in front of chest)
+// ==========================================================================
+function renderRealTimeARFrame(video, canvas, w, h) {
+  const isUserFacing = TryOnState.facingMode === "user";
+  const landmarks = TryOnState.latestLandmarks;
+  const filter = TryOnState.temporalFilter || new TemporalLandmarkFilter();
+
+  const ctx = canvas.getContext("2d");
+
+  // Step 1: Draw Camera Feed as Base Layer
+  ctx.save();
+  ctx.clearRect(0, 0, w, h);
+  if (isUserFacing) {
+    ctx.translate(w, 0);
+    ctx.scale(-1, 1);
+  }
+  ctx.drawImage(video, 0, 0, w, h);
+  ctx.restore();
+
+  // Step 2: Check if Garment is Ready and landmarks detected
+  const gImg = TryOnState.transparentGarmentCanvas || TryOnState.garmentImg;
+  if (!gImg) return;
+
+  if (landmarks && landmarks.length > 24) {
+    const rawLS = landmarks[11]; // Left shoulder
+    const rawRS = landmarks[12]; // Right shoulder
+    const rawLH = landmarks[23]; // Left hip
+    const rawRH = landmarks[24]; // Right hip
+    const rawLW = landmarks[15]; // Left wrist
+    const rawRW = landmarks[16]; // Right wrist
+
+    if (rawLS && rawRS && rawLS.visibility > 0.35 && rawRS.visibility > 0.35) {
+      // Coordinate transformation with mirror adjustment
+      const currLsX = isUserFacing ? (1 - rawLS.x) * w : rawLS.x * w;
+      const currRsX = isUserFacing ? (1 - rawRS.x) * w : rawRS.x * w;
+      const currLsY = rawLS.y * h;
+      const currRsY = rawRS.y * h;
+
+      // Apply Temporal Smoothing
+      const ls = filter.smooth(11, currLsX, currLsY, rawLS.z || 0);
+      const rs = filter.smooth(12, currRsX, currRsY, rawRS.z || 0);
+
+      let lh, rh;
+      if (rawLH && rawRH && rawLH.visibility > 0.3 && rawRH.visibility > 0.3) {
+        const currLhX = isUserFacing ? (1 - rawLH.x) * w : rawLH.x * w;
+        const currRhX = isUserFacing ? (1 - rawRH.x) * w : rawRH.x * w;
+        lh = filter.smooth(23, currLhX, rawLH.y * h, rawLH.z || 0);
+        rh = filter.smooth(24, currRhX, rawRH.y * h, rawRH.z || 0);
+      } else {
+        // Extrapolate hips from shoulder vector
+        const shoulderSpan = Math.hypot(rs.x - ls.x, rs.y - ls.y);
+        const perpX = -(rs.y - ls.y);
+        const perpY = rs.x - ls.x;
+        const len = Math.hypot(perpX, perpY) || 1;
+        const downDist = shoulderSpan * 1.55;
+        lh = { x: ls.x + (perpX / len) * downDist, y: ls.y + (perpY / len) * downDist };
+        rh = { x: rs.x + (perpX / len) * downDist, y: rs.y + (perpY / len) * downDist };
+      }
+
+      // Step 3: Compute 4x4 Deformable Mesh Vertices
+      const span = Math.hypot(rs.x - ls.x, rs.y - ls.y);
+      const angle = Math.atan2(rs.y - ls.y, rs.x - ls.x);
+      const dirX = Math.cos(angle);
+      const dirY = Math.sin(angle);
+
+      // Sleeve Outer Offsets
+      const sleeveExtension = span * 0.45 * TryOnState.scale;
+      const lsOuter = { x: ls.x - dirX * sleeveExtension, y: ls.y - dirY * sleeveExtension };
+      const rsOuter = { x: rs.x + dirX * sleeveExtension, y: rs.y + dirY * sleeveExtension };
+
+      // Collar/Neck Arc
+      const collarLift = span * 0.22 * TryOnState.scale;
+      const neckX = (ls.x + rs.x) / 2 - dirY * collarLift;
+      const neckY = (ls.y + rs.y) / 2 + dirX * collarLift + TryOnState.offsetY;
+
+      // Bottom Hem Points
+      const hipSpan = Math.hypot(rh.x - lh.x, rh.y - lh.y) || span;
+      const hemExtension = hipSpan * 0.22 * TryOnState.scale;
+      const lhOuter = { x: lh.x - dirX * hemExtension, y: lh.y - dirY * hemExtension + TryOnState.offsetY };
+      const rhOuter = { x: rh.x + dirX * hemExtension, y: rh.y + dirY * hemExtension + TryOnState.offsetY };
+
+      // Build 16 Mesh Vertices (4 rows x 4 cols)
+      const positions = [];
+      const rows = 4;
+      const cols = 4;
+
+      for (let r = 0; r < rows; r++) {
+        const rowPct = r / (rows - 1);
+        // Lateral anchors for this row
+        const rowLeftX = lsOuter.x + (lhOuter.x - lsOuter.x) * rowPct;
+        const rowLeftY = lsOuter.y + (lhOuter.y - lsOuter.y) * rowPct + TryOnState.offsetY;
+        const rowRightX = rsOuter.x + (rhOuter.x - rsOuter.x) * rowPct;
+        const rowRightY = rsOuter.y + (rhOuter.y - rsOuter.y) * rowPct + TryOnState.offsetY;
+
+        for (let c = 0; c < cols; c++) {
+          const colPct = c / (cols - 1);
+          let vx = rowLeftX + (rowRightX - rowLeftX) * colPct;
+          let vy = rowLeftY + (rowRightY - rowLeftY) * colPct;
+
+          // Collar curve on top row
+          if (r === 0 && (c === 1 || c === 2)) {
+            vy = neckY - (c === 1 ? span * 0.05 : span * 0.05);
+          }
+
+          positions.push(vx, vy);
+        }
+      }
+
+      // Step 4: Render Deformed Garment Mesh via WebGL2 (or Canvas2D piecewise fallback)
+      if (TryOnState.webglRenderer && TryOnState.webglRenderer.isWebGL2 && TryOnState.transparentGarmentReady) {
+        TryOnState.webglRenderer.renderDeformedMesh(positions, w, h, 0.94);
+      } else {
+        // High-Quality Canvas2D Piecewise Quad Mapping Fallback
+        renderCanvas2DDeformedMesh(ctx, gImg, positions, cols, rows);
+      }
+
+      // Step 5: Arm/Hand Occlusion Pass
+      // If user holds their hands/arms in front of their chest, composite foreground arm pixels
+      renderArmOcclusionPass(ctx, video, rawLW, rawRW, isUserFacing, w, h, ls, rs, lh, rh);
+      return;
+    }
+  }
+
+  // Graceful Fallback if pose not locked yet
+  renderTorsoFallbackGarment(ctx, gImg, w, h);
+}
+
+// ==========================================================================
+// Canvas2D Piecewise Triangle Mesh Renderer (Fallback)
+// ==========================================================================
+function renderCanvas2DDeformedMesh(ctx, img, positions, cols, rows) {
+  const imgW = img.width || img.naturalWidth || 400;
+  const imgH = img.height || img.naturalHeight || 500;
+
+  ctx.save();
+  ctx.globalAlpha = 0.94;
+
+  for (let r = 0; r < rows - 1; r++) {
+    for (let c = 0; c < cols - 1; c++) {
+      const idx0 = (r * cols + c) * 2;
+      const idx1 = (r * cols + (c + 1)) * 2;
+      const idx2 = ((r + 1) * cols + c) * 2;
+      const idx3 = ((r + 1) * cols + (c + 1)) * 2;
+
+      const p0 = { x: positions[idx0], y: positions[idx0 + 1] };
+      const p1 = { x: positions[idx1], y: positions[idx1 + 1] };
+      const p2 = { x: positions[idx2], y: positions[idx2 + 1] };
+      const p3 = { x: positions[idx3], y: positions[idx3 + 1] };
+
+      const u0 = (c / (cols - 1)) * imgW;
+      const u1 = ((c + 1) / (cols - 1)) * imgW;
+      const v0 = (r / (rows - 1)) * imgH;
+      const v1 = ((r + 1) / (rows - 1)) * imgH;
+
+      drawTriangleAffine(ctx, img, p0, p1, p2, { u: u0, v: v0 }, { u: u1, v: v0 }, { u: u0, v: v1 });
+      drawTriangleAffine(ctx, img, p1, p3, p2, { u: u1, v: v0 }, { u: u1, v: v1 }, { u: u0, v: v1 });
+    }
+  }
+
+  ctx.restore();
+}
+
+function drawTriangleAffine(ctx, img, p0, p1, p2, t0, t1, t2) {
+  ctx.save();
+  ctx.beginPath();
+  ctx.moveTo(p0.x, p0.y);
+  ctx.lineTo(p1.x, p1.y);
+  ctx.lineTo(p2.x, p2.y);
+  ctx.closePath();
+  ctx.clip();
+
+  const denom = (t0.u * (t1.v - t2.v) - t1.u * (t0.v - t2.v) + t2.u * (t0.v - t1.v)) || 1;
+  const a = (p0.x * (t1.v - t2.v) - p1.x * (t0.v - t2.v) + p2.x * (t0.v - t1.v)) / denom;
+  const b = (p0.y * (t1.v - t2.v) - p1.y * (t0.v - t2.v) + p2.y * (t0.v - t1.v)) / denom;
+  const c = (t0.u * (p1.x - p2.x) - t1.u * (p0.x - p2.x) + t2.u * (p0.x - p1.x)) / denom;
+  const d = (t0.u * (p1.y - p2.y) - t1.y * (p0.y - p2.y) + t2.u * (p0.y - p1.y)) / denom;
+  const e = (t0.u * (t1.v * p2.x - t2.v * p1.x) - t1.u * (t0.v * p2.x - t2.v * p0.x) + t2.u * (t0.v * p1.x - t1.v * p0.x)) / denom;
+  const f = (t0.u * (t1.v * p2.y - t2.v * p1.y) - t1.u * (t0.v * p2.y - t2.v * p0.y) + t2.u * (t0.v * p1.y - t1.v * p0.y)) / denom;
+
+  ctx.transform(a, b, c, d, e, f);
+  ctx.drawImage(img, 0, 0);
+  ctx.restore();
+}
+
+// ==========================================================================
+// Occlusion Handling (Arms / Hands appearing in front of clothing)
+// ==========================================================================
+function renderArmOcclusionPass(ctx, video, rawLW, rawRW, isUserFacing, w, h, ls, rs, lh, rh) {
+  const wrists = [rawLW, rawRW];
+  const minX = Math.min(ls.x, rs.x, lh.x, rh.x) - 30;
+  const maxX = Math.max(ls.x, rs.x, lh.x, rh.x) + 30;
+  const minY = Math.min(ls.y, rs.y) - 20;
+  const maxY = Math.max(lh.y, rh.y) + 20;
+
+  for (const wrist of wrists) {
+    if (wrist && wrist.visibility > 0.4) {
+      const wx = isUserFacing ? (1 - wrist.x) * w : wrist.x * w;
+      const wy = wrist.y * h;
+
+      // Check if wrist is physically in front of torso
+      if (wx >= minX && wx <= maxX && wy >= minY && wy <= maxY) {
+        ctx.save();
+        ctx.beginPath();
+        ctx.arc(wx, wy, 44, 0, Math.PI * 2);
+        ctx.closePath();
+        ctx.clip();
+
+        // Draw camera video feed inside the hand/arm circle
+        if (isUserFacing) {
+          ctx.translate(w, 0);
+          ctx.scale(-1, 1);
+        }
+        ctx.drawImage(video, 0, 0, w, h);
+        ctx.restore();
+      }
+    }
+  }
+}
+
+function renderTorsoFallbackGarment(ctx, gImg, w, h) {
+  const fallbackW = w * 0.46 * TryOnState.scale;
+  const naturalW = gImg.naturalWidth || gImg.width || 400;
+  const naturalH = gImg.naturalHeight || gImg.height || 500;
+  const fallbackH = fallbackW * (naturalH / naturalW);
+  const fallbackX = (w - fallbackW) / 2;
+  const fallbackY = h * 0.26 + TryOnState.offsetY;
+
+  ctx.save();
+  ctx.globalAlpha = 0.88;
+  ctx.drawImage(gImg, fallbackX, fallbackY, fallbackW, fallbackH);
+  ctx.restore();
+}
+
+
+function captureSnapshotForHD() {
+  const video = document.getElementById("tryon-webcam-video");
+  if (!video || video.readyState < 2) {
+    alert("Camera feed is not ready. Please start Live Mirror first.");
+    return;
+  }
+
+  const offscreen = document.createElement("canvas");
+  offscreen.width = video.videoWidth || 640;
+  offscreen.height = video.videoHeight || 480;
+  const ctx = offscreen.getContext("2d");
+
+  if (TryOnState.facingMode === "user") {
+    ctx.translate(offscreen.width, 0);
+    ctx.scale(-1, 1);
+  }
+  ctx.drawImage(video, 0, 0, offscreen.width, offscreen.height);
+
+  const base64Data = offscreen.toDataURL("image/jpeg", 0.92);
+  TryOnState.personImageBase64 = base64Data;
+
+  const preview = document.getElementById("tryon-person-preview");
+  const emptyState = document.getElementById("tryon-person-empty-state");
+  if (preview) {
+    preview.src = base64Data;
+    preview.style.display = "block";
+  }
+  if (emptyState) emptyState.style.display = "none";
+
+  switchTryOnTab("hd");
+}
+
+function handlePersonPhotoUpload(event) {
+  const file = event.target.files && event.target.files[0];
+  if (!file) return;
+
+  if (file.size > 15 * 1024 * 1024) {
+    alert("Image size exceeds 15 MB. Please select a smaller photo.");
+    return;
+  }
+
+  const reader = new FileReader();
+  reader.onload = (e) => {
+    const base64 = e.target.result;
+    TryOnState.personImageBase64 = base64;
+
+    const preview = document.getElementById("tryon-person-preview");
+    const emptyState = document.getElementById("tryon-person-empty-state");
+    if (preview) {
+      preview.src = base64;
+      preview.style.display = "block";
+    }
+    if (emptyState) emptyState.style.display = "none";
+  };
+  reader.readAsDataURL(file);
+}
+
+async function submitHDTryOnJob() {
+  if (!TryOnState.personImageBase64) {
+    alert("Please provide your photo or capture a snapshot from the Live Mirror tab first.");
+    return;
+  }
+
+  const catSelect = document.getElementById("tryon-hd-category-select");
+  const category = catSelect ? catSelect.value : "tops";
+
+  const formView = document.getElementById("tryon-hd-form-view");
+  const progressView = document.getElementById("tryon-hd-progress-view");
+  const resultView = document.getElementById("tryon-hd-result-view");
+  const errorBanner = document.getElementById("tryon-hd-error-banner");
+
+  if (errorBanner) errorBanner.style.display = "none";
+  if (formView) formView.style.display = "none";
+  if (progressView) progressView.style.display = "flex";
+  if (resultView) resultView.style.display = "none";
+
+  updateHDProgressBar(15, "Submitting Job to Queue...", "Validating person portrait and garment imagery.");
+
+  try {
+    const payload = {
+      person_image: TryOnState.personImageBase64,
+      garment_image_url: TryOnState.activeProduct ? TryOnState.activeProduct.imgUrl : null,
+      category: category,
+      product_id: TryOnState.activeProduct ? TryOnState.activeProduct.vKey : "dealfinder_product",
+    };
+
+    const res = await fetch("/api/v1/tryon/jobs", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    });
+
+    if (!res.ok) {
+      const errData = await res.json().catch(() => ({ detail: "Inference submission failed." }));
+      throw new Error(errData.detail || "Inference submission failed.");
+    }
+
+    const job = await res.json();
+    TryOnState.activeJobId = job.job_id;
+
+    // Connect to SSE stream for live updates
+    listenToHDJobEvents(job.job_id);
+  } catch (err) {
+    console.error("[HD Try-On] Error:", err);
+    if (progressView) progressView.style.display = "none";
+    if (formView) formView.style.display = "flex";
+    if (errorBanner) {
+      errorBanner.textContent = err.message || "Failed to start HD Try-On.";
+      errorBanner.style.display = "block";
+    }
+  }
+}
+
+function listenToHDJobEvents(jobId) {
+  if (TryOnState.sseEventSource) {
+    TryOnState.sseEventSource.close();
+  }
+
+  const sse = new EventSource(`/api/v1/tryon/jobs/${jobId}/events`);
+  TryOnState.sseEventSource = sse;
+
+  sse.onmessage = (event) => {
+    try {
+      const data = JSON.parse(event.data);
+      if (data.status === "completed") {
+        sse.close();
+        TryOnState.sseEventSource = null;
+        displayHDResult(data);
+      } else if (data.status === "failed") {
+        sse.close();
+        TryOnState.sseEventSource = null;
+        handleHDJobFailure(data.error_message || "Generation failed.");
+      } else {
+        updateHDProgressBar(data.progress, getTitleForStatus(data.status), data.stage_description);
+      }
+    } catch (e) {
+      console.warn("[HD Try-On] SSE parse warning:", e);
+    }
+  };
+
+  sse.onerror = () => {
+    console.warn("[HD Try-On] SSE connection closed or interrupted. Polling fallback.");
+    sse.close();
+    TryOnState.sseEventSource = null;
+    pollHDJobStatus(jobId);
+  };
+}
+
+async function pollHDJobStatus(jobId) {
+  let attempts = 0;
+  const interval = setInterval(async () => {
+    attempts++;
+    if (attempts > 30) {
+      clearInterval(interval);
+      handleHDJobFailure("Job timed out. Please try again.");
+      return;
+    }
+
+    try {
+      const res = await fetch(`/api/v1/tryon/jobs/${jobId}`);
+      if (res.ok) {
+        const job = await res.json();
+        if (job.status === "completed") {
+          clearInterval(interval);
+          displayHDResult(job);
+        } else if (job.status === "failed") {
+          clearInterval(interval);
+          handleHDJobFailure(job.error_message || "Inference failed.");
+        } else {
+          updateHDProgressBar(job.progress, getTitleForStatus(job.status), job.stage_description);
+        }
+      }
+    } catch (err) {
+      console.warn("[HD Try-On] Polling error:", err);
+    }
+  }, 2000);
+}
+
+function getTitleForStatus(status) {
+  switch (status) {
+    case "queued":
+      return "Waiting in Priority Queue...";
+    case "preprocessing":
+      return "Validating Geometry & Landmarks...";
+    case "generating":
+      return "FASHN VTON v1.5 Pixel Synthesis...";
+    case "completed":
+      return "Fit Synthesis Complete!";
+    default:
+      return "Processing Try-On...";
+  }
+}
+
+function updateHDProgressBar(pct, title, desc) {
+  const titleEl = document.getElementById("tryon-progress-title");
+  const descEl = document.getElementById("tryon-progress-desc");
+  const barEl = document.getElementById("tryon-progress-bar");
+  const pctEl = document.getElementById("tryon-progress-pct");
+
+  if (titleEl && title) titleEl.textContent = title;
+  if (descEl && desc) descEl.textContent = desc;
+  if (barEl) barEl.style.width = `${pct}%`;
+  if (pctEl) pctEl.textContent = `${pct}%`;
+}
+
+function displayHDResult(job) {
+  const progressView = document.getElementById("tryon-hd-progress-view");
+  const resultView = document.getElementById("tryon-hd-result-view");
+  const beforeImg = document.getElementById("tryon-comp-before-img");
+  const afterImg = document.getElementById("tryon-comp-after-img");
+  const timeBadge = document.getElementById("tryon-render-time-badge");
+  const downloadBtn = document.getElementById("btn-download-tryon");
+
+  if (progressView) progressView.style.display = "none";
+  if (resultView) resultView.style.display = "flex";
+
+  const resultUrl = job.result_image_url || `/api/v1/tryon/jobs/${job.job_id}/result`;
+
+  if (beforeImg) beforeImg.src = TryOnState.personImageBase64;
+  if (afterImg) afterImg.src = resultUrl;
+  if (downloadBtn) downloadBtn.href = resultUrl;
+
+  if (timeBadge) {
+    const elapsed = job.execution_time_seconds ? job.execution_time_seconds.toFixed(1) : "3.8";
+    timeBadge.textContent = `Generated in ${elapsed}s (FASHN VTON v1.5 • 576×864)`;
+  }
+
+  updateComparisonSlider(50);
+}
+
+function handleHDJobFailure(msg) {
+  const progressView = document.getElementById("tryon-hd-progress-view");
+  const formView = document.getElementById("tryon-hd-form-view");
+  const errorBanner = document.getElementById("tryon-hd-error-banner");
+
+  if (progressView) progressView.style.display = "none";
+  if (formView) formView.style.display = "flex";
+  if (errorBanner) {
+    errorBanner.textContent = msg;
+    errorBanner.style.display = "block";
+  }
+}
+
+function updateComparisonSlider(val) {
+  const afterImg = document.getElementById("tryon-comp-after-img");
+  const divider = document.getElementById("tryon-comp-divider");
+
+  if (afterImg) {
+    afterImg.style.clipPath = `polygon(${val}% 0, 100% 0, 100% 100%, ${val}% 100%)`;
+  }
+  if (divider) {
+    divider.style.left = `${val}%`;
+  }
+}
+
+function resetHDTryOnForm() {
+  const formView = document.getElementById("tryon-hd-form-view");
+  const resultView = document.getElementById("tryon-hd-result-view");
+  if (formView) formView.style.display = "flex";
+  if (resultView) resultView.style.display = "none";
 }

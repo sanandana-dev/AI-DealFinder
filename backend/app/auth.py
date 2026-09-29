@@ -61,12 +61,18 @@ class AuthResponse(BaseModel):
     user_id: str
     email: str
     token: str
+    tier: str = "free"
 
 
 class UserProfile(BaseModel):
     user_id: str
     email: str
+    tier: str = "free"
     created_at: str
+
+
+class UpgradeRequest(BaseModel):
+    tier: str = "ultra"
 
 
 # ---------------------------------------------------------------------------
@@ -112,7 +118,7 @@ def signup(req: SignupRequest):
     token = secrets.token_urlsafe(32)
     db.create_session(token=token, user_id=user_id)
 
-    return AuthResponse(user_id=user["user_id"], email=user["email"], token=token)
+    return AuthResponse(user_id=user["user_id"], email=user["email"], token=token, tier=user.get("tier", "free"))
 
 
 @router.post("/login", response_model=AuthResponse)
@@ -125,7 +131,7 @@ def login(req: LoginRequest):
     token = secrets.token_urlsafe(32)
     db.create_session(token=token, user_id=user["user_id"])
 
-    return AuthResponse(user_id=user["user_id"], email=user["email"], token=token)
+    return AuthResponse(user_id=user["user_id"], email=user["email"], token=token, tier=user.get("tier", "free"))
 
 
 @router.get("/me", response_model=UserProfile)
@@ -133,8 +139,18 @@ def get_me(user: dict = Depends(get_current_user)):
     return UserProfile(
         user_id=user["user_id"],
         email=user["email"],
+        tier=user.get("tier", "free"),
         created_at=user.get("created_at", ""),
     )
+
+
+@router.post("/upgrade")
+def upgrade_tier(req: UpgradeRequest, user: dict = Depends(get_current_user)):
+    new_tier = req.tier.lower().strip()
+    if new_tier not in ("free", "pro", "ultra"):
+        raise HTTPException(status_code=400, detail="Invalid tier. Choose 'free', 'pro', or 'ultra'.")
+    db.update_user_tier(user["user_id"], new_tier)
+    return {"status": "success", "tier": new_tier, "message": f"Account membership upgraded to {new_tier.upper()}."}
 
 
 @router.post("/logout")

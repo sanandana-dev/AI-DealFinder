@@ -52,6 +52,9 @@ logger = logging.getLogger("dealfinder.search.jobs")
 STORE_NAMES: Dict[str, str] = {
     "amazon_in": "Amazon",
     "flipkart": "Flipkart",
+    "myntra": "Myntra",
+    "ajio": "AJIO",
+    "meesho": "Meesho",
     "croma": "Croma",
     "reliance_digital": "Reliance Digital",
     "tatacliq": "Tata CLiQ",
@@ -200,16 +203,49 @@ class SearchJobManager:
         if shopping_intent.key_specs:
             intent.detected_specs.update(shopping_intent.key_specs)
 
+        # Enrich intent with parsed query attributes
+        pq = parse_query(query)
+        if pq.gender:
+            setattr(intent, "gender", pq.gender)
+        if pq.age_min is not None:
+            setattr(intent, "age_min", pq.age_min)
+        if pq.age_max is not None:
+            setattr(intent, "age_max", pq.age_max)
+        if pq.requested_product_type:
+            setattr(intent, "requested_product_type", pq.requested_product_type)
+        if pq.fit:
+            setattr(intent, "fit", pq.fit)
+        if pq.style:
+            setattr(intent, "style", pq.style)
+        if pq.color:
+            setattr(intent, "color", pq.color)
+        if pq.fashion_attributes:
+            setattr(intent, "fashion_attributes", pq.fashion_attributes)
+        if pq.category == "fashion" and not category:
+            intent.primary_category = "fashion"
+
         primary_cat = intent.primary_category or "electronics"
         strategy = get_strategy_for_category(primary_cat)
         all_adapters = real_adapters()
         targeted_adapters = strategy.filter_adapters(all_adapters)
         job.total_stores = len(targeted_adapters)
+        targeted_store_ids = {a.store_id for a in targeted_adapters}
+
+        # Inform client about targeted stores and mark omitted stores
+        yield f"event: targeted_stores\ndata: {json.dumps({'job_id': job_id, 'targeted_stores': [STORE_NAMES.get(a.store_id, a.store_name) for a in targeted_adapters], 'category': primary_cat})}\n\n"
+        await asyncio.sleep(0)
+
+        for s_id, s_name in STORE_NAMES.items():
+            if s_id not in targeted_store_ids:
+                yield f"event: status\ndata: {json.dumps({'job_id': job_id, 'store_id': s_id, 'store_name': s_name, 'status': 'n/a', 'raw_status': 'omitted', 'duration_ms': 0, 'completed_stores': 0, 'total_stores': len(targeted_adapters)})}\n\n"
+        await asyncio.sleep(0)
 
         clean_search_query = shopping_intent.clean_query or intent.normalized_query or query
 
-        # 4. Asynchronous incremental execution across adapters with per-source timeout & telemetry
-        scraper_timeout = per_store_timeout if per_store_timeout is not None else getattr(settings, "interactive_scraper_timeout_seconds", 9.0)
+        # 4. Asynchronous incremental execution across adapters with hard global deadline & telemetry
+        scraper_timeout = per_store_timeout if per_store_timeout is not None else getattr(settings, "interactive_scraper_timeout_seconds", 8.0)
+        GLOBAL_SEARCH_DEADLINE_SECONDS = 15.0
+        deadline = time.monotonic() + GLOBAL_SEARCH_DEADLINE_SECONDS
 
         async def _safe_adapter_search(a: BaseStoreAdapter) -> tuple[ScrapeResult, float]:
             t0 = time.perf_counter()
@@ -232,121 +268,186 @@ class SearchJobManager:
                 logger.warning("[SCRAPER TELEMETRY] store=%s duration_ms=%.1f status=network_error error=%s", a.store_name, elapsed, exc)
                 return ScrapeResult(store_id=a.store_id, status=StoreStatus.NETWORK_ERROR, offers=[]), elapsed
 
-        tasks = [asyncio.create_task(_safe_adapter_search(a)) for a in targeted_adapters]
         accumulated_offers: List[NormalizedOffer] = []
         all_scrape_results: List[ScrapeResult] = []
         completed_count = 0
         total_stores = len(targeted_adapters)
-
         parsed_query_intent = parse_query(clean_search_query)
 
-        try:
-            for fut in asyncio.as_completed(tasks):
-                # Guard against client disconnection
+        active_tasks: List[asyncio.Task] = []
+
+        async def _run_adapter_stage(stage_adapters: List[BaseStoreAdapter]):
+            nonlocal completed_count
+            stage_tasks = {
+                asyncio.create_task(_safe_adapter_search(a)): a
+                for a in stage_adapters
+            }
+            active_tasks.extend(stage_tasks.keys())
+            pending_stage = set(stage_tasks.keys())
+
+            while pending_stage:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    logger.warning("[JobManager] Global search deadline (15.0s) reached. Cancelling %d pending scrapers.", len(pending_stage))
+                    for pt in list(pending_stage):
+                        pt.cancel()
+                        a = stage_tasks[pt]
+                        store_lbl = STORE_NAMES.get(a.store_id, a.store_name)
+                        yield f"event: status\ndata: {json.dumps({'job_id': job_id, 'store_id': a.store_id, 'store_name': store_lbl, 'status': 'timeout', 'raw_status': 'global_timeout', 'duration_ms': round(GLOBAL_SEARCH_DEADLINE_SECONDS * 1000, 1), 'completed_stores': completed_count, 'total_stores': total_stores})}\n\n"
+                    break
+
                 if request and hasattr(request, "is_disconnected"):
                     if await request.is_disconnected():
-                        logger.info("[JobManager] Client disconnected for query '%s'. Aborting pending scraper tasks.", query)
-                        for t in tasks:
-                            if not t.done():
-                                t.cancel()
+                        logger.info("[JobManager] Client disconnected for query '%s'. Aborting pending tasks.", query)
+                        for pt in pending_stage:
+                            pt.cancel()
                         job.status = "cancelled"
                         return
 
-                try:
-                    result, elapsed = await fut
-                except asyncio.CancelledError:
-                    raise
-                except Exception as exc:
-                    logger.warning("[JobManager] Scraper error: %s", exc)
-                    continue
+                done, pending_stage = await asyncio.wait(
+                    pending_stage,
+                    timeout=min(max(remaining, 0.05), 0.5),
+                    return_when=asyncio.FIRST_COMPLETED,
+                )
 
-                all_scrape_results.append(result)
-                completed_count += 1
+                for fut in done:
+                    a = stage_tasks[fut]
+                    try:
+                        result, elapsed = await fut
+                    except asyncio.CancelledError:
+                        continue
+                    except Exception as exc:
+                        logger.warning("[JobManager] Scraper error for %s: %s", a.store_name, exc)
+                        result = ScrapeResult(store_id=a.store_id, status=StoreStatus.NETWORK_ERROR, offers=[])
+                        elapsed = 0.0
 
-                # Normalize newly arrived offers
-                new_norm_offers: List[NormalizedOffer] = []
-                for raw in result.offers:
-                    specs = normalize_offer_specs(raw, hint_brand=parsed_query_intent.brand)
-                    price = raw.raw_price or 0.0
-                    final_price = price + (raw.shipping_cost or 0.0)
-                    new_norm_offers.append(
-                        NormalizedOffer(
-                            offer_id=f"{raw.store_id}:{raw.url}",
-                            store_id=raw.store_id,
-                            store_name=raw.store_name,
-                            url=raw.url,
-                            source_title=raw.source_title,
-                            price=price,
-                            mrp=raw.mrp,
-                            currency=raw.currency,
-                            shipping_cost=raw.shipping_cost,
-                            final_price=final_price,
-                            availability=raw.availability,
-                            seller_name=raw.seller_name,
-                            seller_rating=raw.seller_rating,
-                            specs=specs,
-                            gtin_ean=raw.gtin_ean,
-                            sku=raw.sku,
-                            image_url=raw.image_url,
-                            extraction_method=raw.extraction_method,
-                            checked_at=raw.checked_at,
+                    all_scrape_results.append(result)
+                    completed_count += 1
+
+                    # Normalize newly arrived offers
+                    new_norm_offers: List[NormalizedOffer] = []
+                    for raw in result.offers:
+                        specs = normalize_offer_specs(raw, hint_brand=parsed_query_intent.brand)
+                        price = raw.raw_price or 0.0
+                        final_price = price + (raw.shipping_cost or 0.0)
+                        new_norm_offers.append(
+                            NormalizedOffer(
+                                offer_id=f"{raw.store_id}:{raw.url}",
+                                store_id=raw.store_id,
+                                store_name=raw.store_name,
+                                url=raw.url,
+                                source_title=raw.source_title,
+                                price=price,
+                                mrp=raw.mrp,
+                                currency=raw.currency,
+                                shipping_cost=raw.shipping_cost,
+                                final_price=final_price,
+                                availability=raw.availability,
+                                seller_name=raw.seller_name,
+                                seller_rating=raw.seller_rating,
+                                specs=specs,
+                                gtin_ean=raw.gtin_ean,
+                                sku=raw.sku,
+                                image_url=raw.image_url,
+                                extraction_method=raw.extraction_method,
+                                checked_at=raw.checked_at,
+                            )
                         )
+
+                    valid_new = [
+                        o for o in new_norm_offers
+                        if is_valid_product_url(o.url) and o.final_price > 0
+                    ]
+                    filtered_new = _apply_intent_filters(valid_new, parsed_query_intent)
+                    accumulated_offers.extend(filtered_new)
+
+                    store_label = STORE_NAMES.get(result.store_id, result.store_id)
+                    status_val = "done" if result.status in (StoreStatus.SUCCESS, StoreStatus.NO_RESULTS) else ("timeout" if result.status == StoreStatus.TIMEOUT else "error")
+
+                    if result.status in (StoreStatus.SUCCESS, StoreStatus.NO_RESULTS):
+                        job.completed_stores.append(result.store_id)
+                    else:
+                        job.failed_stores.append(result.store_id)
+
+                    yield f"event: status\ndata: {json.dumps({'job_id': job_id, 'store_id': result.store_id, 'store_name': store_label, 'status': status_val, 'raw_status': result.status.value, 'duration_ms': round(elapsed, 1), 'completed_stores': completed_count, 'total_stores': total_stores})}\n\n"
+                    await asyncio.sleep(0)
+
+                    incremental_products: List[dict] = []
+                    if filtered_new:
+                        for off in filtered_new:
+                            disc = round(((off.mrp - off.final_price) / off.mrp) * 100, 1) if (off.mrp and off.mrp > off.final_price) else 0.0
+                            pid = hashlib.sha256(f"{off.store_id}:{off.url}".encode()).hexdigest()[:16]
+                            incremental_products.append({
+                                "product_id": pid,
+                                "variant_key": off.specs.variant_key(),
+                                "title": off.source_title,
+                                "canonical_title": off.source_title,
+                                "price": off.final_price,
+                                "current_price": off.final_price,
+                                "mrp": off.mrp,
+                                "displayed_discount_pct": disc,
+                                "store": STORE_NAMES.get(off.store_id, off.store_name),
+                                "store_name": STORE_NAMES.get(off.store_id, off.store_name),
+                                "store_id": off.store_id,
+                                "url": off.url,
+                                "image": off.image_url,
+                                "image_url": off.image_url,
+                                "deal_score": 80.0 if disc >= 20 else (70.0 if disc > 0 else 60.0),
+                                "recommendation": "BUY NOW" if disc >= 20 else "FAIR PRICE",
+                                "confidence_level": "HIGH",
+                            })
+
+                    yield f"event: store_update\ndata: {json.dumps({'job_id': job_id, 'store_id': result.store_id, 'store_name': store_label, 'status': result.status.value, 'duration_ms': round(elapsed, 1), 'offers_found': len(filtered_new), 'completed_stores': completed_count, 'total_stores': total_stores, 'new_products': incremental_products})}\n\n"
+                    await asyncio.sleep(0)
+
+        try:
+            if strategy.has_staged_search():
+                tier_1_adapters = strategy.get_tier_adapters(all_adapters, 1)
+                tier_2_adapters = strategy.get_tier_adapters(all_adapters, 2)
+                total_stores = len(tier_1_adapters) + len(tier_2_adapters)
+                job.total_stores = total_stores
+
+                async for event_str in _run_adapter_stage(tier_1_adapters):
+                    yield event_str
+
+                # Check if Stage 1 yields sufficient results
+                from types import SimpleNamespace
+                prov_groups = group_offers_into_variants(accumulated_offers)
+                prov_variants = [
+                    SimpleNamespace(
+                        variant_key=g[0].specs.variant_key(),
+                        canonical_title=canonical_title(g[0].specs, g[0].source_title),
+                        specs=g[0].specs,
+                        best_offer=SimpleNamespace(offer=g[0]),
+                        all_offers=[SimpleNamespace(offer=o) for o in g],
                     )
-
-                valid_new = [
-                    o for o in new_norm_offers
-                    if is_valid_product_url(o.url) and o.final_price > 0
+                    for g in prov_groups
                 ]
-                filtered_new = _apply_intent_filters(valid_new, parsed_query_intent)
-                accumulated_offers.extend(filtered_new)
 
-                store_label = STORE_NAMES.get(result.store_id, result.store_id)
-                status_val = "done" if result.status in (StoreStatus.SUCCESS, StoreStatus.NO_RESULTS) else ("timeout" if result.status == StoreStatus.TIMEOUT else "error")
-
-                if result.status in (StoreStatus.SUCCESS, StoreStatus.NO_RESULTS):
-                    job.completed_stores.append(result.store_id)
+                if strategy.is_tier_1_sufficient(prov_variants, intent):
+                    logger.info("[JobManager] Stage 1 produced %d quality results for '%s'. Early terminating Stage 2.", len(prov_variants), query)
+                    for a in tier_2_adapters:
+                        store_lbl = STORE_NAMES.get(a.store_id, a.store_name)
+                        yield f"event: status\ndata: {json.dumps({'job_id': job_id, 'store_id': a.store_id, 'store_name': store_lbl, 'status': 'done', 'raw_status': 'skipped_sufficient_tier_1', 'duration_ms': 0, 'completed_stores': completed_count, 'total_stores': total_stores})}\n\n"
+                        await asyncio.sleep(0)
                 else:
-                    job.failed_stores.append(result.store_id)
-
-                # Emit status chip event for frontend
-                yield f"event: status\ndata: {json.dumps({'job_id': job_id, 'store_id': result.store_id, 'store_name': store_label, 'status': status_val, 'raw_status': result.status.value, 'duration_ms': round(elapsed, 1), 'completed_stores': completed_count, 'total_stores': total_stores})}\n\n"
-                await asyncio.sleep(0)
-
-                # Send clean, lightweight Product DTOs first (no heavy historical forecasting or AI in primary stream)
-                incremental_products: List[dict] = []
-                if filtered_new:
-                    for off in filtered_new:
-                        disc = round(((off.mrp - off.final_price) / off.mrp) * 100, 1) if (off.mrp and off.mrp > off.final_price) else 0.0
-                        pid = hashlib.sha256(f"{off.store_id}:{off.url}".encode()).hexdigest()[:16]
-                        incremental_products.append({
-                            "product_id": pid,
-                            "variant_key": off.specs.variant_key(),
-                            "title": off.source_title,
-                            "canonical_title": off.source_title,
-                            "price": off.final_price,
-                            "current_price": off.final_price,
-                            "mrp": off.mrp,
-                            "displayed_discount_pct": disc,
-                            "store": STORE_NAMES.get(off.store_id, off.store_name),
-                            "store_name": STORE_NAMES.get(off.store_id, off.store_name),
-                            "store_id": off.store_id,
-                            "url": off.url,
-                            "image": off.image_url,
-                            "image_url": off.image_url,
-                            "deal_score": 80.0 if disc >= 20 else (70.0 if disc > 0 else 60.0),
-                            "recommendation": "BUY NOW" if disc >= 20 else "FAIR PRICE",
-                            "confidence_level": "HIGH",
-                        })
-
-                # Yield incremental store update event
-                yield f"event: store_update\ndata: {json.dumps({'job_id': job_id, 'store_id': result.store_id, 'store_name': store_label, 'status': result.status.value, 'duration_ms': round(elapsed, 1), 'offers_found': len(filtered_new), 'completed_stores': completed_count, 'total_stores': total_stores, 'new_products': incremental_products})}\n\n"
-                await asyncio.sleep(0)
+                    if deadline - time.monotonic() > 1.0:
+                        async for event_str in _run_adapter_stage(tier_2_adapters):
+                            yield event_str
+                    else:
+                        for a in tier_2_adapters:
+                            store_lbl = STORE_NAMES.get(a.store_id, a.store_name)
+                            yield f"event: status\ndata: {json.dumps({'job_id': job_id, 'store_id': a.store_id, 'store_name': store_lbl, 'status': 'timeout', 'raw_status': 'deadline_reached', 'duration_ms': 0, 'completed_stores': completed_count, 'total_stores': total_stores})}\n\n"
+                            await asyncio.sleep(0)
+            else:
+                async for event_str in _run_adapter_stage(targeted_adapters):
+                    yield event_str
 
         except asyncio.CancelledError:
-            for t in tasks:
+            for t in active_tasks:
                 if not t.done():
                     t.cancel()
-            await asyncio.gather(*tasks, return_exceptions=True)
+            await asyncio.gather(*active_tasks, return_exceptions=True)
             job.status = "failed"
             job.error = "Cancelled"
             raise

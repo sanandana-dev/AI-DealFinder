@@ -67,14 +67,15 @@ class Settings(BaseSettings):
     reliance_digital_enabled: bool = True
     tatacliq_enabled: bool = True
     snapdeal_enabled: bool = True
-    myntra_enabled: bool = False
-    meesho_enabled: bool = False
+    myntra_enabled: bool = True
+    ajio_enabled: bool = True
+    meesho_enabled: bool = True
 
     # --- Admin Protection ---
     admin_api_key: str = ""
 
     # --- Security & Network ---
-    cors_allowed_origins: str = "https://isroot.in,https://www.isroot.in,http://localhost:3000,http://localhost:8000,http://localhost:5500,http://127.0.0.1:8000,http://127.0.0.1:5500"
+    cors_allowed_origins: str = "https://isroot.in,https://www.isroot.in,http://localhost:3000,http://127.0.0.1:3000,http://localhost:8000,http://127.0.0.1:8000,http://localhost:8001,http://127.0.0.1:8001,http://localhost:5500,http://127.0.0.1:5500,http://localhost:5501,http://127.0.0.1:5501"
     search_rate_limit_per_minute: int = 60
 
     @property
@@ -135,6 +136,18 @@ class Settings(BaseSettings):
     openai_api_key: str = ""
     anthropic_api_key: str = ""
     ollama_base_url: str = "http://localhost:11434/v1"
+
+    # --- Virtual Try-On (VTON) Subsystem ---
+    tryon_mode: str = "browser_only"  # "browser_only", "local_gpu", "remote_worker"
+    tryon_weights_dir: str = "./weights/fashn-vton-1.5"
+    tryon_device: str = "auto"  # "auto", "cuda", "cpu"
+    tryon_max_queue_size: int = 15
+    tryon_job_timeout_seconds: int = 90
+    tryon_temp_storage_dir: str = "./scratch/tryon"
+    tryon_retention_minutes: int = 15
+    tryon_rate_limit_per_minute: int = 5
+    tryon_enable_mock_inference: bool = False  # For test suites or mock GPU demonstration
+    virtual_tryon_dev_mode: bool = True  # Development mode: bypasses Ultra subscription/login restrictions for local AR testing
 
     @property
     def chat_id_list(self) -> List[int]:

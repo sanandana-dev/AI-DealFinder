@@ -18,6 +18,10 @@ class ShoppingRequirements(BaseModel):
     intent: str = "purchase"
     product_type: str = "general"
     category: Optional[str] = None
+    gender: Optional[str] = None
+    fit: Optional[str] = None
+    style: Optional[str] = None
+    color: Optional[str] = None
     budget_max: Optional[float] = None
     budget_min: Optional[float] = None
     currency: str = "INR"
