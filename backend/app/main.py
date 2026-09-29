@@ -123,7 +123,7 @@ app.add_middleware(
 from .auth import get_current_user, router as auth_router
 app.include_router(auth_router)
 
-from .services.tryon import tryon_router
+from .routes.tryon import router as tryon_router
 app.include_router(tryon_router)
 
 ALLOWED_DOMAINS = {
