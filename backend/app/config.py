@@ -76,13 +76,15 @@ class Settings(BaseSettings):
 
     # --- Security & Network ---
     cors_allowed_origins: str = "https://isroot.in,https://www.isroot.in,http://localhost:3000,http://127.0.0.1:3000,http://localhost:8000,http://127.0.0.1:8000,http://localhost:8001,http://127.0.0.1:8001,http://localhost:5500,http://127.0.0.1:5500,http://localhost:5501,http://127.0.0.1:5501"
+    cors_origins: Optional[str] = None
     search_rate_limit_per_minute: int = 60
 
     @property
     def cors_origins_list(self) -> List[str]:
-        if not self.cors_allowed_origins:
+        raw = self.cors_origins if self.cors_origins is not None else self.cors_allowed_origins
+        if not raw:
             return ["*"]
-        return [o.strip() for o in self.cors_allowed_origins.split(",") if o.strip()]
+        return [o.strip() for o in raw.split(",") if o.strip()]
 
     # --- Affiliate Program Configuration ---
     amazon_associate_tag: str = ""  # e.g. "dealfinder-21"

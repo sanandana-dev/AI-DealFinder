@@ -1580,7 +1580,7 @@ function renderDealCard(deal) {
           Buy at ${escapeHTML(store)}
         </a>
         ${isFashionItem ? `
-          <button class="btn-tryon-action" title="Virtual Try-On (Live AR & HD)" onclick="openTryOnModal('${escapeHTML(vKey)}', '${escapeHTML(title)}', '${escapeHTML(imgUrl)}', '${escapeHTML(store)}', ${price || 0})">
+          <button class="btn-tryon-action" title="Virtual Try-On (Live AR & HD)" data-action="tryon" data-vkey="${escapeHTML(vKey)}" data-title="${escapeHTML(title)}" data-imgurl="${escapeHTML(imgUrl)}" data-store="${escapeHTML(store)}" data-price="${price || 0}">
             👕 Try On
           </button>
         ` : ""}
@@ -3660,8 +3660,8 @@ function renderQuickProductSwitcher() {
     const isCur = TryOnState.activeProduct && TryOnState.activeProduct.vKey === vKey;
 
     return `
-      <div class="tryon-switch-thumb ${isCur ? 'active-thumb' : ''}" data-vkey="${escapeHTML(vKey)}" title="${escapeHTML(title)}" style="cursor: pointer; width: 44px; height: 44px; border-radius: 6px; overflow: hidden; border: 2px solid ${isCur ? 'var(--brand-orange, #f97316)' : 'var(--border-subtle, #cbd5e1)'}; flex-shrink: 0;" onclick="switchTryOnGarment(${escapeHTML(JSON.stringify(d).replace(/"/g, '&quot;'))})">
-        <img src="${escapeHTML(imgUrl)}" style="width: 100%; height: 100%; object-fit: cover;" onerror="this.src='https://images.unsplash.com/photo-1526170375885-4d8ecf77b99f?w=100'" />
+      <div class="tryon-switch-thumb ${isCur ? 'active-thumb' : ''}" data-action="switch-garment" data-vkey="${escapeHTML(vKey)}" title="${escapeHTML(title)}" style="cursor: pointer; width: 44px; height: 44px; border-radius: 6px; overflow: hidden; border: 2px solid ${isCur ? 'var(--brand-orange, #f97316)' : 'var(--border-subtle, #cbd5e1)'}; flex-shrink: 0;">
+        <img src="${escapeHTML(imgUrl)}" data-fallback="https://images.unsplash.com/photo-1526170375885-4d8ecf77b99f?w=100" style="width: 100%; height: 100%; object-fit: cover;" />
       </div>
     `;
   }).join("");
@@ -4476,3 +4476,82 @@ function resetHDTryOnForm() {
   if (formView) formView.style.display = "flex";
   if (resultView) resultView.style.display = "none";
 }
+
+function initTryOnEventListeners() {
+  document.addEventListener("click", (e) => {
+    const tryBtn = e.target.closest('button[data-action="tryon"]');
+    if (tryBtn) {
+      e.preventDefault();
+      openTryOnModal(
+        tryBtn.dataset.vkey,
+        tryBtn.dataset.title,
+        tryBtn.dataset.imgurl,
+        tryBtn.dataset.store,
+        Number(tryBtn.dataset.price) || 0
+      );
+      return;
+    }
+
+    const switchThumb = e.target.closest('[data-action="switch-garment"]');
+    if (switchThumb) {
+      const vKey = switchThumb.dataset.vkey;
+      const targetDeal = (AppState.deals || []).concat(AppState.fashionDeals || []).find(d => (d.variant_key || d.product_id || d.title) === vKey);
+      if (targetDeal) {
+        switchTryOnGarment(targetDeal);
+      }
+      return;
+    }
+  });
+
+  document.addEventListener("error", (e) => {
+    if (e.target && e.target.tagName === "IMG" && e.target.dataset && e.target.dataset.fallback) {
+      const fb = e.target.dataset.fallback;
+      if (e.target.src !== fb) {
+        e.target.src = fb;
+      }
+    }
+  }, true);
+
+  const actTrialBtn = document.getElementById("btn-activate-ultra-trial");
+  if (actTrialBtn) actTrialBtn.addEventListener("click", handleActivateUltraTrial);
+
+  const ultraLoginBtn = document.getElementById("btn-ultra-gate-login");
+  if (ultraLoginBtn) ultraLoginBtn.addEventListener("click", () => openAuthModal("login"));
+
+  const startCamBtn = document.getElementById("btn-start-live-camera");
+  if (startCamBtn) startCamBtn.addEventListener("click", startLiveMirrorWebcam);
+
+  const pauseBtn = document.getElementById("btn-mirror-pause");
+  if (pauseBtn) pauseBtn.addEventListener("click", toggleCameraMirrorPause);
+
+  const switchCamBtn = document.getElementById("btn-mirror-switch");
+  if (switchCamBtn) switchCamBtn.addEventListener("click", switchCameraSource);
+
+  const captureHDBtn = document.getElementById("btn-capture-hd");
+  if (captureHDBtn) captureHDBtn.addEventListener("click", captureSnapshotForHD);
+
+  const scaleSlider = document.getElementById("tryon-scale-slider");
+  if (scaleSlider) scaleSlider.addEventListener("input", updateLiveMirrorTransform);
+
+  const offsetSlider = document.getElementById("tryon-offset-y-slider");
+  if (offsetSlider) offsetSlider.addEventListener("input", updateLiveMirrorTransform);
+
+  const fileInput = document.getElementById("tryon-file-input");
+  if (fileInput) fileInput.addEventListener("change", handlePersonPhotoUpload);
+
+  const startHDBtn = document.getElementById("btn-start-hd-tryon");
+  if (startHDBtn) startHDBtn.addEventListener("click", submitHDTryOnJob);
+
+  const compSlider = document.getElementById("tryon-comp-slider");
+  if (compSlider) compSlider.addEventListener("input", (e) => updateComparisonSlider(e.target.value));
+
+  const resetHDBtn = document.getElementById("btn-reset-hd");
+  if (resetHDBtn) resetHDBtn.addEventListener("click", resetHDTryOnForm);
+}
+
+if (document.readyState === "loading") {
+  document.addEventListener("DOMContentLoaded", initTryOnEventListeners);
+} else {
+  initTryOnEventListeners();
+}
+

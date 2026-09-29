@@ -890,10 +890,10 @@
                   Current Plan: <span id="tryon-user-current-plan" style="color: #f87171; font-weight: 700;">Free / Standard</span>
                 </div>
                 <div style="display: flex; gap: 10px; flex-wrap: wrap; justify-content: center;">
-                  <button id="btn-activate-ultra-trial" onclick="handleActivateUltraTrial()" class="btn-primary-nav" style="padding: 10px 22px; font-size: 13px; background: linear-gradient(135deg, #f59e0b, #d97706); border: none;">
+                  <button id="btn-activate-ultra-trial" class="btn-primary-nav" style="padding: 10px 22px; font-size: 13px; background: linear-gradient(135deg, #f59e0b, #d97706); border: none;">
                     ✨ Activate Instant Ultra Pass (Free Trial)
                   </button>
-                  <button onclick="openAuthModal('login')" class="btn-ghost-nav" style="font-size: 13px; padding: 10px 18px; color: #ffffff; border: 1px solid rgba(255,255,255,0.2);">
+                  <button id="btn-ultra-gate-login" class="btn-ghost-nav" style="font-size: 13px; padding: 10px 18px; color: #ffffff; border: 1px solid rgba(255,255,255,0.2);">
                     Log In
                   </button>
                 </div>
@@ -906,7 +906,7 @@
                 <p style="font-size: 13px; color: #94a3b8; max-width: 380px; margin-bottom: 18px; line-height: 1.5;">
                   Live Mirror tracks your body posture on-device using MediaPipe WebAssembly. Your camera video never leaves your browser.
                 </p>
-                <button onclick="startLiveMirrorWebcam()" class="btn-primary-nav" style="padding: 10px 22px; font-size: 13px;">
+                <button id="btn-start-live-camera" class="btn-primary-nav" style="padding: 10px 22px; font-size: 13px;">
                   Allow Camera & Start Mirror
                 </button>
               </div>
@@ -928,24 +928,24 @@
             <div class="tryon-controls-panel">
               <div class="tryon-slider-group">
                 <span>Garment Scale:</span>
-                <input type="range" id="tryon-scale-slider" min="0.6" max="1.5" step="0.05" value="1.0" oninput="updateLiveMirrorTransform()" />
+                <input type="range" id="tryon-scale-slider" min="0.6" max="1.5" step="0.05" value="1.0" />
                 <span id="tryon-scale-val">1.0x</span>
               </div>
 
               <div class="tryon-slider-group">
                 <span>Vertical Offset:</span>
-                <input type="range" id="tryon-offset-y-slider" min="-60" max="60" step="2" value="0" oninput="updateLiveMirrorTransform()" />
+                <input type="range" id="tryon-offset-y-slider" min="-60" max="60" step="2" value="0" />
                 <span id="tryon-offset-y-val">0px</span>
               </div>
 
               <div style="display: flex; gap: 8px;">
-                <button onclick="toggleCameraMirrorPause()" id="btn-mirror-pause" class="btn-ghost-nav" style="font-size: 12px; padding: 6px 12px; border: 1px solid var(--border-subtle);">
+                <button id="btn-mirror-pause" class="btn-ghost-nav" style="font-size: 12px; padding: 6px 12px; border: 1px solid var(--border-subtle);">
                   ⏸️ Pause
                 </button>
-                <button onclick="switchCameraSource()" id="btn-mirror-switch" class="btn-ghost-nav" style="font-size: 12px; padding: 6px 12px; border: 1px solid var(--border-subtle);">
+                <button id="btn-mirror-switch" class="btn-ghost-nav" style="font-size: 12px; padding: 6px 12px; border: 1px solid var(--border-subtle);">
                   🔄 Switch Cam
                 </button>
-                <button onclick="captureSnapshotForHD()" class="btn-primary-nav" style="font-size: 12px; padding: 6px 14px;">
+                <button id="btn-capture-hd" class="btn-primary-nav" style="font-size: 12px; padding: 6px 14px;">
                   📸 Capture for HD
                 </button>
               </div>
@@ -972,7 +972,7 @@
                     <p style="font-size: 12px; color: var(--text-muted); margin-bottom: 14px;">Upload a full-length photo or snapshot</p>
                     <label class="btn-ghost-nav" style="cursor: pointer; display: inline-block; font-size: 12px; padding: 6px 14px; border: 1px solid var(--border-subtle);">
                       📁 Choose Photo
-                      <input type="file" id="tryon-file-input" accept="image/jpeg,image/png,image/webp" style="display: none;" onchange="handlePersonPhotoUpload(event)" />
+                      <input type="file" id="tryon-file-input" accept="image/jpeg,image/png,image/webp" style="display: none;" />
                     </label>
                   </div>
                 </div>
@@ -999,7 +999,7 @@
 
                   <div id="tryon-hd-error-banner" style="display: none; background: #fef2f2; border: 1px solid #fecaca; color: #b91c1c; border-radius: var(--radius-md); padding: 10px 14px; font-size: 12px; line-height: 1.4;"></div>
 
-                  <button id="btn-start-hd-tryon" onclick="submitHDTryOnJob()" class="btn-primary-nav" style="padding: 12px; font-size: 14px; margin-top: auto;">
+                  <button id="btn-start-hd-tryon" class="btn-primary-nav" style="padding: 12px; font-size: 14px; margin-top: auto;">
                     ✨ Generate Photorealistic Fit
                   </button>
                 </div>
@@ -1028,7 +1028,7 @@
                 <img id="tryon-comp-before-img" class="tryon-comp-img" alt="Before" />
                 <img id="tryon-comp-after-img" class="tryon-comp-img tryon-comp-after" alt="After Try-On" />
                 <div id="tryon-comp-divider" class="tryon-comp-divider"></div>
-                <input type="range" min="0" max="100" value="50" class="tryon-comp-slider" oninput="updateComparisonSlider(this.value)" />
+                <input type="range" min="0" max="100" value="50" class="tryon-comp-slider" id="tryon-comp-slider" />
               </div>
 
               <div style="display: flex; justify-content: space-between; align-items: center;">
@@ -1036,7 +1036,7 @@
                   Generated in 4.2s (FASHN VTON v1.5)
                 </span>
                 <div style="display: flex; gap: 8px;">
-                  <button onclick="resetHDTryOnForm()" class="btn-ghost-nav" style="font-size: 12px; padding: 6px 12px; border: 1px solid var(--border-subtle);">
+                  <button id="btn-reset-hd" class="btn-ghost-nav" style="font-size: 12px; padding: 6px 12px; border: 1px solid var(--border-subtle);">
                     🔄 Try Another
                   </button>
                   <a id="btn-download-tryon" href="#" download="dealfinder_tryon.jpg" class="btn-primary-nav" style="font-size: 12px; padding: 6px 16px; text-decoration: none;">

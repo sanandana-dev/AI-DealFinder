@@ -955,7 +955,7 @@ async def store_health():
     return {"stores": health, "checked_at": datetime.now(timezone.utc).isoformat()}
 
 
-@app.get("/api/v1/admin/purge-mock-data", dependencies=[Depends(require_admin_key)])
+@app.post("/api/v1/admin/purge-mock-data", dependencies=[Depends(require_admin_key)])
 def purge_mock_data():
     """Manually purge any remaining mock/test URLs from the database.
 
@@ -968,6 +968,14 @@ def purge_mock_data():
         "rows_deleted": deleted,
         "message": f"Purged {deleted} stale mock/test records from search_cache and seen_deals.",
     }
+
+
+@app.get("/api/v1/admin/purge-mock-data", dependencies=[Depends(require_admin_key)], deprecated=True)
+def purge_mock_data_legacy():
+    """Deprecated: Use POST /api/v1/admin/purge-mock-data instead."""
+    res = purge_mock_data()
+    res["warning"] = "GET /api/v1/admin/purge-mock-data is deprecated; please migrate to POST."
+    return res
 
 
 @app.get("/api/v1/admin/image-stats", dependencies=[Depends(require_admin_key)])
@@ -994,7 +1002,7 @@ def scheduler_scan_state():
     return {"state": get_scan_state()}
 
 
-@app.post("/api/v1/scheduler/trigger-scan")
+@app.post("/api/v1/scheduler/trigger-scan", dependencies=[Depends(require_admin_key)])
 async def trigger_scan():
     import asyncio
     from .services.scheduler import deal_scan_job, get_scan_state
