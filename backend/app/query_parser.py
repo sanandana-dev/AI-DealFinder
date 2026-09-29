@@ -144,6 +144,13 @@ _FASHION_COLORS = [
     "olive", "cream", "charcoal", "teal", "mustard"
 ]
 
+_GARMENT_TYPE_PATTERNS = [
+    ("tops", re.compile(r"\b(t-?shirts?|tees?|shirts?|jackets?|hoodies?|sweatshirts?|blazers?|coats?|tops?|kurtas?|sweaters?)\b", re.I)),
+    ("bottoms", re.compile(r"\b(jeans|trousers?|pants?|shorts|skirts?|leggings|joggers?|chinos)\b", re.I)),
+    ("one-pieces", re.compile(r"\b(dress(?:es)?|kurti(?:s)?|saree(?:s)?|jumpsuit(?:s)?|gown(?:s)?|romper(?:s)?)\b", re.I)),
+    ("footwear", re.compile(r"\b(shoes?|sneakers?|sandals?|boots?|loafers?|slippers?|heels?)\b", re.I)),
+]
+
 
 def _to_number(raw: str, is_k: Optional[str]) -> float:
     value = float(raw.replace(",", ""))
@@ -254,7 +261,21 @@ def parse_query(raw_query: str) -> ParsedIntent:
             intent.fashion_attributes["color"] = col
             break
 
-    if intent.requested_product_type in FASHION_PRODUCT_TYPES or (intent.gender and (intent.fit or intent.style or intent.color)):
+    # --- fashion size & garment type ---
+    size_match = re.search(r"\b(?:size\s+)?(xxs|xs|s|m|l|xl|xxl|2xl|3xl|4xl)\b", lowered)
+    if not size_match:
+        size_match = re.search(r"\b(?:uk|us|eu|size)\s*([4-9]|1[0-4])\b", lowered)
+    if size_match:
+        intent.size = size_match.group(1).upper()
+        intent.fashion_attributes["size"] = intent.size
+
+    for gtype, gpat in _GARMENT_TYPE_PATTERNS:
+        if gpat.search(lowered):
+            intent.garment_type = gtype
+            intent.fashion_attributes["garment_type"] = gtype
+            break
+
+    if intent.requested_product_type in FASHION_PRODUCT_TYPES or (intent.gender and (intent.fit or intent.style or intent.color or intent.garment_type)):
         intent.category = "fashion"
 
     # --- requirements / priorities ---

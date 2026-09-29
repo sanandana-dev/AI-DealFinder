@@ -171,6 +171,15 @@ async def api_resolve_garment(req: GarmentResolveRequest, request: Request):
     session_id = get_or_create_session(request)
     check_tryon_guards(request, session_id)
 
+    if req.product_url and not getattr(settings, "tryon_url_import_enabled", False):
+        raise HTTPException(
+            status_code=403,
+            detail={
+                "error_code": "FEATURE_DISABLED",
+                "message": "Product URL import is currently disabled. Please paste image URL or upload garment image directly.",
+            },
+        )
+
     raw_bytes: Optional[bytes] = None
     if req.image_b64:
         try:

@@ -57,12 +57,25 @@
   "fashion": {
     "display_name": "Fashion & Clothing",
     "icon": "👗",
-    "queries": ["t-shirt deal", "jeans discount", "jacket sale", "formal shirt deal"]
+    "queries": [
+      "cotton t-shirt deal",
+      "denim jeans discount",
+      "winter jacket sale",
+      "formal shirt deal",
+      "oversized hoodie deal",
+      "casual shirt discount"
+    ]
   },
   "shoes": {
     "display_name": "Shoes & Footwear",
     "icon": "👟",
-    "queries": ["Nike shoes deal", "Adidas sneakers discount", "running shoes sale", "formal shoes deal"]
+    "queries": [
+      "Nike shoes deal",
+      "Adidas sneakers discount",
+      "running shoes sale",
+      "formal leather shoes deal",
+      "sports sneakers discount"
+    ]
   },
   "beauty": {
     "display_name": "Beauty & Personal Care",

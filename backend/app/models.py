@@ -276,6 +276,8 @@ class ParsedIntent(BaseModel):
     style: Optional[str] = None
     color: Optional[str] = None
     fit: Optional[str] = None
+    size: Optional[str] = None
+    garment_type: Optional[str] = None
     fashion_attributes: Dict[str, str] = Field(default_factory=dict)
 
 
