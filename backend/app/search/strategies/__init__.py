@@ -11,9 +11,21 @@ from .automotive import AutomotiveStrategy
 from .sports import SportsFitnessStrategy
 from .books import BooksStationeryStrategy
 
+_electronics = ElectronicsStrategy()
+_fashion = FashionStrategy()
+
 STRATEGY_REGISTRY = {
-    "electronics": ElectronicsStrategy(),
-    "fashion": FashionStrategy(),
+    "electronics": _electronics,
+    "mobiles": _electronics,
+    "smartphones": _electronics,
+    "laptops": _electronics,
+    "audio": _electronics,
+    "smartwatches": _electronics,
+    "tablets": _electronics,
+    "television": _electronics,
+    "fashion": _fashion,
+    "clothing": _fashion,
+    "apparel": _fashion,
     "home-living": HomeLivingStrategy(),
     "gaming": GamingStrategy(),
     "beauty": BeautyStrategy(),

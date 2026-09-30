@@ -2434,14 +2434,39 @@ def get_recent_deal_events(limit: int = 50, offset: int = 0) -> List[dict]:
 
 def search_local_catalog_deals(query: str, limit: int = 20) -> List[sqlite3.Row]:
     """Search cached/verified deals in local database for immediate response."""
-    keywords = [k.strip() for k in query.lower().split() if len(k.strip()) > 1]
+    from .query_parser import parse_query, _STOPWORDS
+    try:
+        intent = parse_query(query)
+    except Exception:
+        intent = None
+
+    if intent:
+        keywords = [
+            k for k in intent.keywords
+            if k not in _STOPWORDS and not k.isdigit() and len(k) > 1
+        ]
+        if not keywords and intent.product_type:
+            keywords = [k for k in intent.product_type.lower().split() if len(k) > 1]
+    else:
+        keywords = [k.strip() for k in query.lower().split() if len(k.strip()) > 1 and k not in _STOPWORDS and not k.isdigit()]
+
     if not keywords:
         return []
+
     clauses = ["current_price > 0"]
     params: List[object] = []
-    for kw in keywords[:5]:
+
+    if intent and intent.max_price is not None:
+        clauses.append("current_price <= ?")
+        params.append(intent.max_price * 1.05)
+    if intent and intent.min_price is not None:
+        clauses.append("current_price >= ?")
+        params.append(intent.min_price * 0.95)
+
+    for kw in keywords[:4]:
         clauses.append("(LOWER(product_title) LIKE ? OR LOWER(COALESCE(brand, '')) LIKE ? OR LOWER(COALESCE(category, '')) LIKE ?)")
         params.extend([f"%{kw}%", f"%{kw}%", f"%{kw}%"])
+
     where_sql = " AND ".join(clauses)
     sql = f"""
         SELECT * FROM deals
@@ -2454,9 +2479,46 @@ def search_local_catalog_deals(query: str, limit: int = 20) -> List[sqlite3.Row]
         conn = get_conn()
         try:
             cur = conn.execute(sql, tuple(params))
-            return cur.fetchall()
+            rows = cur.fetchall()
+            if rows:
+                return rows
         finally:
             conn.close()
+
+    # Fallback to OR if multiple keywords and strict AND yielded 0 rows
+    if len(keywords) > 1:
+        fallback_clauses = ["current_price > 0"]
+        fallback_params: List[object] = []
+        if intent and intent.max_price is not None:
+            fallback_clauses.append("current_price <= ?")
+            fallback_params.append(intent.max_price * 1.05)
+        if intent and intent.min_price is not None:
+            fallback_clauses.append("current_price >= ?")
+            fallback_params.append(intent.min_price * 0.95)
+
+        or_parts = []
+        for kw in keywords[:3]:
+            or_parts.append("(LOWER(product_title) LIKE ? OR LOWER(COALESCE(brand, '')) LIKE ? OR LOWER(COALESCE(category, '')) LIKE ?)")
+            fallback_params.extend([f"%{kw}%", f"%{kw}%", f"%{kw}%"])
+        if or_parts:
+            fallback_clauses.append(f"({' OR '.join(or_parts)})")
+            fallback_where = " AND ".join(fallback_clauses)
+            fallback_sql = f"""
+                SELECT * FROM deals
+                WHERE {fallback_where}
+                ORDER BY deal_score DESC, COALESCE(verified_discount_pct, 0) DESC, last_seen_at DESC
+                LIMIT ?
+            """
+            fallback_params.append(limit)
+            with _lock:
+                conn = get_conn()
+                try:
+                    cur = conn.execute(fallback_sql, tuple(fallback_params))
+                    return cur.fetchall()
+                finally:
+                    conn.close()
+
+    return []
 
 
 def batch_persist_search_results(

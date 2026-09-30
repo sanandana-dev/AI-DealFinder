@@ -121,12 +121,17 @@ class SearchJobManager:
         """
         self._cleanup_old_jobs()
         job_id = hashlib.sha256(f"{query}:{time.time()}".encode()).hexdigest()[:16]
+        search_id = f"search_{int(time.time() * 1000)}_{job_id}"
         job = SearchJob(job_id=job_id, query=query, status="streaming")
         self.jobs[job_id] = job
 
-        # 1. Check 15-Minute Cache First
-        primary_cat = category or "electronics"
-        cache_key = search_lru_cache.build_key(query, primary_cat, subcategory)
+        logger.info("[SEARCH START search_id=%s query='%s']", search_id, query)
+
+        # 1. Fast deterministic intent extraction (< 0.5ms)
+        pq = parse_query(query)
+        cache_key = pq.canonical_cache_key()
+
+        # Check 15-Minute Cache First with Canonical Key
         if use_cache:
             from datetime import timedelta
             db_cached = db.cache_get(cache_key, timedelta(minutes=15))
@@ -136,16 +141,16 @@ class SearchJobManager:
                     prods = [p.model_dump() for p in (cached_resp.products or [])]
                     job.status = "completed"
                     job.products = prods
-                    logger.info("[JobManager] Cache hit for '%s' (%d products)", query, len(prods))
-                    yield f"event: cached_results\ndata: {json.dumps({'job_id': job_id, 'status': 'completed', 'cached': True, 'total_matches': len(prods), 'stores_compared': cached_resp.stores_compared, 'products': prods, 'warnings': cached_resp.warnings})}\n\n"
+                    logger.info("[JobManager] Cache hit search_id=%s for '%s' (%d products)", search_id, query, len(prods))
+                    yield f"event: cached_results\ndata: {json.dumps({'job_id': job_id, 'search_id': search_id, 'status': 'completed', 'cached': True, 'total_matches': len(prods), 'stores_compared': cached_resp.stores_compared, 'products': prods, 'warnings': cached_resp.warnings})}\n\n"
                     await asyncio.sleep(0)
-                    yield f"event: complete\ndata: {json.dumps({'job_id': job_id, 'status': 'completed', 'cached': True, 'total_matches': len(prods), 'stores_compared': cached_resp.stores_compared, 'products': prods, 'warnings': cached_resp.warnings})}\n\n"
+                    yield f"event: complete\ndata: {json.dumps({'job_id': job_id, 'search_id': search_id, 'status': 'completed', 'cached': True, 'total_matches': len(prods), 'stores_compared': cached_resp.stores_compared, 'products': prods, 'warnings': cached_resp.warnings})}\n\n"
                     await asyncio.sleep(0)
                     return
                 except Exception:
                     pass
 
-        # 2. IMMEDIATE EMISSION: Instant local catalog deals (< 20ms)
+        # 2. IMMEDIATE EMISSION: Instant local catalog deals (< 15ms)
         try:
             local_rows = await asyncio.to_thread(db.search_local_catalog_deals, query, 15)
             initial_deals = []
@@ -175,24 +180,23 @@ class SearchJobManager:
                     "source": r["store_id"],
                 })
 
-            yield f"event: initial\ndata: {json.dumps({'job_id': job_id, 'status': 'searching', 'instant_catalog_matches': initial_deals, 'count': len(initial_deals)})}\n\n"
+            yield f"event: initial\ndata: {json.dumps({'job_id': job_id, 'search_id': search_id, 'status': 'searching', 'instant_catalog_matches': initial_deals, 'count': len(initial_deals)})}\n\n"
             await asyncio.sleep(0)
         except Exception as exc:
             logger.warning("[JobManager] Failed to fetch local catalog deals: %s", exc)
-            yield f"event: initial\ndata: {json.dumps({'job_id': job_id, 'status': 'searching', 'instant_catalog_matches': [], 'count': 0})}\n\n"
+            yield f"event: initial\ndata: {json.dumps({'job_id': job_id, 'search_id': search_id, 'status': 'searching', 'instant_catalog_matches': [], 'count': 0})}\n\n"
             await asyncio.sleep(0)
 
         # 3. Intent & Strategy Routing
-        shopping_intent = await parse_shopping_query(query)
-        if max_price is None and shopping_intent.budget_max is not None:
-            max_price = shopping_intent.budget_max
-        if min_price is None and shopping_intent.budget_min is not None:
-            min_price = shopping_intent.budget_min
+        if max_price is None and pq.max_price is not None:
+            max_price = pq.max_price
+        if min_price is None and pq.min_price is not None:
+            min_price = pq.min_price
 
         intent: QueryIntent = classify_intent(
             query_str=query,
-            category_override=category,
-            subcategory_override=subcategory,
+            category_override=category or (str(pq.category) if pq.category else None),
+            subcategory_override=subcategory or pq.subcategory,
         )
         if min_price is not None:
             intent.min_price = min_price
@@ -200,11 +204,11 @@ class SearchJobManager:
             intent.max_price = max_price
         if brand:
             intent.brand = brand
-        if shopping_intent.key_specs:
-            intent.detected_specs.update(shopping_intent.key_specs)
+        elif pq.brand:
+            intent.brand = pq.brand
 
-        # Enrich intent with parsed query attributes
-        pq = parse_query(query)
+        if pq.required_specs:
+            intent.detected_specs.update(pq.required_specs)
         if pq.gender:
             setattr(intent, "gender", pq.gender)
         if pq.age_min is not None:
@@ -224,7 +228,7 @@ class SearchJobManager:
         if pq.category == "fashion" and not category:
             intent.primary_category = "fashion"
 
-        primary_cat = intent.primary_category or "electronics"
+        primary_cat = intent.primary_category or (str(pq.category) if pq.category else None) or "electronics"
         strategy = get_strategy_for_category(primary_cat)
         all_adapters = real_adapters()
         targeted_adapters = strategy.filter_adapters(all_adapters)
@@ -232,47 +236,60 @@ class SearchJobManager:
         targeted_store_ids = {a.store_id for a in targeted_adapters}
 
         # Inform client about targeted stores and mark omitted stores
-        yield f"event: targeted_stores\ndata: {json.dumps({'job_id': job_id, 'targeted_stores': [STORE_NAMES.get(a.store_id, a.store_name) for a in targeted_adapters], 'category': primary_cat})}\n\n"
+        yield f"event: targeted_stores\ndata: {json.dumps({'job_id': job_id, 'search_id': search_id, 'targeted_stores': [STORE_NAMES.get(a.store_id, a.store_name) for a in targeted_adapters], 'category': primary_cat})}\n\n"
+        await asyncio.sleep(0)
+
+        # Emit parsed intent immediately so UI renders query understanding pills instantly
+        yield f"event: intent\ndata: {json.dumps({'job_id': job_id, 'search_id': search_id, 'intent': pq.model_dump()})}\n\n"
         await asyncio.sleep(0)
 
         for s_id, s_name in STORE_NAMES.items():
             if s_id not in targeted_store_ids:
-                yield f"event: status\ndata: {json.dumps({'job_id': job_id, 'store_id': s_id, 'store_name': s_name, 'status': 'n/a', 'raw_status': 'omitted', 'duration_ms': 0, 'completed_stores': 0, 'total_stores': len(targeted_adapters)})}\n\n"
+                yield f"event: status\ndata: {json.dumps({'job_id': job_id, 'search_id': search_id, 'store_id': s_id, 'store_name': s_name, 'status': 'n/a', 'raw_status': 'omitted', 'duration_ms': 0, 'completed_stores': 0, 'total_stores': len(targeted_adapters)})}\n\n"
         await asyncio.sleep(0)
 
-        clean_search_query = shopping_intent.clean_query or intent.normalized_query or query
+        # Singular query generation for tech stores
+        if primary_cat in ("mobiles", "smartphones", "laptops", "tablets", "smartwatches", "audio") and pq.generated_store_queries:
+            clean_search_query = pq.generated_store_queries[0]
+        else:
+            clean_search_query = pq.clean_query or (pq.generated_store_queries[0] if pq.generated_store_queries else query)
 
-        # 4. Asynchronous incremental execution across adapters with hard global deadline & telemetry
-        scraper_timeout = per_store_timeout if per_store_timeout is not None else getattr(settings, "interactive_scraper_timeout_seconds", 8.0)
-        GLOBAL_SEARCH_DEADLINE_SECONDS = 15.0
+        logger.info("[SEARCH INTENT search_id=%s category=%s clean='%s']", search_id, primary_cat, clean_search_query)
+
+        # 4. Asynchronous incremental execution across adapters with bounded concurrency & deadlines
+        scraper_timeout = per_store_timeout if per_store_timeout is not None else min(getattr(settings, "interactive_scraper_timeout_seconds", 3.5), 4.0)
+        GLOBAL_SEARCH_DEADLINE_SECONDS = 7.0
         deadline = time.monotonic() + GLOBAL_SEARCH_DEADLINE_SECONDS
 
+        adapter_semaphore = asyncio.Semaphore(6)
+
         async def _safe_adapter_search(a: BaseStoreAdapter) -> tuple[ScrapeResult, float]:
-            t0 = time.perf_counter()
-            try:
-                res = await asyncio.wait_for(a.search(clean_search_query), timeout=scraper_timeout)
-                elapsed = (time.perf_counter() - t0) * 1000.0
-                circuit_breaker.record_adapter_result(a.store_id, status_or_success=res.status.value, latency_ms=elapsed)
-                logger.info("[SCRAPER TELEMETRY] store=%s duration_ms=%.1f status=%s offers=%d", a.store_name, elapsed, res.status.value, len(res.offers))
-                return res, elapsed
-            except asyncio.TimeoutError:
-                elapsed = (time.perf_counter() - t0) * 1000.0
-                circuit_breaker.record_adapter_result(a.store_id, status_or_success="timeout", latency_ms=elapsed)
-                logger.warning("[SCRAPER TELEMETRY] store=%s duration_ms=%.1f status=timeout", a.store_name, elapsed)
-                return ScrapeResult(store_id=a.store_id, status=StoreStatus.TIMEOUT, offers=[]), elapsed
-            except asyncio.CancelledError:
-                raise
-            except Exception as exc:
-                elapsed = (time.perf_counter() - t0) * 1000.0
-                circuit_breaker.record_adapter_result(a.store_id, status_or_success="network_error", latency_ms=elapsed)
-                logger.warning("[SCRAPER TELEMETRY] store=%s duration_ms=%.1f status=network_error error=%s", a.store_name, elapsed, exc)
-                return ScrapeResult(store_id=a.store_id, status=StoreStatus.NETWORK_ERROR, offers=[]), elapsed
+            async with adapter_semaphore:
+                t0 = time.perf_counter()
+                try:
+                    res = await asyncio.wait_for(a.search(clean_search_query), timeout=scraper_timeout)
+                    elapsed = (time.perf_counter() - t0) * 1000.0
+                    circuit_breaker.record_adapter_result(a.store_id, status_or_success=res.status.value, latency_ms=elapsed)
+                    logger.info("[SCRAPER TELEMETRY search_id=%s] store=%s duration_ms=%.1f status=%s offers=%d", search_id, a.store_name, elapsed, res.status.value, len(res.offers))
+                    return res, elapsed
+                except asyncio.TimeoutError:
+                    elapsed = (time.perf_counter() - t0) * 1000.0
+                    circuit_breaker.record_adapter_result(a.store_id, status_or_success="timeout", latency_ms=elapsed)
+                    logger.warning("[SCRAPER TELEMETRY search_id=%s] store=%s duration_ms=%.1f status=timeout", search_id, a.store_name, elapsed)
+                    return ScrapeResult(store_id=a.store_id, status=StoreStatus.TIMEOUT, offers=[]), elapsed
+                except asyncio.CancelledError:
+                    raise
+                except Exception as exc:
+                    elapsed = (time.perf_counter() - t0) * 1000.0
+                    circuit_breaker.record_adapter_result(a.store_id, status_or_success="network_error", latency_ms=elapsed)
+                    logger.warning("[SCRAPER TELEMETRY search_id=%s] store=%s duration_ms=%.1f status=network_error error=%s", search_id, a.store_name, elapsed, exc)
+                    return ScrapeResult(store_id=a.store_id, status=StoreStatus.NETWORK_ERROR, offers=[]), elapsed
 
         accumulated_offers: List[NormalizedOffer] = []
         all_scrape_results: List[ScrapeResult] = []
         completed_count = 0
         total_stores = len(targeted_adapters)
-        parsed_query_intent = parse_query(clean_search_query)
+        parsed_query_intent = pq
 
         active_tasks: List[asyncio.Task] = []
 
@@ -548,7 +565,7 @@ class SearchJobManager:
             pass
 
         # 6. Yield Final Complete Event
-        yield f"event: complete\ndata: {json.dumps({'job_id': job_id, 'status': 'completed', 'total_matches': len(final_products), 'stores_compared': completed_count, 'products': prods_dump, 'warnings': resp.warnings})}\n\n"
+        yield f"event: complete\ndata: {json.dumps({'job_id': job_id, 'status': 'completed', 'total_matches': len(final_products), 'stores_compared': completed_count, 'products': prods_dump, 'parsed_intent': pq.model_dump(), 'warnings': resp.warnings})}\n\n"
         await asyncio.sleep(0)
 
 

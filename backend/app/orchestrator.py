@@ -109,11 +109,17 @@ def _cache_key(query: str) -> str:
 
 
 async def run_search(
-    query: str, adapters: List[BaseStoreAdapter], use_cache: bool = True
+    query: str,
+    adapters: List[BaseStoreAdapter],
+    use_cache: bool = True,
+    intent: Optional[ParsedIntent] = None,
 ) -> SearchResponse:
-    intent = parse_query(query)
+    if intent is None:
+        intent = parse_query(query)
 
-    cache_key = _cache_key(query)
+    search_term = intent.clean_query or (intent.generated_store_queries[0] if intent.generated_store_queries else query)
+
+    cache_key = getattr(intent, "canonical_cache_key", lambda: _cache_key(query))()
     if use_cache:
         cached = db.cache_get(cache_key, CACHE_TTL)
         if cached:
@@ -129,26 +135,29 @@ async def run_search(
     import time
     from .services import circuit_breaker
 
+    sem = asyncio.Semaphore(6)
+
     async def _safe_adapter_search(a: BaseStoreAdapter) -> ScrapeResult:
-        t0 = time.perf_counter()
-        scraper_timeout = getattr(settings, "interactive_scraper_timeout_seconds", 9.0)
-        try:
-            res = await asyncio.wait_for(a.search(query), timeout=scraper_timeout)
-            elapsed = (time.perf_counter() - t0) * 1000.0
-            circuit_breaker.record_adapter_result(a.store_id, status_or_success=res.status.value, latency_ms=elapsed)
-            return res
-        except asyncio.TimeoutError:
-            elapsed = (time.perf_counter() - t0) * 1000.0
-            circuit_breaker.record_adapter_result(a.store_id, status_or_success="timeout", latency_ms=elapsed)
-            logger.warning("[SCRAPER] %s timed out after %.1fs for query '%s' — isolated", a.store_name, scraper_timeout, query)
-            return ScrapeResult(store_id=a.store_id, store_name=a.store_name, status=StoreStatus.TIMEOUT, offers=[])
-        except asyncio.CancelledError:
-            raise
-        except Exception as exc:
-            elapsed = (time.perf_counter() - t0) * 1000.0
-            circuit_breaker.record_adapter_result(a.store_id, status_or_success="network_error", latency_ms=elapsed)
-            logger.warning("[SCRAPER] %s failed for query '%s': %s — isolated", a.store_name, query, exc)
-            return ScrapeResult(store_id=a.store_id, store_name=a.store_name, status=StoreStatus.NETWORK_ERROR, offers=[])
+        async with sem:
+            t0 = time.perf_counter()
+            scraper_timeout = min(getattr(settings, "interactive_scraper_timeout_seconds", 3.5), 4.0)
+            try:
+                res = await asyncio.wait_for(a.search(search_term), timeout=scraper_timeout)
+                elapsed = (time.perf_counter() - t0) * 1000.0
+                circuit_breaker.record_adapter_result(a.store_id, status_or_success=res.status.value, latency_ms=elapsed)
+                return res
+            except asyncio.TimeoutError:
+                elapsed = (time.perf_counter() - t0) * 1000.0
+                circuit_breaker.record_adapter_result(a.store_id, status_or_success="timeout", latency_ms=elapsed)
+                logger.warning("[SCRAPER] %s timed out after %.1fs for query '%s' (search_term='%s') — isolated", a.store_name, scraper_timeout, query, search_term)
+                return ScrapeResult(store_id=a.store_id, store_name=a.store_name, status=StoreStatus.TIMEOUT, offers=[])
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:
+                elapsed = (time.perf_counter() - t0) * 1000.0
+                circuit_breaker.record_adapter_result(a.store_id, status_or_success="network_error", latency_ms=elapsed)
+                logger.warning("[SCRAPER] %s failed for query '%s': %s — isolated", a.store_name, query, exc)
+                return ScrapeResult(store_id=a.store_id, store_name=a.store_name, status=StoreStatus.NETWORK_ERROR, offers=[])
 
     tasks = [asyncio.create_task(_safe_adapter_search(a)) for a in adapters]
     try:
@@ -322,13 +331,15 @@ async def run_search(
 
     variant_results.sort(key=_variant_sort_key, reverse=True)
 
-    # Persist price observations, products, and offers in a single atomic batch off the main event loop
+    # Persist price observations, products, and offers in a background task so client search response returns instantly
     batch_obs, batch_prods, batch_offs = _prepare_batch_persistence_data(variant_results, all_observations, intent)
     if batch_obs or batch_prods or batch_offs:
-        try:
-            await asyncio.to_thread(db.batch_persist_search_results, batch_obs, batch_prods, batch_offs)
-        except Exception as exc:
-            logger.warning("[ORCHESTRATOR] Batch persistence error: %s", exc)
+        async def _do_persist():
+            try:
+                await asyncio.to_thread(db.batch_persist_search_results, batch_obs, batch_prods, batch_offs)
+            except Exception as exc:
+                logger.warning("[ORCHESTRATOR] Batch persistence error: %s", exc)
+        asyncio.create_task(_do_persist())
 
 
     # Background Stale-While-Revalidate: if this search found 0 results due to store errors,
@@ -535,16 +546,20 @@ def _apply_intent_filters(offers: List[NormalizedOffer], intent: ParsedIntent) -
     """Hard filters from the parsed query. Deliberately conservative: only
     filter on a field when we're confident we extracted it correctly, and
     only drop an offer when it CLEARLY violates a stated constraint."""
+    import re
     from .taxonomy import is_accessory, DEVICE_PRODUCT_TYPES
 
     out = []
     for o in offers:
+        # Price filtering: drop offers exceeding budget constraints
         if intent.max_price and o.final_price > intent.max_price * 1.02:
             continue
         if intent.min_price and o.final_price < intent.min_price * 0.98:
             continue
         if intent.brand and o.specs.brand and o.specs.brand.lower() != intent.brand.lower():
             continue
+
+        lowered_title = o.source_title.lower()
 
         # Hard eligibility gate: Product type & accessories
         if intent.requested_product_type:
@@ -560,8 +575,56 @@ def _apply_intent_filters(offers: List[NormalizedOffer], intent: ParsedIntent) -
                 elif is_accessory(intent.requested_product_type):
                     if offer_pt in DEVICE_PRODUCT_TYPES:
                         continue  # Exclude device when accessory was explicitly requested
-                    if offer_pt != intent.requested_product_type and offer_pt != "other_accessory":
+                    if not is_accessory(offer_pt) and offer_pt != "other_accessory":
                         continue
+            else:
+                # If offer has no explicit product_type, check title for accessory masquerading
+                if intent.requested_product_type in DEVICE_PRODUCT_TYPES and not intent.accessory_allowed:
+                    if re.search(r"\b(back\s*cover|mobile\s*case|phone\s*case|screen\s*protector|tempered\s*glass|charging\s*cable|watch\s*strap)\b", lowered_title):
+                        continue
+                if intent.requested_product_type in ("mobile phone", "smartphone"):
+                    if re.search(r"\b(smartwatch|smart\s*watch|fitness\s*band)\b", lowered_title):
+                        continue
+
+        # Gender filtering: Drop ONLY when there is an explicit opposite gender conflict
+        if intent.gender:
+            offer_gender = (getattr(o.specs, "gender", None) or "").lower()
+            if intent.gender == "boys":
+                if offer_gender in ("women", "girls"):
+                    continue
+                if re.search(r"\b(women|womens|women's|female|ladies|lady|girls|girl's)\b", lowered_title):
+                    continue
+            elif intent.gender == "girls":
+                if offer_gender in ("men", "boys"):
+                    continue
+                if re.search(r"\b(men|mens|men's|male|gentlemen|gents|boys|boy's)\b", lowered_title):
+                    continue
+            elif intent.gender == "men":
+                if offer_gender in ("women", "girls"):
+                    continue
+                if re.search(r"\b(women|womens|women's|female|ladies|lady|girls|girl's|baby)\b", lowered_title):
+                    continue
+            elif intent.gender == "women":
+                if offer_gender in ("men", "boys"):
+                    continue
+                if re.search(r"\b(men|mens|men's|male|gentlemen|gents|boys|boy's|baby)\b", lowered_title):
+                    continue
+
+        # Age filtering (for fashion/kids searches): Inspect metadata gracefully
+        if intent.age_min is not None or intent.age_max is not None:
+            t_min = intent.age_min if intent.age_min is not None else intent.age_max
+            t_max = intent.age_max if intent.age_max is not None else intent.age_min
+            m_age_r = re.search(r"\b(\d{1,2})\s*(?:-|to)\s*(\d{1,2})\s*(?:years?|yrs?|y)\b", lowered_title)
+            m_age_s = re.search(r"\b(\d{1,2})\s*(?:years?|yrs?|y)\b", lowered_title)
+            if m_age_r:
+                p_min, p_max = int(m_age_r.group(1)), int(m_age_r.group(2))
+                # Drop only if completely disjoint by more than 2 years
+                if p_max < t_min - 2 or p_min > t_max + 2:
+                    continue
+            elif m_age_s:
+                p_val = int(m_age_s.group(1))
+                if p_val < t_min - 2 or p_val > t_max + 2:
+                    continue
 
         # Spec filtering: Any mismatch on a stated requirement EXCLUDES the offer
         spec_mismatch = False

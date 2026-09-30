@@ -54,20 +54,21 @@ class SearchRouter:
         """
         start_time = time.perf_counter()
 
-        # 1. AI Query Decomposition & Intent Extraction
-        shopping_intent = await parse_shopping_query(query)
+        # 1. Fast deterministic intent extraction (< 0.5ms)
+        from ..query_parser import parse_query
+        pq = parse_query(query)
 
         # Merge extracted budget into parameters if not explicitly overridden by client
-        if max_price is None and shopping_intent.budget_max is not None:
-            max_price = shopping_intent.budget_max
-        if min_price is None and shopping_intent.budget_min is not None:
-            min_price = shopping_intent.budget_min
+        if max_price is None and pq.max_price is not None:
+            max_price = pq.max_price
+        if min_price is None and pq.min_price is not None:
+            min_price = pq.min_price
 
         # 2. Classify Query Intent and Extract Entities
         intent: QueryIntent = classify_intent(
             query_str=query,
-            category_override=category,
-            subcategory_override=subcategory,
+            category_override=category or (str(pq.category) if pq.category else None),
+            subcategory_override=subcategory or pq.subcategory,
         )
 
         # Merge parameter overrides and extracted specs into intent
@@ -77,12 +78,11 @@ class SearchRouter:
             intent.max_price = max_price
         if brand:
             intent.brand = brand
-        if shopping_intent.key_specs:
-            intent.detected_specs.update(shopping_intent.key_specs)
+        elif pq.brand:
+            intent.brand = pq.brand
 
-        # Enrich intent with fine-grained parsed attributes
-        from ..query_parser import parse_query
-        pq = parse_query(query)
+        if pq.required_specs:
+            intent.detected_specs.update(pq.required_specs)
         if pq.gender:
             setattr(intent, "gender", pq.gender)
         if pq.age_min is not None:
@@ -102,39 +102,39 @@ class SearchRouter:
         if pq.category == "fashion" and not category:
             intent.primary_category = "fashion"
 
-        if min_price is None:
-            intent.min_price = pq.min_price or shopping_intent.budget_min
-        if max_price is None:
-            intent.max_price = pq.max_price or shopping_intent.budget_max
-
         # Determine target primary category
-        primary_cat = intent.primary_category or "electronics"
-        sub_cat = intent.subcategory
+        primary_cat = intent.primary_category or (str(pq.category) if pq.category else None) or "electronics"
+        sub_cat = intent.subcategory or pq.subcategory
 
         # 3. Select Category Strategy
         strategy = get_strategy_for_category(primary_cat)
 
-        # 4. Check Cache (Sync with DB cache for invalidation consistency)
-        cache_key = self.cache.build_key(query, primary_cat, sub_cat)
+        # 4. Check Cache with canonical intent key for equivalent searches
+        cache_key = pq.canonical_cache_key()
         if use_cache:
             # Verify DB cache hasn't been cleared
             from datetime import timedelta
             from .. import db as db_module
             db_cached = db_module.cache_get(cache_key, timedelta(minutes=15))
             if db_cached:
-                cached_resp = await self.cache.get(cache_key)
-                if cached_resp is not None:
-                    logger.info(f"[SearchRouter] Cache hit for '{query}' (cat={primary_cat})")
+                try:
+                    cached_resp = SearchResponse.model_validate_json(db_cached)
+                    logger.info(f"[SearchRouter] Cache hit for '{query}' (canonical_key={cache_key})")
                     return self._post_process_response(
                         cached_resp, intent, min_deal_score, sort_by, int((time.perf_counter() - start_time) * 1000)
                     )
+                except Exception:
+                    pass
 
         # 5. Filter Store Adapters based on Category Strategy
         all_adapters = self.adapters if self.adapters is not None else real_adapters()
         targeted_adapters = strategy.filter_adapters(all_adapters)
 
-        # Clean search terms for scrapers (e.g. "Gaming laptop" instead of "Gaming laptop under 60000")
-        clean_search_query = shopping_intent.clean_query or intent.normalized_query or query
+        # Clean search terms for scrapers (singular for tech categories, e.g. "laptop" or "mobile phone")
+        if primary_cat in ("mobiles", "smartphones", "laptops", "tablets", "smartwatches", "audio") and pq.generated_store_queries:
+            clean_search_query = pq.generated_store_queries[0]
+        else:
+            clean_search_query = pq.clean_query or (pq.generated_store_queries[0] if pq.generated_store_queries else query)
 
         logger.info(
             f"[SearchRouter] Routing '{query}' (clean='{clean_search_query}') -> Intent={intent.intent_type.value}, "
@@ -155,7 +155,7 @@ class SearchRouter:
                     f"[SearchRouter] Staged search: Launching Stage 1 stores ({[a.store_id for a in tier_1_adapters]})"
                 )
                 try:
-                    resp = await run_search(clean_search_query, tier_1_adapters, use_cache=False)
+                    resp = await run_search(query, tier_1_adapters, use_cache=False, intent=pq)
                 except asyncio.CancelledError:
                     raise
 
@@ -169,7 +169,7 @@ class SearchRouter:
                         f"[SearchRouter] Stage 1 produced {len(resp.results)} results for '{query}'. Continuing to Stage 2 stores ({[a.store_id for a in tier_2_adapters]})."
                     )
                     try:
-                        resp_tier_2 = await run_search(clean_search_query, tier_2_adapters, use_cache=False)
+                        resp_tier_2 = await run_search(query, tier_2_adapters, use_cache=False, intent=pq)
                     except asyncio.CancelledError:
                         raise
 
@@ -192,7 +192,7 @@ class SearchRouter:
                     resp.warnings.extend(resp_tier_2.warnings)
             else:
                 try:
-                    resp = await run_search(clean_search_query, targeted_adapters, use_cache=False)
+                    resp = await run_search(query, targeted_adapters, use_cache=False, intent=pq)
                 except asyncio.CancelledError:
                     raise
 
@@ -200,6 +200,8 @@ class SearchRouter:
             extracted_attrs = strategy.extract_attributes(clean_search_query)
             if extracted_attrs and resp.parsed_intent:
                 resp.parsed_intent.required_specs.update(extracted_attrs)
+
+            resp.parsed_intent = pq
 
             # Strategy-specific result ranking
             resp.results = strategy.rank_results(resp.results, intent)

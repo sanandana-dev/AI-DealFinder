@@ -9,6 +9,7 @@ from __future__ import annotations
 
 from datetime import datetime, timezone
 from enum import Enum
+import hashlib
 from typing import Any, Dict, List, Optional
 
 from pydantic import BaseModel, Field
@@ -236,6 +237,8 @@ class ScoredOffer(BaseModel):
     requirement_match_score: Optional[float] = None
     deal_quality_score: Optional[float] = None
     value_score: Optional[float] = None
+    age_match: Optional[str] = None
+    gender_match: Optional[str] = None
 
 
 class VariantResult(BaseModel):
@@ -259,26 +262,56 @@ class ParsedIntent(BaseModel):
     model_config = {"protected_namespaces": ()}
 
     raw_query: str
+    normalized_query: Optional[str] = None
+    category: Optional[str] = None
+    subcategory: Optional[str] = None
+    product_type: Optional[str] = None
     brand: Optional[str] = None
     model_terms: List[str] = Field(default_factory=list)
-    category: Optional[str] = None
-    max_price: Optional[float] = None
+    gender: Optional[str] = None
+    age_min: Optional[int] = None
+    age_max: Optional[int] = None
+    budget_min: Optional[float] = None
+    budget_max: Optional[float] = None
     min_price: Optional[float] = None
-    required_specs: Dict[str, str] = Field(default_factory=dict)  # storage/ram/gpu/screen
+    max_price: Optional[float] = None
+    currency: str = "INR"
+    size: Optional[str] = None
+    color: Optional[str] = None
+    material: Optional[str] = None
+    network: Optional[str] = None
+    clean_query: Optional[str] = None
     keywords: List[str] = Field(default_factory=list)
+    constraints: Dict[str, Any] = Field(default_factory=dict)
+    generated_store_queries: List[str] = Field(default_factory=list)
+
+    required_specs: Dict[str, str] = Field(default_factory=dict)  # storage/ram/gpu/screen
     requested_product_type: Optional[str] = None
     accessory_allowed: bool = False
     primary_requirement: Optional[str] = None
     secondary_requirements: List[str] = Field(default_factory=list)
-    gender: Optional[str] = None
-    age_min: Optional[int] = None
-    age_max: Optional[int] = None
     style: Optional[str] = None
-    color: Optional[str] = None
     fit: Optional[str] = None
-    size: Optional[str] = None
     garment_type: Optional[str] = None
     fashion_attributes: Dict[str, str] = Field(default_factory=dict)
+
+    def canonical_cache_key(self) -> str:
+        """Deterministic normalized intent hash key for caching equivalent searches."""
+        parts = [
+            str(self.category or "none").lower(),
+            str(self.product_type or self.requested_product_type or "none").lower(),
+            str(self.brand or "none").lower(),
+            str(self.gender or "none").lower(),
+            str(self.age_min) if self.age_min is not None else "none",
+            str(self.age_max) if self.age_max is not None else "none",
+            str(round(self.max_price, 2)) if self.max_price is not None else "none",
+            str(round(self.min_price, 2)) if self.min_price is not None else "none",
+            str(self.color or "none").lower(),
+            str(self.material or "none").lower(),
+            str(self.network or "none").lower(),
+            str(self.clean_query or self.raw_query or "").lower().strip(),
+        ]
+        return "search_intent:" + hashlib.sha256(":".join(parts).encode()).hexdigest()[:24]
 
 
 class UnifiedProductOffer(BaseModel):
@@ -339,6 +372,8 @@ class UnifiedProductItem(BaseModel):
     requirement_match_score: Optional[float] = None
     deal_quality_score: Optional[float] = None
     value_score: Optional[float] = None
+    age_match: Optional[str] = None
+    gender_match: Optional[str] = None
 
 
 class SearchResponse(BaseModel):

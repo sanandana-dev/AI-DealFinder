@@ -222,10 +222,14 @@ async def fetch_html(
         if cached:
             return cached, 200
 
-    if not skip_delay:
+    mode = scrape_cache_mode.get()
+    if not skip_delay and mode != "interactive":
         await polite_delay()
     headers = random_headers(referer=referer)
-    timeout = min(settings.scrape_timeout_seconds, getattr(settings, "interactive_scraper_timeout_seconds", 9.0))
+    if mode == "interactive":
+        timeout = min(getattr(settings, "interactive_scraper_timeout_seconds", 3.5), 4.0)
+    else:
+        timeout = settings.scrape_timeout_seconds
 
     html, status = await _fetch_single_attempt(url, params, headers, timeout)
 

@@ -76,8 +76,15 @@ _GPU_ALIASES = {
 }
 
 KNOWN_BRANDS = {
+    # Electronics
     "apple", "samsung", "sony", "boat", "jbl", "dell", "hp", "lenovo", "asus",
     "acer", "msi", "oneplus", "xiaomi", "realme", "lg", "google", "nothing",
+    # Fashion & Footwear
+    "nike", "adidas", "puma", "reebok", "under armour", "asics", "new balance",
+    "skechers", "woodland", "bata", "crocs", "red tape", "sparx",
+    "levis", "levi's", "zara", "h&m", "allen solly", "peter england",
+    "van heusen", "louis philippe", "u.s. polo assn.", "us polo", "tommy hilfiger",
+    "calvin klein", "roadster", "hrx", "wrogn", "max", "pantaloons", "zudio",
 }
 
 # Product-line keywords that imply a brand even when the brand name itself
@@ -158,7 +165,10 @@ def normalize_brand(text: str, hint: Optional[str] = None) -> Optional[str]:
         if h in KNOWN_BRANDS:
             return _titlecase_brand(h)
     lowered = text.lower()
-    for brand in KNOWN_BRANDS:
+    # Check longer brand names first to avoid substrings (e.g. 'Apple' before 'Max')
+    for brand in sorted(KNOWN_BRANDS, key=lambda b: -len(b)):
+        if brand == "max" and re.search(r"\b(pro\s+max|air\s+max)\b", lowered):
+            continue
         if re.search(rf"\b{re.escape(brand)}\b", lowered):
             return _titlecase_brand(brand)
     hinted = _brand_from_hints(text)

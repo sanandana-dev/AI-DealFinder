@@ -439,7 +439,7 @@ function renderSearchShell(query, isNewQuery = true) {
   if (breadcrumbEl) breadcrumbEl.textContent = query ? `Search: "${query}"` : "Search";
   if (iconEl) iconEl.textContent = "🔍";
   if (titleEl) titleEl.textContent = query ? `Results for "${query}"` : "Product Search";
-  if (descEl) descEl.textContent = "Cross-checking 10 active shopping stores with empirical 90-day history.";
+  if (descEl) descEl.textContent = "Fast price discovery across top retailers • Background empirical verification active.";
   if (storesBadge) storesBadge.textContent = "10 stores tracked";
   if (isNewQuery && countEl) countEl.textContent = "Searching...";
 
@@ -2042,27 +2042,51 @@ async function executeNaturalSearch(query, options = {}) {
       return;
     }
     const pills = [];
-    if (intent.requested_product_type) {
-      const label = intent.requested_product_type.replace(/_/g, " ").replace(/\b\w/g, c => c.toUpperCase());
-      pills.push(`🎯 Type: ${escapeHTML(label)}`);
+    if (intent.category) {
+      const catLabel = intent.category.replace(/_/g, " ").replace(/\b\w/g, c => c.toUpperCase());
+      pills.push(`📁 ${escapeHTML(catLabel)}`);
     }
-    if (intent.max_price) {
-      pills.push(`💰 Budget: ≤ ₹${Math.round(intent.max_price).toLocaleString("en-IN")}`);
+    const pType = intent.product_type || intent.requested_product_type;
+    if (pType) {
+      const label = pType.replace(/_/g, " ").replace(/\b\w/g, c => c.toUpperCase());
+      pills.push(`🎯 ${escapeHTML(label)}`);
     }
-    if (intent.primary_requirement) {
-      pills.push(`⭐ Priority: ${escapeHTML(intent.primary_requirement.toUpperCase())}`);
+    if (intent.brand) {
+      pills.push(`🏷️ ${escapeHTML(intent.brand)}`);
     }
     if (intent.gender) {
-      pills.push(`👤 Gender: ${escapeHTML(intent.gender.toUpperCase())}`);
+      pills.push(`👤 ${escapeHTML(intent.gender.toUpperCase())}`);
+    }
+    if (intent.age_min != null && intent.age_max != null) {
+      const ageStr = intent.age_min === intent.age_max ? `${intent.age_min} Yrs` : `${intent.age_min}-${intent.age_max} Yrs`;
+      pills.push(`👶 Age: ${escapeHTML(ageStr)}`);
+    }
+    if (intent.budget_min != null && intent.budget_max != null) {
+      pills.push(`💰 ₹${Math.round(intent.budget_min).toLocaleString("en-IN")} - ₹${Math.round(intent.budget_max).toLocaleString("en-IN")}`);
+    } else if (intent.budget_max != null || intent.max_price != null) {
+      const maxP = intent.budget_max != null ? intent.budget_max : intent.max_price;
+      pills.push(`💰 ≤ ₹${Math.round(maxP).toLocaleString("en-IN")}`);
+    } else if (intent.budget_min != null || intent.min_price != null) {
+      const minP = intent.budget_min != null ? intent.budget_min : intent.min_price;
+      pills.push(`💰 ≥ ₹${Math.round(minP).toLocaleString("en-IN")}`);
+    }
+    if (intent.material) {
+      pills.push(`🧵 ${escapeHTML(intent.material.toUpperCase())}`);
+    }
+    if (intent.color) {
+      pills.push(`🎨 ${escapeHTML(intent.color.toUpperCase())}`);
+    }
+    if (intent.network) {
+      pills.push(`📶 ${escapeHTML(intent.network.toUpperCase())}`);
+    }
+    if (intent.primary_requirement) {
+      pills.push(`⭐ ${escapeHTML(intent.primary_requirement.toUpperCase())}`);
     }
     if (intent.fit) {
       pills.push(`✂️ Fit: ${escapeHTML(intent.fit.toUpperCase())}`);
     }
     if (intent.style) {
       pills.push(`✨ Style: ${escapeHTML(intent.style.toUpperCase())}`);
-    }
-    if (intent.color) {
-      pills.push(`🎨 Color: ${escapeHTML(intent.color.toUpperCase())}`);
     }
     if (intent.required_specs) {
       for (const [k, v] of Object.entries(intent.required_specs)) {
@@ -2130,6 +2154,18 @@ async function executeNaturalSearch(query, options = {}) {
         }
       } catch (err) {
         console.warn("[SSE] Failed parsing targeted_stores event:", err);
+      }
+    });
+
+    es.addEventListener("intent", (e) => {
+      if (thisSearchId !== AppState.activeSearchId || currentController.signal.aborted) return;
+      try {
+        const payload = JSON.parse(e.data);
+        if (payload.intent) {
+          renderSearchIntentPills(payload.intent);
+        }
+      } catch (err) {
+        console.warn("[SSE] Failed parsing intent event:", err);
       }
     });
 

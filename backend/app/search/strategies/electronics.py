@@ -17,6 +17,9 @@ class ElectronicsStrategy(BaseCategoryStrategy):
     category_slug: str = "electronics"
     category_name: str = "Electronics"
     allowed_stores: List[str] = ["amazon", "flipkart", "croma", "reliancedigital", "tatacliq"]
+    tier_1_stores: List[str] = ["amazon", "flipkart"]
+    tier_2_stores: List[str] = ["croma", "reliancedigital", "tatacliq"]
+    min_tier_1_quality_results: int = 3
     attributes: List[str] = ["brand", "ram", "storage", "processor", "screen_size", "model"]
 
     def extract_attributes(self, query: str) -> Dict[str, Any]:
