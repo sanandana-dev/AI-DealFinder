@@ -133,6 +133,17 @@ def parse_amazon_search_html(html: str, max_results: int = 5) -> List[RawOffer]:
                 except (ValueError, IndexError):
                     rating = None
 
+            # --- Review Count ---
+            review_count: Optional[int] = None
+            review_el = card.select_one("span.a-size-base.s-underline-text, [data-csa-c-slot-id='ratings-count'] span, a[href*='#customerReviews'] span")
+            if review_el:
+                rev_digits = re.sub(r"[^\d]", "", review_el.get_text(strip=True))
+                if rev_digits:
+                    try:
+                        review_count = int(rev_digits)
+                    except ValueError:
+                        review_count = None
+
             # --- Availability ---
             card_text_lower = card.get_text(" ").lower()
             availability = (
@@ -151,7 +162,9 @@ def parse_amazon_search_html(html: str, max_results: int = 5) -> List[RawOffer]:
                     mrp=mrp,
                     currency="INR",
                     availability=availability,
-                    seller_rating=rating,
+                    seller_rating=None,
+                    product_rating=rating,
+                    review_count=review_count,
                     sku=asin,
                     image_url=image_url,
                     extraction_method=ExtractionMethod.CSS_SELECTOR,

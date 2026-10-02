@@ -66,6 +66,8 @@ class RawOffer(BaseModel):
     availability: Availability = Availability.UNKNOWN
     seller_name: Optional[str] = None
     seller_rating: Optional[float] = None
+    product_rating: Optional[float] = None
+    review_count: Optional[int] = None
 
     brand: Optional[str] = None
     model: Optional[str] = None
@@ -146,6 +148,8 @@ class NormalizedOffer(BaseModel):
     availability: Availability
     seller_name: Optional[str] = None
     seller_rating: Optional[float] = None
+    product_rating: Optional[float] = None
+    review_count: Optional[int] = None
 
     specs: NormalizedSpecs
     gtin_ean: Optional[str] = None
@@ -169,10 +173,19 @@ class PricePoint(BaseModel):
     store_name: Optional[str] = None
     availability: str = "in_stock"
     seller_name: Optional[str] = None
+    date: Optional[str] = None
+
+    def model_post_init(self, __context: Any) -> None:
+        if not self.date and self.observed_at:
+            self.date = self.observed_at.strftime("%Y-%m-%d")
 
 
 class HistoryStats(BaseModel):
     days_of_data: int
+    observed_days: Optional[int] = None
+    observation_days: Optional[int] = None
+    span_days: Optional[int] = None
+    scope: Optional[str] = None
     avg_30d: Optional[float] = None
     avg_90d: Optional[float] = None
     low_90d: Optional[float] = None

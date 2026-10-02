@@ -1,19 +1,15 @@
 """
-Phase 5 Tests: Fashion Catalog Quality, Query Normalization & URL Import Gating.
+Phase 5 Tests: Fashion Catalog Quality and Query Normalization.
 
 Verifies:
 1. Additive fashion parsing (size, color, gender, fit, garment_type) in query_parser.
 2. Invariant verification: Electronics queries and matching are 100% unchanged.
-3. URL import feature gating (TRYON_URL_IMPORT_ENABLED=False blocks URL imports with actionable error).
-4. Category matrix updates for fashion and footwear.
+3. Category matrix updates for fashion and footwear.
 """
 from datetime import datetime, timezone
 import pytest
-from fastapi.testclient import TestClient
 
-from app.main import app
 from app import db
-from app.config import settings
 from app.query_parser import parse_query
 from app.matching import match_score, specs_conflict
 from app.models import NormalizedOffer, NormalizedSpecs, Availability, ExtractionMethod
@@ -116,27 +112,3 @@ def test_electronics_parsing_and_matching_invariants():
     )
     score, method = match_score(offer_a, offer_b)
     assert score >= 0.85
-
-
-def test_tryon_url_import_gating(monkeypatch):
-    """Verify TRYON_URL_IMPORT_ENABLED gate blocks remote URL import when OFF."""
-    monkeypatch.setattr(settings, "tryon_enabled", True)
-    monkeypatch.setattr(settings, "tryon_url_import_enabled", False)
-
-    client = TestClient(app)
-    res = client.post(
-        "/api/v1/tryon/garments/resolve",
-        json={"product_url": "https://www.amazon.in/dp/B0CX234567"},
-    )
-    assert res.status_code == 403
-    data = res.json()
-    assert data["detail"]["error_code"] == "FEATURE_DISABLED"
-    assert "disabled" in data["detail"]["message"].lower()
-
-    # But resolving via deal_id remains allowed through the gate (fails on missing deal data, NOT 403 FEATURE_DISABLED)
-    res_deal = client.post(
-        "/api/v1/tryon/garments/resolve",
-        json={"deal_id": 999999},
-    )
-    assert res_deal.status_code == 400
-    assert res_deal.json()["detail"]["error_code"] == "GARMENT_IMAGE_UNAVAILABLE"

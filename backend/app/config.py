@@ -19,13 +19,22 @@ class Settings(BaseSettings):
     telegram_chat_ids: str = ""  # comma-separated chat/channel ids to broadcast to
 
     # --- Scraping behaviour ---
-    scrape_timeout_seconds: float = 15.0
+    scrape_timeout_seconds: float = 10.0
     interactive_scraper_timeout_seconds: float = 9.0  # 8-10s per-retailer grace window for interactive search
+    adapter_search_timeout_seconds: float = 12.0
     scrape_min_delay_seconds: float = 0.5
     scrape_max_delay_seconds: float = 1.5
     scrape_cache_ttl_hours: float = 1.0  # fallback general TTL
     interactive_cache_ttl_minutes: int = 15  # For user-facing searches: balances speed vs freshness
     scheduled_cache_ttl_minutes: int = 2  # For background scanner: ensures fresh retailer data
+
+    # --- Deal Investigation & Intelligence ---
+    investigation_enabled: bool = True
+    investigation_pdp_timeout_seconds: float = 12.0
+    investigation_store_timeout_seconds: float = 12.0
+    investigation_overall_deadline_seconds: float = 25.0
+    investigation_cache_ttl_minutes: int = 30
+    investigation_rate_limit_per_minute: int = 10
 
     # --- DesiDime Feed / Caching ---
     desidime_feed_url: str = "https://www.desidime.com/deals"
@@ -139,32 +148,6 @@ class Settings(BaseSettings):
     anthropic_api_key: str = ""
     ollama_base_url: str = "http://localhost:11434/v1"
 
-    # --- Virtual Try-On (VTON) Subsystem ---
-    tryon_enabled: bool = False
-    tryon_url_import_enabled: bool = False
-    tryon_live_ar_enabled: bool = False
-    tryon_provider: str = "fashn"
-    tryon_provider_api_key: str = ""
-    tryon_timeout_seconds: float = 60.0
-    tryon_max_concurrent: int = 2
-    tryon_max_upload_mb: int = 8
-    tryon_result_ttl_minutes: int = 60
-    tryon_person_ttl_minutes: int = 30
-    tryon_daily_limit_per_session: int = 10
-    tryon_global_daily_limit: int = 100
-    tryon_allowed_fetch_hosts: str = ""
-
-    # Legacy & Pipeline Support
-    tryon_mode: str = "browser_only"  # "browser_only", "local_gpu", "remote_worker"
-    tryon_weights_dir: str = "./weights/fashn-vton-1.5"
-    tryon_device: str = "auto"  # "auto", "cuda", "cpu"
-    tryon_max_queue_size: int = 15
-    tryon_job_timeout_seconds: int = 90
-    tryon_temp_storage_dir: str = "./scratch/tryon"
-    tryon_retention_minutes: int = 15
-    tryon_rate_limit_per_minute: int = 5
-    tryon_enable_mock_inference: bool = False  # For test suites or mock GPU demonstration
-    virtual_tryon_dev_mode: bool = True  # Development mode: bypasses Ultra subscription/login restrictions for local AR testing
 
     @property
     def chat_id_list(self) -> List[int]:
@@ -192,11 +175,6 @@ class Settings(BaseSettings):
     def openrouter_fallback_model_list(self) -> List[str]:
         return [m.strip() for m in self.openrouter_fallback_models.split(",") if m.strip()]
 
-    @property
-    def tryon_allowed_hosts_list(self) -> List[str]:
-        if not self.tryon_allowed_fetch_hosts:
-            return []
-        return [h.strip().lower() for h in self.tryon_allowed_fetch_hosts.split(",") if h.strip()]
 
 
 settings = Settings()

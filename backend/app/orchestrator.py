@@ -140,7 +140,10 @@ async def run_search(
     async def _safe_adapter_search(a: BaseStoreAdapter) -> ScrapeResult:
         async with sem:
             t0 = time.perf_counter()
-            scraper_timeout = min(getattr(settings, "interactive_scraper_timeout_seconds", 3.5), 4.0)
+            scraper_timeout = min(
+                getattr(settings, "adapter_search_timeout_seconds", 12.0),
+                getattr(settings, "interactive_scraper_timeout_seconds", 12.0),
+            )
             try:
                 res = await asyncio.wait_for(a.search(search_term), timeout=scraper_timeout)
                 elapsed = (time.perf_counter() - t0) * 1000.0
@@ -220,6 +223,8 @@ async def run_search(
                     availability=raw.availability,
                     seller_name=raw.seller_name,
                     seller_rating=raw.seller_rating,
+                    product_rating=getattr(raw, "product_rating", None),
+                    review_count=getattr(raw, "review_count", None),
                     specs=specs,
                     gtin_ean=raw.gtin_ean,
                     sku=raw.sku,

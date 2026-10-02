@@ -199,8 +199,10 @@ async def fetch_html(
     params: Optional[dict] = None,
     use_cache: bool = True,
     max_cache_age: Optional[timedelta] = None,
+    cache_ttl: Optional[timedelta] = None,
     referer: Optional[str] = None,
     skip_delay: bool = False,
+    timeout: Optional[float] = None,
 ) -> tuple[Optional[str], Optional[int]]:
     """Fetch HTML with:
     1. Cache check (SQLite TTL cache with interactive vs scheduled scan policies).
@@ -210,15 +212,16 @@ async def fetch_html(
     """
     key = _cache_key(cache_prefix, url, params)
 
-    if max_cache_age is None:
+    effective_cache_age = cache_ttl if cache_ttl is not None else max_cache_age
+    if effective_cache_age is None:
         mode = scrape_cache_mode.get()
         if mode == "scheduled":
-            max_cache_age = timedelta(minutes=settings.scheduled_cache_ttl_minutes)
+            effective_cache_age = timedelta(minutes=settings.scheduled_cache_ttl_minutes)
         else:
-            max_cache_age = timedelta(minutes=settings.interactive_cache_ttl_minutes)
+            effective_cache_age = timedelta(minutes=settings.interactive_cache_ttl_minutes)
 
     if use_cache:
-        cached = db.cache_get(key, max_cache_age)
+        cached = db.cache_get(key, effective_cache_age)
         if cached:
             return cached, 200
 
@@ -226,12 +229,14 @@ async def fetch_html(
     if not skip_delay and mode != "interactive":
         await polite_delay()
     headers = random_headers(referer=referer)
-    if mode == "interactive":
-        timeout = min(getattr(settings, "interactive_scraper_timeout_seconds", 3.5), 4.0)
+    if timeout is not None:
+        effective_timeout = timeout
+    elif mode == "interactive":
+        effective_timeout = min(getattr(settings, "interactive_scraper_timeout_seconds", 3.5), 4.0)
     else:
-        timeout = settings.scrape_timeout_seconds
+        effective_timeout = settings.scrape_timeout_seconds
 
-    html, status = await _fetch_single_attempt(url, params, headers, timeout)
+    html, status = await _fetch_single_attempt(url, params, headers, effective_timeout)
 
     if html and status == 200 and not looks_blocked(html):
         if use_cache:

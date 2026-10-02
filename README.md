@@ -585,5 +585,161 @@ Test suite validates:
 - Deal Radar event detection
 - Auth session expiry and logout
 
+---
+
+## 7. Deal Investigation & Deep Intelligence
+
+The Deal Investigation subsystem turns DealFinder into an autonomous product evaluation engine. When a shopper pastes a product link from an e-commerce store, the system inspects the listing, extracts observed product attributes, searches alternative stores concurrently for the exact same item, analyzes empirical day-aggregated price history, flags unusual MRP/discount patterns using strictly neutral language, and computes an auditable Deal Score with Buy/Wait/Avoid purchase guidance.
+
+### Architecture & Pipeline Flow
+
+```
+User pastes URL
+   │
+   ▼
+[URL Resolver & SSRF Shield]
+   │  - Strict allowlist: amazon.in, flipkart.com, croma.com
+   │  - Short-link resolution: max 4 manual hops, no auto-redirects
+   │  - Rejects private IPs, localhost, non-standard ports, userinfo
+   │  - Canonicalizes & extracts native product IDs (ASIN, PID, Croma ID)
+   │  - Rejects Myntra/Ajio/Meesho with explicit "store_not_supported_yet"
+   │
+   ▼
+[Source Product PDP Extraction]
+   │  - JSON-LD + OpenGraph + scoped Buy-Box selectors
+   │  - Fallback to store search matching native product ID if PDP is blocked
+   │  - Zero fabricated fields (unobserved fields remain null with UNAVAILABLE provenance)
+   │
+   ├──▶ [Concurrent Cross-Store Search] (asyncio.gather across other stores)
+   │       - Query built from brand + model + core specs (storage, RAM, CPU)
+   │       - Strict Accessory Guard (filters cases, covers, cables, 35%-300% price ratio)
+   │       - Classifies into SAME (≥ 0.85), SIMILAR (0.75-0.85), or NONE
+   │
+   ├──▶ [Empirical Calendar-Day History] (`price_daily` table)
+   │       - Calendar days in Asia/Kolkata timezone (no distortion from scan bursts)
+   │       - Windows: 7, 30, 90, 180 days with min/avg/max and linear slope trend
+   │       - Per-store scope with fallback to cross-store market low
+   │
+   ├──▶ [Neutral MRP & Discount Intelligence]
+   │       - Evidence-based anomaly detection comparing against observed history
+   │       - Zero accusatory words (banned: fake, scam, dishonest, fraud, misleading)
+   │       - Identifies MRP_INCREASE, DISCOUNT_UNUSUALLY_HIGH, PRICE_NEAR_NORMAL
+   │
+   ▼
+[Deterministic Canonical Deal Score]
+   │  - Pure function, component breakdown, missing components excluded & renormalized
+   │
+   ▼
+[Strict Precedence Decision Engine]
+   │  - 0. UNAVAILABLE ➔ 1. AVOID ➔ 2. WAIT ➔ 3. BUY NOW ➔ 4. Default WAIT
+   │
+   ▼
+[Progressive Polling UI & Stepper]
+```
+
+### Deterministic Deal Score Formula
+
+The Deal Score is computed as a pure function bounded from 0 to 100 with zero default values. Missing components are excluded and remaining weights are renormalized:
+
+$$\text{Score} = \frac{\sum_{i} W_i \cdot C_i}{\sum_{i} W_i} \quad \text{where } C_i \text{ is present}$$
+
+| Component | Base Weight | Description & Rationale |
+|---|---|---|
+| **$P$ (Price vs History)** | **0.20** | Price position vs offer's own-store 30-day daily-average: $50 + 200 \times \frac{\text{avg} - \text{price}}{\text{avg}}$ (clamped 0–100). Primary signal for immediate savings. |
+| **$H$ (Historical Position)** | **0.20** | Position in observed 90-day range. Requires $\ge 7$ observed days, else `null`. Protects against artificially inflated baselines. |
+| **$X$ (Cross-Store Position)** | **0.15** | Cross-store position among `SAME`-class in-stock offers. 100 if cheapest; else $100 - 400 \times \frac{\text{price} - \text{best}}{\text{best}}$. `null` if no competitors. |
+| **$D$ (Discount Credibility)** | **0.15** | Advertised discount credibility. Starts at 100; subtracts 15 per notice-level and 35 per warning-level MRP anomaly. Capped at 60 if unverified. |
+| **$A$ (Availability)** | **0.10** | Stock status score (100 for in-stock, 10 for out-of-stock). An out-of-stock item cannot be a great deal. |
+| **$M$ (Match Confidence)** | **0.08** | Normalization & variant match certainty. Wrong product matches invalidate the deal. |
+| **$T$ (Freshness Weight)** | **0.07** | Recency of observation (penalizes stale prices). |
+| **$S$ (Seller Quality)** | **0.05** | Real seller-level rating ($rating \times 20$). Kept `null` if unavailable (no neutral default). |
+
+#### Score Caps & Invariants
+- If both **$P$** and **$H$** are `null`, Score is capped at **65**.
+- If Data Coverage ($\sum W_i$) is $< 0.60$, Score is capped at **80**.
+- Insufficient history cannot yield an EXCELLENT or GOOD verdict without cross-store verification.
+
+---
+
+### Decision Engine Rules (Precedence Order)
+
+1. **UNAVAILABLE**: Source price unreadable or failed sanity checks ($P \le 0$, $P > 10,000,000$, $MRP > 10 \times P$).
+2. **AVOID** (Hard evidence triggers; never triggered by "expensive" alone):
+   - **A1**: Better verified alternative exists: a `SAME`-class in-stock competitor costs $\le 85\%$ of this listing and saves $\ge \text{₹}500$.
+   - **A2**: Buying near peak: $\ge 14$ observed days, price $\ge 97\%$ of 90-day high, and price $\ge 105\%$ of 30-day average.
+   - **A3**: Repeated unusual pricing: $\ge 2$ warning-level MRP findings.
+   - **A4**: Low rating at volume: product rating $\le 2.8$ with review count $\ge 100$.
+3. **WAIT**:
+   - **W1**: Out of stock or availability not confirmed.
+   - **W2**: Price is slightly above historical average ($103\% - 108\%$ of 30-day average with $\ge 7$ observed days).
+   - **W3**: Falling price trend ($\ge 7$ observed days, daily slope $\le -0.4\%$/day) and price $> 105\%$ of 90-day low.
+   - **W4**: Exactly one warning-level MRP finding.
+   - **W5**: Insufficient evidence ($< 3$ observed days and $< 2$ competitors).
+   - **W6**: Deal score between 50 and 69.9.
+4. **BUY NOW**:
+   - **B1 (History-backed)**: Score $\ge 75$, no warning-level findings, evidence $\ge$ moderate, and price $\le 97\%$ of 30-day average or $\le 103\%$ of 90-day low.
+   - **B2 (Cross-store backed)**: Cheapest among $\ge 2$ competitors, score $\ge 70$, no notice/warning findings (confidence capped at 60).
+5. **Default**: WAIT with low confidence.
+
+---
+
+### Execution Budgets & Timeouts
+
+| Configuration Parameter | Default Value | Description |
+|---|---|---|
+| `SCRAPE_TIMEOUT_SECONDS` | `10.0` | Base network timeout per HTTP scrape request. |
+| `ADAPTER_SEARCH_TIMEOUT_SECONDS` | `12.0` | Per-store search timeout in orchestrator and investigations. |
+| `INVESTIGATION_PDP_TIMEOUT_SECONDS` | `12.0` | Source PDP page fetch & extraction budget. |
+| `INVESTIGATION_STORE_TIMEOUT_SECONDS` | `12.0` | Parallel competitor store search timeout budget. |
+| `INVESTIGATION_OVERALL_DEADLINE_SECONDS` | `25.0` | Hard deadline for entire investigation job before finalizing partial results. |
+| `INVESTIGATION_CACHE_TTL_MINUTES` | `30` | In-flight and completed result cache TTL (stale-while-revalidate up to 6 hours). |
+| `INVESTIGATION_RATE_LIMIT_PER_MINUTE` | `10` | Per-client IP rate limit token bucket for investigation endpoints. |
+
+---
+
+### Deal Investigation API Endpoints
+
+#### 1. Initiate Investigation
+```http
+POST /api/v1/investigate
+Content-Type: application/json
+
+{
+  "url": "https://www.amazon.in/dp/B0CHX1W1XY"
+}
+```
+**Responses:**
+- `202 Accepted`: Job started or in-flight deduplicated. Returns `{ "investigation_id": "...", "status": "running", "canonical_url": "...", "store_id": "amazon_in" }`.
+- `200 OK`: Fresh completed cache hit. Returns `{ "investigation_id": "...", "status": "completed", "served_from_cache": true, "result": { ... } }`.
+- `400 Bad Request`: Invalid URL, unsupported store, or recognized but unsupported store (`store_not_supported_yet`).
+- `429 Too Many Requests`: Client IP rate limit exceeded.
+- `503 Service Unavailable`: Feature disabled via `INVESTIGATION_ENABLED=false`.
+
+#### 2. Poll Investigation Status & Result
+```http
+GET /api/v1/investigate/{investigation_id}
+```
+Returns progressive stage updates (`detected`, `product_page`, `other_stores`, `history`, `analysis`), store ladder, day-aggregated history windows, Deal Score breakdown, and verdict.
+
+#### 3. Enhanced Price History
+```http
+GET /api/v1/products/{variant_key}/history?store_id=amazon_in&window=30
+```
+Includes calendar-day aggregated points, daily summaries, 7/30/90/180-day window metrics, and backwards-compatible legacy keys.
+
+---
+
+### Running Automated Test Suites
+
+```bash
+# Backend test suite (all 377 unit & integration tests)
+cd backend
+.venv\Scripts\python.exe -m pytest tests/ -m "not live" -v
+
+# Frontend pure render & security tests (Node.js built-in runner)
+node --test frontend_tests/test_investigate.mjs
+```
+
+
 
 

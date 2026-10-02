@@ -7,70 +7,121 @@ from __future__ import annotations
 
 import statistics
 from datetime import datetime, timedelta, timezone
-from typing import List
+from typing import List, Optional
 
-from .models import HistoryStats, PricePoint
+from . import db
+from .intel_config import HISTORY_MIN_DAYS_FOR_TREND, HISTORY_MIN_OBSERVED_DAYS_SUFFICIENT
+from .models import HistoryStats, PricePoint, PricePrediction
 from .scoring import compute_discount_pct
+from .services.price_intel import build_window_stats
 
-MIN_POINTS_FOR_STATS = 5
 
-
-def compute_history_stats(points: List[PricePoint], now: datetime | None = None) -> HistoryStats:
+def compute_history_stats(
+    points: List[PricePoint],
+    now: datetime | None = None,
+    scope: Optional[str] = None,
+) -> HistoryStats:
     now = now or datetime.now(timezone.utc)
-    obs_days = len({p.observed_at.date() for p in points})
-    distinct_stores = len({p.store_id for p in points if p.store_id})
+    now_day_str = db.get_scheduler_day(now)
 
-    if len(points) < MIN_POINTS_FOR_STATS:
+    # Convert PricePoints to daily groups in memory
+    day_groups: dict[str, dict] = {}
+    distinct_stores_set = set()
+
+    for p in points:
+        day_str = db.get_scheduler_day(p.observed_at)
+        if p.store_id:
+            distinct_stores_set.add(p.store_id)
+        if day_str not in day_groups:
+            day_groups[day_str] = {
+                "day": day_str,
+                "prices": [p.price],
+                "mrps": [p.mrp] if p.mrp is not None else [],
+                "min_price": p.price,
+                "max_price": p.price,
+                "last_price": p.price,
+                "store_id": p.store_id,
+            }
+        else:
+            g = day_groups[day_str]
+            g["prices"].append(p.price)
+            g["min_price"] = min(g["min_price"], p.price)
+            g["max_price"] = max(g["max_price"], p.price)
+            g["last_price"] = p.price
+            if p.mrp is not None:
+                g["mrps"].append(p.mrp)
+
+    sorted_days = sorted(day_groups.keys())
+    obs_days = len(sorted_days)
+    distinct_stores = len(distinct_stores_set)
+
+    # Days span
+    if sorted_days:
+        first_d = datetime.strptime(sorted_days[0], "%Y-%m-%d")
+        last_d = datetime.strptime(sorted_days[-1], "%Y-%m-%d")
+        span_days = (last_d - first_d).days
+    else:
+        span_days = 0
+
+    # Gate: Minimum 3 distinct calendar days
+    if obs_days < HISTORY_MIN_OBSERVED_DAYS_SUFFICIENT:
         return HistoryStats(
             days_of_data=obs_days,
+            observed_days=obs_days,
             observation_days=obs_days,
+            span_days=span_days,
+            scope=scope,
             distinct_stores=distinct_stores,
+            trend="insufficient_data",
         )
 
-    points_sorted = sorted(points, key=lambda p: p.observed_at)
-    days_span = (points_sorted[-1].observed_at - points_sorted[0].observed_at).days
+    # Daily averages list
+    daily_records = []
+    for d in sorted_days:
+        g = day_groups[d]
+        d_avg = statistics.mean(g["prices"])
+        daily_records.append({
+            "day": d,
+            "daily_avg": d_avg,
+            "min_price": g["min_price"],
+            "max_price": g["max_price"],
+            "last_price": g["last_price"],
+            "last_mrp": g["mrps"][-1] if g["mrps"] else None,
+        })
 
-    from .empirical_scorer import compute_distribution_stats
+    # Window 30 and 90 stats using build_window_stats from price_intel
+    w30 = build_window_stats(daily_records, window_days=30, now_day_str=now_day_str)
+    w90 = build_window_stats(daily_records, window_days=90, now_day_str=now_day_str)
 
-    last_30 = [p.price for p in points_sorted if now - p.observed_at <= timedelta(days=30)]
-    last_90 = [p.price for p in points_sorted if now - p.observed_at <= timedelta(days=90)]
+    avg_30 = w30["avg"]
+    avg_90 = w90["avg"]
+    low_90 = w90["low"]
+    high_90 = w90["high"]
+    trend = w30["trend"]
 
-    avg_30 = round(statistics.mean(last_30), 2) if last_30 else None
-    avg_90 = round(statistics.mean(last_90), 2) if last_90 else None
-    low_90 = round(min(last_90), 2) if last_90 else None
-    high_90 = round(max(last_90), 2) if last_90 else None
+    # Quartiles on 90-day daily averages
+    cutoff_90_str = (datetime.strptime(now_day_str, "%Y-%m-%d") - timedelta(days=90)).strftime("%Y-%m-%d")
+    recent_90_avgs = [r["daily_avg"] for r in daily_records if r["day"] >= cutoff_90_str]
 
     median_90 = None
     q1_90 = None
     q3_90 = None
-    if last_90:
-        _, q1_v, med_v, q3_v, _ = compute_distribution_stats(last_90)
+    if recent_90_avgs:
+        from .empirical_scorer import compute_distribution_stats
+        _, q1_v, med_v, q3_v, _ = compute_distribution_stats(recent_90_avgs)
         median_90 = round(med_v, 2)
         q1_90 = round(q1_v, 2)
         q3_90 = round(q3_v, 2)
 
-    trend = "insufficient_data"
-    if len(last_30) >= MIN_POINTS_FOR_STATS:
-        half = len(last_30) // 2
-        first_half_avg = statistics.mean(last_30[:half]) if half else last_30[0]
-        second_half_avg = statistics.mean(last_30[half:])
-        delta_pct = (second_half_avg - first_half_avg) / first_half_avg * 100 if first_half_avg else 0
-        if delta_pct > 2:
-            trend = "rising"
-        elif delta_pct < -2:
-            trend = "falling"
-        else:
-            trend = "flat"
-
-    std_90 = round(statistics.stdev(last_90), 2) if len(last_90) >= 2 else 0.0
+    std_90 = round(statistics.stdev(recent_90_avgs), 2) if len(recent_90_avgs) >= 2 else 0.0
     volatility = round(std_90 / avg_90, 4) if avg_90 and avg_90 > 0 else 0.0
 
-    # Store-specific historical statistics (Phase 5)
+    # Store-specific historical statistics
     store_groups: dict[str, list[float]] = {}
-    for p in points_sorted:
+    for p in points:
         if p.store_id:
             store_groups.setdefault(p.store_id, []).append(p.price)
-    
+
     store_stats: dict[str, dict] = {}
     for sid, prices in store_groups.items():
         store_stats[sid] = {
@@ -81,13 +132,12 @@ def compute_history_stats(points: List[PricePoint], now: datetime | None = None)
             "latest": round(prices[-1], 2),
         }
 
-    # Current cross-store market metrics (recent 48 hours)
-    recent_48h = [p.price for p in points_sorted if now - p.observed_at <= timedelta(hours=48)]
-    current_min = round(min(recent_48h), 2) if recent_48h else (round(points_sorted[-1].price, 2) if points_sorted else None)
-    current_median = round(statistics.median(recent_48h), 2) if recent_48h else (round(points_sorted[-1].price, 2) if points_sorted else None)
-
     return HistoryStats(
-        days_of_data=days_span,
+        days_of_data=obs_days,
+        observed_days=obs_days,
+        observation_days=obs_days,
+        span_days=span_days,
+        scope=scope,
         avg_30d=avg_30,
         avg_90d=avg_90,
         low_90d=low_90,
@@ -99,10 +149,7 @@ def compute_history_stats(points: List[PricePoint], now: datetime | None = None)
         std_90d=std_90,
         distinct_stores=distinct_stores,
         store_stats=store_stats,
-        current_market_min=current_min,
-        current_market_median=current_median,
         volatility=volatility,
-        observation_days=obs_days,
     )
 
 
@@ -120,20 +167,25 @@ def compute_percentile(values: List[float], percentile: float) -> float:
 
 def predict_price_direction(points: List[PricePoint], current_price: Optional[float] = None) -> "PricePrediction":
     """
-    Statistical prediction of price direction and forecast ranges (Phase 10).
-    Separates factual Deal Score from forward-looking statistical forecast.
-    
-    IMPORTANT: Always returns an honest disclaimer. Never present as guaranteed.
+    Statistical prediction of price direction and forecast ranges.
+    Works on calendar day aggregates and requires >= 7 observed days.
     """
-    from .models import PricePrediction
-
     curr_p = current_price if current_price is not None else (points[-1].price if points else None)
 
-    if len(points) < 5 or curr_p is None:
+    # Group points by calendar day to form day aggregates
+    day_groups: dict[str, list[float]] = {}
+    for p in points:
+        day_str = db.get_scheduler_day(p.observed_at)
+        day_groups.setdefault(day_str, []).append(p.price)
+
+    sorted_days = sorted(day_groups.keys())
+    distinct_days = len(sorted_days)
+
+    if distinct_days < HISTORY_MIN_DAYS_FOR_TREND or curr_p is None:
         return PricePrediction(
             direction="insufficient_data",
             confidence=0.0,
-            reasoning="Insufficient price observations to project future price ranges.",
+            reasoning="Insufficient price observations across calendar days to project future price ranges.",
             current_price=curr_p,
             forecast_7d_low=None,
             forecast_7d_high=None,
@@ -145,25 +197,25 @@ def predict_price_direction(points: List[PricePoint], current_price: Optional[fl
             model_version="statistical-regression-v1",
         )
 
-    # Get 30-day prices, compute slope
-    recent = sorted(points, key=lambda p: p.observed_at)[-30:]
-    prices = [p.price for p in recent]
-    n = len(prices)
-    x = list(range(n))
+    # Daily averages over the most recent 30 calendar days
+    recent_days = sorted_days[-30:]
+    daily_avgs = [statistics.mean(day_groups[d]) for d in recent_days]
+    n = len(daily_avgs)
+    base_dt = datetime.strptime(recent_days[0], "%Y-%m-%d")
+    x = [(datetime.strptime(d, "%Y-%m-%d") - base_dt).days for d in recent_days]
+    prices = daily_avgs
+
     mean_x = sum(x) / n
     mean_y = sum(prices) / n
 
-    # Linear regression slope
     num = sum((x[i] - mean_x) * (prices[i] - mean_y) for i in range(n))
     den = sum((x[i] - mean_x) ** 2 for i in range(n))
     slope = num / den if den != 0 else 0
 
-    # Residual standard deviation for confidence bands
     residuals = [prices[i] - (mean_y + slope * (x[i] - mean_x)) for i in range(n)]
     res_std = statistics.stdev(residuals) if n >= 3 else (mean_y * 0.05)
     volatility = round(res_std / mean_y, 4) if mean_y > 0 else 0.0
 
-    # Project 7-day and 14-day expected price
     p_7d_mid = max(1.0, curr_p + slope * 7)
     f_7d_low = round(max(1.0, p_7d_mid - 1.2 * res_std), 2)
     f_7d_high = round(p_7d_mid + 1.2 * res_std, 2)
@@ -172,23 +224,22 @@ def predict_price_direction(points: List[PricePoint], current_price: Optional[fl
     f_14d_low = round(max(1.0, p_14d_mid - 1.8 * res_std), 2)
     f_14d_high = round(p_14d_mid + 1.8 * res_std, 2)
 
-    # Normalize slope as % of mean price
-    slope_pct = (slope / mean_y * 100) if mean_y > 0 else 0
+    slope_pct_per_day = (slope / mean_y * 100) if mean_y > 0 else 0
 
-    if slope_pct < -0.5:
+    if slope_pct_per_day < -0.3:
         direction = "wait"
         trend = "falling"
-        reasoning = f"Price is trending down at ~{abs(slope_pct):.1f}% per cycle. Historical pattern suggests lower prices may appear."
-        conf_score = min(0.75, abs(slope_pct) / 5)
-    elif slope_pct > 0.5:
+        reasoning = f"Price is trending down at ~{abs(slope_pct_per_day):.2f}% per day. Historical pattern suggests lower prices may appear."
+        conf_score = min(0.75, abs(slope_pct_per_day) / 5)
+    elif slope_pct_per_day > 0.3:
         direction = "buy_now"
         trend = "rising"
-        reasoning = f"Price is trending up at ~{slope_pct:.1f}% per cycle. Current price may represent a short-lived local dip."
-        conf_score = min(0.70, slope_pct / 5)
+        reasoning = f"Price is trending up at ~{slope_pct_per_day:.2f}% per day. Current price may represent a short-lived local dip."
+        conf_score = min(0.70, slope_pct_per_day / 5)
     else:
         direction = "buy_now"
         trend = "flat"
-        reasoning = "Price is stable within historical bands. Current price represents consistent market value."
+        reasoning = "Price is stable across observed days. Current price represents consistent market value."
         conf_score = 0.55
 
     f_conf = "HIGH" if n >= 20 and volatility < 0.05 else ("MEDIUM" if n >= 10 else "LOW")

@@ -10,7 +10,7 @@ from pathlib import Path
 
 from fastapi import Depends, FastAPI, HTTPException, Query, Request, Response
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse, StreamingResponse
+from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 
 from . import db
@@ -123,8 +123,6 @@ app.add_middleware(
 from .auth import get_current_user, router as auth_router
 app.include_router(auth_router)
 
-from .routes.tryon import router as tryon_router
-app.include_router(tryon_router)
 
 ALLOWED_DOMAINS = {
     "amazon.in",
@@ -616,8 +614,32 @@ def get_offers(variant_key: str):
     raise HTTPException(status_code=404, detail="Unknown variant_key, or it wasn't part of a recent search.")
 
 
+class InvestigateUrlRequest(BaseModel):
+    url: str
+
+
+@app.post("/api/v1/investigate")
+async def post_investigate(req: InvestigateUrlRequest, request: Request):
+    client_ip = request.client.host if request.client else "127.0.0.1"
+    from .services.investigation import start_investigation
+    status_code, data = await start_investigation(req.url, client_ip=client_ip)
+    return JSONResponse(status_code=status_code, content=data)
+
+
+@app.get("/api/v1/investigate/{investigation_id}")
+async def get_investigate(investigation_id: str):
+    from .services.investigation import get_investigation_status
+    status_code, data = get_investigation_status(investigation_id)
+    return JSONResponse(status_code=status_code, content=data)
+
+
 @app.get("/api/v1/products/{variant_key}/history")
-def get_history(variant_key: str, days: int = 90):
+def get_history(
+    variant_key: str,
+    days: int = 90,
+    store_id: Optional[str] = None,
+    window: Optional[int] = None,
+):
     prod = db.get_product_by_id(variant_key)
     actual_key = prod["variant_key"] if prod else variant_key
 
@@ -627,6 +649,7 @@ def get_history(variant_key: str, days: int = 90):
     from .models import PricePoint
     from .pricing import predict_price_direction
     from .empirical_scorer import evaluate_empirical_deal_score, PriceObservation
+    from .services.price_intel import compute_price_intel
 
     points = [
         PricePoint(
@@ -656,11 +679,37 @@ def get_history(variant_key: str, days: int = 90):
     ]
     emp_res = evaluate_empirical_deal_score(current_price=cur_p, advertised_list_price=cur_mrp, observations=obs)
 
+    # Filter points by real days
+    effective_days = window if window is not None else days
+    now = datetime.now(timezone.utc)
+    cutoff_dt = now - timedelta(days=effective_days)
+    filtered_points = [p for p in points if p.observed_at >= cutoff_dt]
+    if not filtered_points:
+        filtered_points = points[-effective_days:]
+
+    dumped_points = []
+    for p in filtered_points:
+        d = p.model_dump()
+        d["date"] = p.date or p.observed_at.strftime("%Y-%m-%d")
+        dumped_points.append(d)
+
+    intel = compute_price_intel(
+        variant_key=actual_key,
+        store_id=store_id,
+        current_price=cur_p,
+        current_mrp=cur_mrp,
+        now=now,
+    )
+
     return {
         "variant_key": actual_key,
         "stats": stats,
         "prediction": prediction.model_dump(),
-        "points": [p.model_dump() for p in points[-days:]],
+        "points": dumped_points,
+        "daily": intel.get("daily_series", []),
+        "windows": intel.get("windows", {}),
+        "observed_days": stats.observed_days or stats.days_of_data,
+        "scope": intel.get("scope", "store"),
         "dealScore": emp_res.deal_score,
         "recommendation": emp_res.recommendation.value,
         "confidence": emp_res.confidence.value,

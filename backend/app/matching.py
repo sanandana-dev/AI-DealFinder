@@ -143,3 +143,109 @@ def canonical_title(specs: NormalizedSpecs, fallback: str) -> str:
     if detail:
         title += " (" + ", ".join(detail) + ")"
     return title
+
+
+import logging
+import re
+from .intel_config import (
+    ACCESSORY_KEYWORDS,
+    ACCESSORY_MAX_PRICE_RATIO,
+    ACCESSORY_MIN_PRICE_RATIO,
+    MATCH_SAME_THRESHOLD,
+    MATCH_SIMILAR_THRESHOLD,
+)
+
+logger = logging.getLogger("dealfinder.matching")
+
+_ACCESSORY_WORD_RE = re.compile(
+    r"\b(" + "|".join(re.escape(w) for w in ACCESSORY_KEYWORDS) + r")\b",
+    re.IGNORECASE,
+)
+
+
+def accessory_guard_check(
+    source_title: str,
+    candidate_title: str,
+    source_price: Optional[float] = None,
+    candidate_price: Optional[float] = None,
+) -> Tuple[bool, Optional[str]]:
+    """
+    Guards against accessories (cases, screen guards, cables) matching actual devices.
+    Returns (passes_guard: bool, rejection_reason: Optional[str]).
+    """
+    src_lower = source_title.lower()
+    cand_lower = candidate_title.lower()
+
+    cand_matches = set(_ACCESSORY_WORD_RE.findall(cand_lower))
+    src_matches = set(_ACCESSORY_WORD_RE.findall(src_lower))
+
+    # Reject if candidate has accessory words that source does not have
+    diff = cand_matches - src_matches
+    if diff:
+        reason = f"accessory keyword detected in candidate: {', '.join(diff)}"
+        logger.debug("[MATCH] Rejection: %s (cand='%s', src='%s')", reason, candidate_title, source_title)
+        return False, reason
+
+    # Price ratio bounds check
+    if source_price and candidate_price and source_price > 0 and candidate_price > 0:
+        ratio = candidate_price / source_price
+        if ratio < ACCESSORY_MIN_PRICE_RATIO:
+            reason = f"price ratio too low ({ratio:.2f} < {ACCESSORY_MIN_PRICE_RATIO:.2f}), likely accessory"
+            logger.debug("[MATCH] Rejection: %s (cand=%.2f, src=%.2f)", reason, candidate_price, source_price)
+            return False, reason
+        if ratio > ACCESSORY_MAX_PRICE_RATIO:
+            reason = f"price ratio too high ({ratio:.2f} > {ACCESSORY_MAX_PRICE_RATIO:.2f}), likely different tier or bundle"
+            logger.debug("[MATCH] Rejection: %s (cand=%.2f, src=%.2f)", reason, candidate_price, source_price)
+            return False, reason
+
+    return True, None
+
+
+def classify_match(
+    source_offer: NormalizedOffer,
+    candidate_offer: NormalizedOffer,
+) -> Tuple[str, float, Optional[str]]:
+    """
+    Classifies candidate offer against source offer:
+    Returns (match_class: 'SAME' | 'SIMILAR' | 'NONE', confidence: float, reason_or_method: Optional[str]).
+    """
+    # 1. Specs conflict hard veto
+    conflict = specs_conflict(source_offer.specs, candidate_offer.specs)
+    if conflict:
+        return "NONE", 0.0, conflict
+
+    # 2. Accessory guard
+    passes_guard, guard_reason = accessory_guard_check(
+        source_title=source_offer.source_title,
+        candidate_title=candidate_offer.source_title,
+        source_price=source_offer.final_price,
+        candidate_price=candidate_offer.final_price,
+    )
+    if not passes_guard:
+        return "NONE", 0.0, guard_reason
+
+    # 3. Deterministic GTIN or Native ID match
+    if (
+        source_offer.gtin_ean
+        and candidate_offer.gtin_ean
+        and source_offer.gtin_ean == candidate_offer.gtin_ean
+    ):
+        return "SAME", 1.0, "deterministic_gtin"
+
+    if (
+        source_offer.sku
+        and candidate_offer.sku
+        and source_offer.sku.lower() == candidate_offer.sku.lower()
+        and source_offer.store_id == candidate_offer.store_id
+    ):
+        return "SAME", 1.0, "deterministic_sku"
+
+    # 4. Match score
+    conf, method = match_score(source_offer, candidate_offer)
+
+    if conf >= MATCH_SAME_THRESHOLD:
+        return "SAME", conf, method
+    elif conf >= MATCH_SIMILAR_THRESHOLD:
+        return "SIMILAR", conf, method
+    else:
+        return "NONE", conf, "below_similarity_threshold"

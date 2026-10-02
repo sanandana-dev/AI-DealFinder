@@ -9,11 +9,15 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 import sqlite3
 import threading
+import uuid
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import List, Optional
+
+logger = logging.getLogger("dealfinder.db")
 
 DB_PATH = Path(__file__).parent / "dealfinder.db"
 
@@ -36,6 +40,39 @@ CREATE TABLE IF NOT EXISTS price_history (
 );
 CREATE INDEX IF NOT EXISTS idx_history_variant ON price_history(variant_key, observed_at);
 CREATE INDEX IF NOT EXISTS idx_history_variant_store ON price_history(variant_key, store_id, observed_at);
+
+CREATE TABLE IF NOT EXISTS price_daily (
+    variant_key TEXT NOT NULL,
+    store_id TEXT NOT NULL,
+    day TEXT NOT NULL,
+    obs_count INTEGER DEFAULT 1,
+    sum_price REAL NOT NULL,
+    min_price REAL NOT NULL,
+    max_price REAL NOT NULL,
+    last_price REAL NOT NULL,
+    min_mrp REAL,
+    max_mrp REAL,
+    last_mrp REAL,
+    first_observed_at TEXT NOT NULL,
+    last_observed_at TEXT NOT NULL,
+    PRIMARY KEY (variant_key, store_id, day)
+);
+CREATE INDEX IF NOT EXISTS idx_price_daily_variant_day ON price_daily(variant_key, day);
+
+CREATE TABLE IF NOT EXISTS investigations (
+    id TEXT PRIMARY KEY,
+    canonical_url TEXT NOT NULL,
+    store_id TEXT NOT NULL,
+    status TEXT NOT NULL,
+    stage TEXT NOT NULL,
+    stages_json TEXT,
+    result_json TEXT,
+    error TEXT,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    finished_at TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_investigations_canonical_url ON investigations(canonical_url, created_at DESC);
 
 CREATE TABLE IF NOT EXISTS search_cache (
     query_key TEXT PRIMARY KEY,
@@ -309,59 +346,6 @@ CREATE TABLE IF NOT EXISTS scheduler_locks (
     expires_at TEXT NOT NULL
 );
 
--- Virtual Try-On Subsystem (Phase 2)
-CREATE TABLE IF NOT EXISTS tryon_jobs (
-    id TEXT PRIMARY KEY,
-    session_id TEXT NOT NULL,
-    cache_key TEXT NOT NULL,
-    person_id TEXT,
-    garment_id TEXT,
-    category TEXT NOT NULL,
-    provider TEXT NOT NULL,
-    status TEXT NOT NULL,
-    error_code TEXT,
-    error_message TEXT,
-    progress_pct INTEGER DEFAULT 0,
-    result_url TEXT,
-    result_hash TEXT,
-    cost_units REAL DEFAULT 1.0,
-    created_at TEXT NOT NULL,
-    updated_at TEXT NOT NULL,
-    completed_at TEXT,
-    expires_at TEXT
-);
-CREATE INDEX IF NOT EXISTS idx_tryon_jobs_session ON tryon_jobs(session_id);
-CREATE INDEX IF NOT EXISTS idx_tryon_jobs_cache_key ON tryon_jobs(cache_key);
-CREATE INDEX IF NOT EXISTS idx_tryon_jobs_status ON tryon_jobs(status);
-
-CREATE TABLE IF NOT EXISTS tryon_garments (
-    id TEXT PRIMARY KEY,
-    garment_hash TEXT NOT NULL,
-    category TEXT NOT NULL,
-    source_url TEXT,
-    deal_id INTEGER,
-    variant_key TEXT,
-    affiliate_url TEXT,
-    image_path TEXT NOT NULL,
-    width INTEGER,
-    height INTEGER,
-    colors TEXT,
-    created_at TEXT NOT NULL
-);
-CREATE INDEX IF NOT EXISTS idx_tryon_garments_hash ON tryon_garments(garment_hash);
-
-CREATE TABLE IF NOT EXISTS tryon_persons (
-    id TEXT PRIMARY KEY,
-    session_id TEXT NOT NULL,
-    person_hash TEXT NOT NULL,
-    image_path TEXT NOT NULL,
-    width INTEGER,
-    height INTEGER,
-    created_at TEXT NOT NULL,
-    expires_at TEXT NOT NULL
-);
-CREATE INDEX IF NOT EXISTS idx_tryon_persons_session ON tryon_persons(session_id);
-CREATE INDEX IF NOT EXISTS idx_tryon_persons_expires ON tryon_persons(expires_at);
 """
 
 
@@ -545,15 +529,10 @@ def init_db() -> None:
             if "last_alerted_at" not in existing_alert_cols:
                 conn.execute("ALTER TABLE price_alerts ADD COLUMN last_alerted_at TEXT")
 
-            # Check/add Try-On additive columns (Phase 2)
-            cur_deals_tryon = conn.execute("PRAGMA table_info(deals)")
-            existing_deal_tryon_cols = {row["name"] for row in cur_deals_tryon.fetchall()}
-            if "garment_category" not in existing_deal_tryon_cols:
-                conn.execute("ALTER TABLE deals ADD COLUMN garment_category TEXT")
 
-            cur_offers_tryon = conn.execute("PRAGMA table_info(offers)")
-            existing_offer_tryon_cols = {row["name"] for row in cur_offers_tryon.fetchall()}
-            if "image_url" not in existing_offer_tryon_cols:
+            cur_offers_img = conn.execute("PRAGMA table_info(offers)")
+            existing_offer_img_cols = {row["name"] for row in cur_offers_img.fetchall()}
+            if "image_url" not in existing_offer_img_cols:
                 conn.execute("ALTER TABLE offers ADD COLUMN image_url TEXT")
 
             conn.execute("CREATE INDEX IF NOT EXISTS idx_deals_category ON deals(category)")
@@ -573,12 +552,173 @@ def init_db() -> None:
             conn.execute("CREATE INDEX IF NOT EXISTS idx_watchlist_lookup ON watchlist(session_id, product_id)")
             conn.execute("CREATE INDEX IF NOT EXISTS idx_tracked_user_variant ON tracked_products(user_id, variant_key)")
             conn.execute("CREATE INDEX IF NOT EXISTS idx_tracked_priority ON tracked_products(priority)")
+
+            conn.execute("""
+            CREATE TABLE IF NOT EXISTS price_daily (
+                variant_key TEXT NOT NULL,
+                store_id TEXT NOT NULL,
+                day TEXT NOT NULL,
+                obs_count INTEGER DEFAULT 1,
+                sum_price REAL NOT NULL,
+                min_price REAL NOT NULL,
+                max_price REAL NOT NULL,
+                last_price REAL NOT NULL,
+                min_mrp REAL,
+                max_mrp REAL,
+                last_mrp REAL,
+                first_observed_at TEXT NOT NULL,
+                last_observed_at TEXT NOT NULL,
+                PRIMARY KEY (variant_key, store_id, day)
+            )
+            """)
+            conn.execute("CREATE INDEX IF NOT EXISTS idx_price_daily_variant_day ON price_daily(variant_key, day)")
+
+            conn.execute("""
+            CREATE TABLE IF NOT EXISTS investigations (
+                id TEXT PRIMARY KEY,
+                canonical_url TEXT NOT NULL,
+                store_id TEXT NOT NULL,
+                status TEXT NOT NULL,
+                stage TEXT NOT NULL,
+                stages_json TEXT,
+                result_json TEXT,
+                error TEXT,
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL,
+                finished_at TEXT
+            )
+            """)
+            conn.execute("CREATE INDEX IF NOT EXISTS idx_investigations_canonical_url ON investigations(canonical_url, created_at DESC)")
+
+            _backfill_price_daily(conn)
+            _cleanup_investigations(conn)
+
             conn.commit()
 
         finally:
             conn.close()
     # Auto-purge stale mock/test URLs on every startup
     purge_mock_urls()
+
+
+def get_scheduler_day(ts: str | datetime) -> str:
+    """Format an observation timestamp to YYYY-MM-DD in settings.scheduler_timezone."""
+    from .config import settings
+    tz_str = getattr(settings, "scheduler_timezone", "Asia/Kolkata")
+    try:
+        import zoneinfo
+        tz = zoneinfo.ZoneInfo(tz_str)
+    except Exception:
+        tz = timezone.utc
+    if isinstance(ts, str):
+        try:
+            dt = datetime.fromisoformat(ts)
+        except Exception:
+            return ts[:10]
+    else:
+        dt = ts
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=timezone.utc)
+    return dt.astimezone(tz).strftime("%Y-%m-%d")
+
+
+def _backfill_price_daily(conn: sqlite3.Connection) -> None:
+    """Idempotently populate price_daily from price_history if price_daily is empty."""
+    try:
+        cur = conn.execute("SELECT COUNT(*) as c FROM price_daily")
+        row = cur.fetchone()
+        if row and row["c"] > 0:
+            return
+
+        hist_cur = conn.execute("SELECT COUNT(*) as c FROM price_history")
+        h_row = hist_cur.fetchone()
+        if not h_row or h_row["c"] == 0:
+            return
+
+        logger.info("[DB] Running idempotent price_daily backfill from price_history...")
+        cur_obs = conn.execute(
+            "SELECT variant_key, store_id, price, mrp, observed_at FROM price_history ORDER BY observed_at ASC"
+        )
+        all_obs = cur_obs.fetchall()
+
+        daily_groups: dict[tuple[str, str, str], dict] = {}
+        for r in all_obs:
+            v_key = r["variant_key"]
+            s_id = r["store_id"]
+            p = float(r["price"])
+            m = float(r["mrp"]) if r["mrp"] is not None else None
+            obs_at = r["observed_at"]
+            day = get_scheduler_day(obs_at)
+
+            key = (v_key, s_id, day)
+            if key not in daily_groups:
+                daily_groups[key] = {
+                    "variant_key": v_key,
+                    "store_id": s_id,
+                    "day": day,
+                    "obs_count": 1,
+                    "sum_price": p,
+                    "min_price": p,
+                    "max_price": p,
+                    "last_price": p,
+                    "min_mrp": m,
+                    "max_mrp": m,
+                    "last_mrp": m,
+                    "first_observed_at": obs_at,
+                    "last_observed_at": obs_at,
+                }
+            else:
+                g = daily_groups[key]
+                g["obs_count"] += 1
+                g["sum_price"] += p
+                g["min_price"] = min(g["min_price"], p)
+                g["max_price"] = max(g["max_price"], p)
+                g["last_price"] = p
+                if m is not None:
+                    g["min_mrp"] = min(g["min_mrp"], m) if g["min_mrp"] is not None else m
+                    g["max_mrp"] = max(g["max_mrp"], m) if g["max_mrp"] is not None else m
+                    g["last_mrp"] = m
+                g["last_observed_at"] = obs_at
+
+        batch = [
+            (
+                g["variant_key"], g["store_id"], g["day"], g["obs_count"],
+                g["sum_price"], g["min_price"], g["max_price"], g["last_price"],
+                g["min_mrp"], g["max_mrp"], g["last_mrp"],
+                g["first_observed_at"], g["last_observed_at"]
+            )
+            for g in daily_groups.values()
+        ]
+
+        if batch:
+            conn.executemany(
+                """
+                INSERT OR REPLACE INTO price_daily (
+                    variant_key, store_id, day, obs_count, sum_price, min_price, max_price, last_price,
+                    min_mrp, max_mrp, last_mrp, first_observed_at, last_observed_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                batch
+            )
+            logger.info("[DB] Backfilled %d daily records into price_daily.", len(batch))
+    except Exception as e:
+        logger.warning("[DB] price_daily backfill notice: %s", e)
+
+
+def _cleanup_investigations(conn: sqlite3.Connection) -> None:
+    """Mark stale running investigations as failed, and purge investigations older than 7 days."""
+    try:
+        now_dt = datetime.now(timezone.utc)
+        five_min_ago = (now_dt - timedelta(minutes=5)).isoformat()
+        seven_days_ago = (now_dt - timedelta(days=7)).isoformat()
+
+        conn.execute(
+            "UPDATE investigations SET status = 'failed', error = 'Process terminated unexpectedly', updated_at = ? WHERE status = 'running' AND created_at < ?",
+            (now_dt.isoformat(), five_min_ago)
+        )
+        conn.execute("DELETE FROM investigations WHERE created_at < ?", (seven_days_ago,))
+    except Exception as e:
+        logger.debug("[DB] Investigation cleanup notice: %s", e)
 
 
 def record_price_observation(
@@ -593,7 +733,10 @@ def record_price_observation(
     with _lock:
         conn = get_conn()
         try:
-            iso_ts = observed_at.isoformat()
+            if isinstance(observed_at, str):
+                iso_ts = observed_at
+            else:
+                iso_ts = observed_at.isoformat()
             conn.execute(
                 """
                 INSERT INTO price_history (
@@ -601,6 +744,179 @@ def record_price_observation(
                 ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (variant_key, store_id, price, mrp, iso_ts, variant_key, iso_ts, availability, seller_name),
+            )
+
+            # Maintain price_daily in the same transaction
+            day = get_scheduler_day(observed_at)
+            conn.execute(
+                """
+                INSERT INTO price_daily (
+                    variant_key, store_id, day, obs_count, sum_price, min_price, max_price, last_price,
+                    min_mrp, max_mrp, last_mrp, first_observed_at, last_observed_at
+                ) VALUES (?, ?, ?, 1, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(variant_key, store_id, day) DO UPDATE SET
+                    obs_count = obs_count + 1,
+                    sum_price = sum_price + excluded.sum_price,
+                    min_price = MIN(min_price, excluded.min_price),
+                    max_price = MAX(max_price, excluded.max_price),
+                    last_price = excluded.last_price,
+                    min_mrp = CASE 
+                        WHEN excluded.min_mrp IS NOT NULL AND min_mrp IS NOT NULL THEN MIN(min_mrp, excluded.min_mrp)
+                        WHEN excluded.min_mrp IS NOT NULL THEN excluded.min_mrp
+                        ELSE min_mrp
+                    END,
+                    max_mrp = CASE 
+                        WHEN excluded.max_mrp IS NOT NULL AND max_mrp IS NOT NULL THEN MAX(max_mrp, excluded.max_mrp)
+                        WHEN excluded.max_mrp IS NOT NULL THEN excluded.max_mrp
+                        ELSE max_mrp
+                    END,
+                    last_mrp = CASE 
+                        WHEN excluded.last_mrp IS NOT NULL THEN excluded.last_mrp 
+                        ELSE last_mrp 
+                    END,
+                    last_observed_at = excluded.last_observed_at
+                """,
+                (variant_key, store_id, day, price, price, price, price, mrp, mrp, mrp, iso_ts, iso_ts),
+            )
+            conn.commit()
+        finally:
+            conn.close()
+
+
+def get_daily_series(
+    variant_key: str, store_id: Optional[str] = None, days: int = 180, now: Optional[datetime] = None
+) -> List[sqlite3.Row]:
+    """Retrieve day-aggregated price_daily records, ordered by day ASC."""
+    now = now or datetime.now(timezone.utc)
+    from .config import settings
+    tz_str = getattr(settings, "scheduler_timezone", "Asia/Kolkata")
+    try:
+        import zoneinfo
+        tz = zoneinfo.ZoneInfo(tz_str)
+    except Exception:
+        tz = timezone.utc
+    cutoff_day = (now.astimezone(tz) - timedelta(days=days)).strftime("%Y-%m-%d")
+
+    with _lock:
+        conn = get_conn()
+        try:
+            if store_id:
+                cur = conn.execute(
+                    """
+                    SELECT variant_key, store_id, day, obs_count, sum_price, min_price, max_price, last_price,
+                           min_mrp, max_mrp, last_mrp, first_observed_at, last_observed_at,
+                           (sum_price / obs_count) as daily_avg
+                    FROM price_daily
+                    WHERE variant_key = ? AND store_id = ? AND day >= ?
+                    ORDER BY day ASC
+                    """,
+                    (variant_key, store_id, cutoff_day),
+                )
+            else:
+                cur = conn.execute(
+                    """
+                    SELECT variant_key, store_id, day, obs_count, sum_price, min_price, max_price, last_price,
+                           min_mrp, max_mrp, last_mrp, first_observed_at, last_observed_at,
+                           (sum_price / obs_count) as daily_avg
+                    FROM price_daily
+                    WHERE variant_key = ? AND day >= ?
+                    ORDER BY day ASC
+                    """,
+                    (variant_key, cutoff_day),
+                )
+            return cur.fetchall()
+        finally:
+            conn.close()
+
+
+def create_investigation(
+    canonical_url: str,
+    store_id: str,
+    investigation_id: Optional[str] = None,
+    stages_json: Optional[str] = None,
+) -> str:
+    inv_id = investigation_id or uuid.uuid4().hex
+    now_iso = datetime.now(timezone.utc).isoformat()
+    with _lock:
+        conn = get_conn()
+        try:
+            conn.execute(
+                """
+                INSERT INTO investigations (
+                    id, canonical_url, store_id, status, stage, stages_json, result_json, error, created_at, updated_at
+                ) VALUES (?, ?, ?, 'running', 'detected', ?, NULL, NULL, ?, ?)
+                """,
+                (inv_id, canonical_url, store_id, stages_json or "[]", now_iso, now_iso),
+            )
+            conn.commit()
+            return inv_id
+        finally:
+            conn.close()
+
+
+def get_investigation(investigation_id: str) -> Optional[dict]:
+    with _lock:
+        conn = get_conn()
+        try:
+            cur = conn.execute("SELECT * FROM investigations WHERE id = ?", (investigation_id,))
+            row = cur.fetchone()
+            return dict(row) if row else None
+        finally:
+            conn.close()
+
+
+def get_investigation_by_canonical_url(canonical_url: str) -> Optional[dict]:
+    with _lock:
+        conn = get_conn()
+        try:
+            cur = conn.execute(
+                "SELECT * FROM investigations WHERE canonical_url = ? ORDER BY created_at DESC LIMIT 1",
+                (canonical_url,),
+            )
+            row = cur.fetchone()
+            return dict(row) if row else None
+        finally:
+            conn.close()
+
+
+def update_investigation(
+    investigation_id: str,
+    status: Optional[str] = None,
+    stage: Optional[str] = None,
+    stages_json: Optional[str] = None,
+    result_json: Optional[str] = None,
+    error: Optional[str] = None,
+    finished: bool = False,
+) -> None:
+    now_iso = datetime.now(timezone.utc).isoformat()
+    fields = ["updated_at = ?"]
+    params = [now_iso]
+    if status is not None:
+        fields.append("status = ?")
+        params.append(status)
+    if stage is not None:
+        fields.append("stage = ?")
+        params.append(stage)
+    if stages_json is not None:
+        fields.append("stages_json = ?")
+        params.append(stages_json)
+    if result_json is not None:
+        fields.append("result_json = ?")
+        params.append(result_json)
+    if error is not None:
+        fields.append("error = ?")
+        params.append(error)
+    if finished:
+        fields.append("finished_at = ?")
+        params.append(now_iso)
+    params.append(investigation_id)
+
+    with _lock:
+        conn = get_conn()
+        try:
+            conn.execute(
+                f"UPDATE investigations SET {', '.join(fields)} WHERE id = ?",
+                tuple(params),
             )
             conn.commit()
         finally:
@@ -2652,219 +2968,6 @@ def batch_persist_search_results(
                                 o["offer_id"],
                             ),
                         )
-        finally:
-            conn.close()
-
-
-# ==============================================================================
-# Virtual Try-On Persistence Helpers (Phase 2)
-# ==============================================================================
-
-def save_tryon_job(job_dict: dict) -> None:
-    with _lock:
-        conn = get_conn()
-        try:
-            conn.execute(
-                """
-                INSERT INTO tryon_jobs (
-                    id, session_id, cache_key, person_id, garment_id,
-                    category, provider, status, error_code, error_message,
-                    progress_pct, result_url, result_hash, cost_units,
-                    created_at, updated_at, completed_at, expires_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                ON CONFLICT(id) DO UPDATE SET
-                    status=excluded.status,
-                    error_code=excluded.error_code,
-                    error_message=excluded.error_message,
-                    progress_pct=excluded.progress_pct,
-                    result_url=excluded.result_url,
-                    result_hash=excluded.result_hash,
-                    updated_at=excluded.updated_at,
-                    completed_at=excluded.completed_at,
-                    expires_at=excluded.expires_at
-                """,
-                (
-                    job_dict["id"],
-                    job_dict.get("session_id", "default"),
-                    job_dict["cache_key"],
-                    job_dict.get("person_id"),
-                    job_dict.get("garment_id"),
-                    job_dict.get("category", "tops"),
-                    job_dict.get("provider", "fashn"),
-                    job_dict.get("status", "queued"),
-                    job_dict.get("error_code"),
-                    job_dict.get("error_message"),
-                    job_dict.get("progress_pct", 0),
-                    job_dict.get("result_url"),
-                    job_dict.get("result_hash"),
-                    job_dict.get("cost_units", 1.0),
-                    job_dict["created_at"],
-                    job_dict["updated_at"],
-                    job_dict.get("completed_at"),
-                    job_dict.get("expires_at"),
-                ),
-            )
-            conn.commit()
-        finally:
-            conn.close()
-
-
-def update_tryon_job(job_id: str, updates: dict) -> None:
-    if not updates:
-        return
-    with _lock:
-        conn = get_conn()
-        try:
-            fields = []
-            vals = []
-            for k, v in updates.items():
-                fields.append(f"{k} = ?")
-                vals.append(v)
-            vals.append(job_id)
-            query = f"UPDATE tryon_jobs SET {', '.join(fields)} WHERE id = ?"
-            conn.execute(query, tuple(vals))
-            conn.commit()
-        finally:
-            conn.close()
-
-
-def get_tryon_job(job_id: str) -> Optional[dict]:
-    with _lock:
-        conn = get_conn()
-        try:
-            cur = conn.execute("SELECT * FROM tryon_jobs WHERE id = ?", (job_id,))
-            row = cur.fetchone()
-            return dict(row) if row else None
-        finally:
-            conn.close()
-
-
-def get_tryon_job_by_cache_key(cache_key: str) -> Optional[dict]:
-    with _lock:
-        conn = get_conn()
-        try:
-            cur = conn.execute(
-                "SELECT * FROM tryon_jobs WHERE cache_key = ? AND status = 'done' ORDER BY created_at DESC LIMIT 1",
-                (cache_key,),
-            )
-            row = cur.fetchone()
-            return dict(row) if row else None
-        finally:
-            conn.close()
-
-
-def save_tryon_garment(garment_dict: dict) -> None:
-    with _lock:
-        conn = get_conn()
-        try:
-            conn.execute(
-                """
-                INSERT OR REPLACE INTO tryon_garments (
-                    id, garment_hash, category, source_url, deal_id,
-                    variant_key, affiliate_url, image_path, width, height,
-                    colors, created_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                """,
-                (
-                    garment_dict["id"],
-                    garment_dict["garment_hash"],
-                    garment_dict.get("category", "tops"),
-                    garment_dict.get("source_url"),
-                    garment_dict.get("deal_id"),
-                    garment_dict.get("variant_key"),
-                    garment_dict.get("affiliate_url"),
-                    garment_dict["image_path"],
-                    garment_dict.get("width"),
-                    garment_dict.get("height"),
-                    garment_dict.get("colors"),
-                    garment_dict["created_at"],
-                ),
-            )
-            conn.commit()
-        finally:
-            conn.close()
-
-
-def get_tryon_garment(garment_id: str) -> Optional[dict]:
-    with _lock:
-        conn = get_conn()
-        try:
-            cur = conn.execute("SELECT * FROM tryon_garments WHERE id = ?", (garment_id,))
-            row = cur.fetchone()
-            return dict(row) if row else None
-        finally:
-            conn.close()
-
-
-def get_tryon_garment_by_hash(garment_hash: str) -> Optional[dict]:
-    with _lock:
-        conn = get_conn()
-        try:
-            cur = conn.execute(
-                "SELECT * FROM tryon_garments WHERE garment_hash = ? ORDER BY created_at DESC LIMIT 1",
-                (garment_hash,),
-            )
-            row = cur.fetchone()
-            return dict(row) if row else None
-        finally:
-            conn.close()
-
-
-def save_tryon_person(
-    person_id: str,
-    session_id: str,
-    person_hash: str,
-    image_path: str,
-    width: int,
-    height: int,
-    created_at: str,
-    expires_at: str,
-) -> None:
-    with _lock:
-        conn = get_conn()
-        try:
-            conn.execute(
-                """
-                INSERT OR REPLACE INTO tryon_persons (
-                    id, session_id, person_hash, image_path, width, height, created_at, expires_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-                """,
-                (person_id, session_id, person_hash, image_path, width, height, created_at, expires_at),
-            )
-            conn.commit()
-        finally:
-            conn.close()
-
-
-def get_tryon_person(person_id: str) -> Optional[dict]:
-    with _lock:
-        conn = get_conn()
-        try:
-            cur = conn.execute("SELECT * FROM tryon_persons WHERE id = ?", (person_id,))
-            row = cur.fetchone()
-            return dict(row) if row else None
-        finally:
-            conn.close()
-
-
-def delete_tryon_person(person_id: str) -> bool:
-    with _lock:
-        conn = get_conn()
-        try:
-            cur = conn.execute("DELETE FROM tryon_persons WHERE id = ?", (person_id,))
-            conn.commit()
-            return cur.rowcount > 0
-        finally:
-            conn.close()
-
-
-def get_expired_tryon_persons() -> List[dict]:
-    now_iso = datetime.now(timezone.utc).isoformat()
-    with _lock:
-        conn = get_conn()
-        try:
-            cur = conn.execute("SELECT * FROM tryon_persons WHERE expires_at <= ?", (now_iso,))
-            return [dict(r) for r in cur.fetchall()]
         finally:
             conn.close()
 

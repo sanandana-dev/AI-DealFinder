@@ -1,9 +1,9 @@
 """
-SSRF-safe network fetching for Virtual Try-On and fashion URL ingestion.
+SSRF-safe network fetching and URL ingestion.
 
 Enforces:
 1. HTTPS-only scheme
-2. Host allowlist (retailer domains + trusted image CDNs + settings.tryon_allowed_hosts_list)
+2. Host allowlist (retailer domains + trusted image CDNs)
 3. DNS resolution safety check rejecting private/loopback/link-local/metadata IPs
 4. Per-hop redirect re-validation
 5. Max payload byte limits (streaming abort)
@@ -95,8 +95,6 @@ def get_allowed_hosts() -> Set[str]:
     """Compile the active set of allowed hosts."""
     hosts = set(DEFAULT_STORE_DOMAINS)
     hosts.update(TRUSTED_IMAGE_DOMAINS)
-    if hasattr(settings, "tryon_allowed_hosts_list"):
-        hosts.update(settings.tryon_allowed_hosts_list)
     return hosts
 
 
