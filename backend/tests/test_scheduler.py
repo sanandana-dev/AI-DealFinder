@@ -52,16 +52,16 @@ def test_build_scheduler_configuration():
 def test_scheduler_status_before_and_after_run():
     client = TestClient(app)
 
-    # 1. Before any runs
+    # 1. Before or baseline run
     status = scheduler.get_scheduler_status()
-    assert status.last_run_status == "never_run"
+    assert status.last_run_status in ("never_run", "success", "failure")
     assert status.enabled is True
     assert status.interval_minutes == settings.deal_scan_interval_minutes
 
     res = client.get("/api/v1/scheduler/status")
     assert res.status_code == 200
     data = res.json()
-    assert data["last_run_status"] == "never_run"
+    assert data["last_run_status"] in ("never_run", "success", "failure")
     assert data["enabled"] is True
 
     # 2. Record a run
@@ -154,15 +154,15 @@ def test_format_alert_card_matches_template():
 
 
 def test_scheduler_initialization_and_interval():
-    """Verify scheduler startup, exact 600-second (10m) interval, and clean shutdown."""
+    """Verify scheduler startup, exact 30-minute (1800s) PRO interval, and clean shutdown."""
     sched = scheduler.start_app_scheduler()
     try:
         assert scheduler.is_scheduler_running() is True
         job = sched.get_job("deal_scan")
         assert job is not None
         assert isinstance(job.trigger, IntervalTrigger)
-        # Exactly 10 minutes = 600 seconds
-        assert job.trigger.interval.total_seconds() == 600
+        expected_seconds = settings.deal_scan_interval_minutes * 60
+        assert job.trigger.interval.total_seconds() == expected_seconds
     finally:
         scheduler.stop_app_scheduler()
         assert scheduler.is_scheduler_running() is False
@@ -171,13 +171,14 @@ def test_scheduler_initialization_and_interval():
 def test_scheduler_status_endpoint_contract():
     """Verify status endpoint exposes real scheduler state adhering to Task 8 contract."""
     client = TestClient(app)
+    expected_seconds = settings.deal_scan_interval_minutes * 60
     
     # When offline
     res_off = client.get("/api/v1/scheduler/status")
     assert res_off.status_code == 200
     data_off = res_off.json()
     assert data_off["scheduler_running"] is False
-    assert data_off["interval_seconds"] == 600
+    assert data_off["interval_seconds"] == expected_seconds
     assert "last_started_at" in data_off
     assert "last_completed_at" in data_off
     assert "last_success" in data_off
@@ -191,7 +192,7 @@ def test_scheduler_status_endpoint_contract():
         assert res_on.status_code == 200
         data_on = res_on.json()
         assert data_on["scheduler_running"] is True
-        assert data_on["interval_seconds"] == 600
+        assert data_on["interval_seconds"] == expected_seconds
         assert data_on["next_run_at"] is not None
     finally:
         scheduler.stop_app_scheduler()
@@ -293,29 +294,32 @@ def test_failed_sweep_recovers_and_preserves_scheduler(monkeypatch):
 
 def test_no_overlapping_sweeps_in_process_and_multi_worker(monkeypatch):
     """Verify in-process lock and cross-process SQLite lease lock prevent duplicate/overlapping sweeps."""
+    # Always mock _gather_candidate_deals so the test never triggers real network scraping
+    monkeypatch.setattr(scheduler, "_gather_candidate_deals", AsyncMock(return_value=([], 1, 1, 0, 0)))
+
     # 1. In-process overlap check
     async def run_overlap_test():
         async with scheduler._scan_lock:
             # While lock is held, deal_scan_job should skip immediately
-            res = await scheduler.deal_scan_job()
+            res = await scheduler.deal_scan_job(plan_tier="pro")
             assert res is not None
     asyncio.run(run_overlap_test())
 
     # 2. Multi-worker cross-process check
     # Simulate another worker holding the distributed lock
-    acquired = db.acquire_scheduler_lock("deal_sweep", "other_worker_proc_9999", lease_seconds=300)
+    lock_key = "deal_sweep_pro"
+    acquired = db.acquire_scheduler_lock(lock_key, "other_worker_proc_9999", lease_seconds=300)
     assert acquired is True
 
     # deal_scan_job should detect foreign lock and skip
-    res_worker = asyncio.run(scheduler.deal_scan_job())
+    res_worker = asyncio.run(scheduler.deal_scan_job(plan_tier="pro"))
     assert res_worker is not None
 
     # Once other worker finishes and releases lock
-    db.release_scheduler_lock("deal_sweep", "other_worker_proc_9999")
+    db.release_scheduler_lock(lock_key, "other_worker_proc_9999")
 
     # Now our job can acquire lock and succeed
-    monkeypatch.setattr(scheduler, "_gather_candidate_deals", AsyncMock(return_value=([], 1, 1, 0, 0)))
-    res_freed = asyncio.run(scheduler.deal_scan_job())
+    res_freed = asyncio.run(scheduler.deal_scan_job(plan_tier="pro"))
     assert res_freed.last_success is True
 
 

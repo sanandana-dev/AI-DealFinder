@@ -54,7 +54,7 @@ def test_app_startup_without_telegram_token(monkeypatch):
         job = sched.get_job("deal_scan")
         assert job is not None
         # Job can be retrieved and executed without error
-        assert list(job.args) == [None]
+        assert list(job.args) == [None, "pro"]
 
 
 @pytest.mark.asyncio

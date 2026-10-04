@@ -95,3 +95,29 @@ def test_login_and_protected_me_endpoint():
     # Protected route with missing header
     no_auth = client.get("/api/v1/auth/me")
     assert no_auth.status_code == 401
+
+
+def test_auth_bypass_in_development(monkeypatch):
+    """Verify that when auth_required is disabled for development, endpoints are accessible without login."""
+    from app.config import settings
+    monkeypatch.setattr(settings, "auth_required", False)
+    monkeypatch.setattr(settings, "app_env", "development")
+
+    # 1. /api/v1/auth/me succeeds without header
+    me_res = client.get("/api/v1/auth/me")
+    assert me_res.status_code == 200
+    assert me_res.json()["email"] == "tester@dealfinder.local"
+
+    # 2. /api/v1/track/mine succeeds without header
+    mine_res = client.get("/api/v1/track/mine")
+    assert mine_res.status_code == 200
+    assert "tracked" in mine_res.json()
+
+    # 3. /api/v1/track succeeds without header
+    track_res = client.post(
+        "/api/v1/track",
+        json={"variant_key": "apple|iphone 16|128gb|none|black|none", "target_price": 69999.0},
+    )
+    assert track_res.status_code == 200
+    assert track_res.json()["status"] == "tracked"
+

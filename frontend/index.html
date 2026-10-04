@@ -35,10 +35,10 @@
         <li><a href="#dashboard" class="nav-link active">Home</a></li>
         <li><a href="#section-categories" class="nav-link">Categories</a></li>
         <li><a href="#section-deals" class="nav-link">Top Deals</a></li>
-        <li><a href="#/ask" class="nav-link" id="nav-link-ask">🧠 Ask DealFinder</a></li>
-        <li><a href="#section-deal-radar" class="nav-link">Deal Radar</a></li>
-        <li><a href="javascript:void(0)" onclick="openWatchlistModal()" class="nav-link">Watchlist</a></li>
-        <li><a href="#/compare" class="nav-link">Compare</a></li>
+        <li><a href="#/ask-dealfinder" class="nav-link" id="nav-link-ask">🧠 Ask DealFinder</a></li>
+        <li><a href="#section-deal-radar" class="nav-link" id="nav-link-radar">Deal Radar</a></li>
+        <li><a href="javascript:void(0)" onclick="openWatchlistModal()" class="nav-link" id="nav-link-watchlist">Watchlist</a></li>
+        <li><a href="#/compare" class="nav-link" id="nav-link-compare">Compare</a></li>
       </nav>
 
       <!-- Right Action Items -->
@@ -50,8 +50,8 @@
         </div>
 
         <!-- Compare Item Counter -->
-        <button onclick="window.location.hash='#/compare'" class="btn-ghost-nav" title="Compare Selected Products">
-          ⚖️ <span id="compare-count-badge" style="font-weight: 800; color: var(--brand-orange); margin-left: 2px; font-variant-numeric: tabular-nums;">0</span>
+        <button onclick="navigateToCompareView()" class="btn-ghost-nav" id="header-btn-compare" title="Compare Selected Products">
+          <span id="header-compare-icon">⚖️</span> <span id="compare-count-badge" style="font-weight: 800; color: var(--brand-orange); margin-left: 2px; font-variant-numeric: tabular-nums;">0</span>
         </button>
 
         <!-- Auth Action Buttons (Dynamic) -->
@@ -98,16 +98,6 @@
               </span>
             </div>
 
-            <!-- Mode Switch Tabs -->
-            <div class="search-mode-tabs">
-              <button type="button" id="tab-mode-search" class="search-mode-btn active" onclick="setSearchMode('search')">
-                <span>🔍</span> Instant Search
-              </button>
-              <button type="button" id="tab-mode-ask" class="search-mode-btn" onclick="setSearchMode('ask')">
-                <span>🧠</span> Ask DealFinder <span class="ai-badge-chip">AI Assistant</span>
-              </button>
-            </div>
-
             <!-- Large Search Input Bar -->
             <div class="hero-search-wrap">
               <form id="hero-search-form" class="hero-search-box" onsubmit="handleHeroSearchSubmit(event);">
@@ -131,13 +121,6 @@
               <button type="button" class="suggestion-tag" onclick="triggerSearch('Gaming Laptop under 60000')">Gaming Laptop</button>
               <button type="button" class="suggestion-tag" onclick="triggerSearch('Sony WH-1000XM5')">Sony WH-1000XM5</button>
               <button type="button" class="suggestion-tag" onclick="triggerSearch('Mechanical Keyboard')">Mechanical Keyboard</button>
-            </div>
-
-            <div id="hero-suggestions-ask" class="hero-suggestions" style="display: none;">
-              <span>Ask AI:</span>
-              <button type="button" class="suggestion-tag ai-tag" onclick="triggerAskDealFinder('Find me a gaming laptop under ₹60,000 with 16GB RAM and a dedicated GPU')">Gaming laptop under 60k (16GB RAM, GPU)</button>
-              <button type="button" class="suggestion-tag ai-tag" onclick="triggerAskDealFinder('Find the best phone under ₹30,000 with a good camera and battery')">Best phone under 30k (camera + battery)</button>
-              <button type="button" class="suggestion-tag ai-tag" onclick="triggerAskDealFinder('I need a laptop for coding and AI/ML under ₹70,000')">Laptop for coding & AI/ML under 70k</button>
             </div>
           </div>
 
@@ -342,7 +325,7 @@
 
           <!-- Secondary In-Page Search Bar -->
           <div style="margin-top: 16px; max-width: 580px;">
-            <form id="category-search-form" class="hero-search-box" style="box-shadow: var(--shadow-subtle);" onsubmit="event.preventDefault();">
+            <form id="category-search-form" class="hero-search-box" style="box-shadow: var(--shadow-subtle);" onsubmit="handleCategorySearchSubmit(event);">
               <span class="hero-search-icon">🔍</span>
               <input 
                 type="text" 
@@ -352,7 +335,7 @@
                 autocomplete="off"
               />
               <button type="button" id="category-cancel-search-btn" class="cancel-search-btn" style="display: none;" onclick="cancelActiveSearch()">✕ Cancel</button>
-              <button type="submit" class="hero-search-btn">Search</button>
+              <button type="submit" id="category-search-submit-btn" class="hero-search-btn">Search</button>
             </form>
           </div>
         </div>
@@ -434,21 +417,450 @@
         </button>
       </div>
 
-      <!-- Ask Hero Banner -->
-      <div class="ask-header-card">
-        <div class="ask-header-content">
-          <div class="ask-header-badge">🧠 DealFinder AI Shopping Assistant</div>
-          <h1 id="ask-header-query" class="ask-header-title">"Find me a gaming laptop under ₹60,000"</h1>
-          <p class="ask-header-desc">
-            Natural-language requirements parsed, cross-referenced with live store scrapers, and analyzed for authentic value.
+      <!-- ================================================================
+           FULL-PAGE ASK DEALFINDER PRODUCT EXPERIENCE
+           ================================================================ -->
+
+      <!-- 1. Hero Section -->
+      <section class="ask-fullpage-hero">
+        <div class="ask-hero-inner">
+          <div class="ask-hero-badge">✨ Meet Ask DealFinder</div>
+          <h1 class="ask-hero-headline">Your AI shopping assistant that helps you decide what to buy, where to buy it, and when to buy it.</h1>
+          <p class="ask-hero-subtext">
+            Tell DealFinder what you're looking for in natural language. It can search, compare, analyze deals, understand your budget, find alternatives, and help you decide whether to buy now or wait.
           </p>
-          <div class="ask-header-meta">
-            <span id="ask-badge-status" class="ask-meta-pill pill-green">Live Scraper Verified</span>
-            <span id="ask-badge-count" class="ask-meta-pill">0 deals matched</span>
-            <span id="ask-badge-provider" class="ask-meta-pill pill-purple">AI Powered</span>
+
+          <!-- Dedicated Search Form -->
+          <div class="ask-hero-input-wrap">
+            <form id="ask-page-search-form" class="ask-page-search-box" onsubmit="handleAskPageSearchSubmit(event);">
+              <span class="ask-input-icon">🧠</span>
+              <input 
+                type="text" 
+                id="ask-page-search-input" 
+                class="ask-page-search-input" 
+                placeholder="Tell DealFinder what you need (e.g. 'I need a gaming laptop under ₹60,000 for college and gaming')..." 
+                autocomplete="off"
+              />
+              <button type="submit" id="ask-page-submit-btn" class="ask-page-submit-btn">Start Asking →</button>
+            </form>
+          </div>
+
+          <!-- Hero CTAs -->
+          <div class="ask-hero-actions">
+            <button type="button" onclick="focusAskInput()" class="btn-hero-primary">Start Asking</button>
+            <a href="#ask-capabilities-section" class="btn-hero-secondary">Explore Features ↓</a>
+          </div>
+
+          <!-- Trust Badges -->
+          <div class="ask-trust-badges">
+            <span class="trust-badge-item">🏬 Live Multi-Store Sweeps</span>
+            <span class="trust-badge-item">⚖️ Real Price History Auditing</span>
+            <span class="trust-badge-item">⏳ Empiric Buy vs Wait Guidance</span>
+            <span class="trust-badge-item">🛡️ 100% Unbiased Algorithm</span>
           </div>
         </div>
-      </div>
+      </section>
+
+      <!-- 2. What Can I Ask Section -->
+      <section class="ask-page-section ask-questions-section">
+        <div class="section-title-wrap text-center">
+          <div class="pill-badge-mini">PROMPT INSPIRATION</div>
+          <h2 class="ask-section-heading">What Can I Ask?</h2>
+          <p class="ask-section-desc">Click any real-world shopping question below to see how DealFinder extracts specs, scans stores, and scores authentic value.</p>
+        </div>
+
+        <div class="ask-chips-grid">
+          <button type="button" class="ask-prompt-card" onclick="triggerAskPagePrompt('Find the best phone under ₹30,000 for photography')">
+            <span class="prompt-card-icon">📱</span>
+            <span class="prompt-card-text">"Find the best phone under ₹30,000 for photography"</span>
+            <span class="prompt-card-arrow">→</span>
+          </button>
+          <button type="button" class="ask-prompt-card" onclick="triggerAskPagePrompt('Find a gaming laptop under ₹60,000')">
+            <span class="prompt-card-icon">💻</span>
+            <span class="prompt-card-text">"Find a gaming laptop under ₹60,000"</span>
+            <span class="prompt-card-arrow">→</span>
+          </button>
+          <button type="button" class="ask-prompt-card" onclick="triggerAskPagePrompt('Is this ₹45,999 laptop actually a good deal?')">
+            <span class="prompt-card-icon">⚖️</span>
+            <span class="prompt-card-text">"Is this ₹45,999 laptop actually a good deal?"</span>
+            <span class="prompt-card-arrow">→</span>
+          </button>
+          <button type="button" class="ask-prompt-card" onclick="triggerAskPagePrompt('Compare these two phones')">
+            <span class="prompt-card-icon">🔄</span>
+            <span class="prompt-card-text">"Compare these two phones"</span>
+            <span class="prompt-card-arrow">→</span>
+          </button>
+          <button type="button" class="ask-prompt-card" onclick="triggerAskPagePrompt('Find a similar product under ₹20,000')">
+            <span class="prompt-card-icon">⚡</span>
+            <span class="prompt-card-text">"Find a similar product under ₹20,000"</span>
+            <span class="prompt-card-arrow">→</span>
+          </button>
+          <button type="button" class="ask-prompt-card" onclick="triggerAskPagePrompt('Where can I get this product cheaper?')">
+            <span class="prompt-card-icon">🏬</span>
+            <span class="prompt-card-text">"Where can I get this product cheaper?"</span>
+            <span class="prompt-card-arrow">→</span>
+          </button>
+          <button type="button" class="ask-prompt-card" onclick="triggerAskPagePrompt('Should I buy this now or wait?')">
+            <span class="prompt-card-icon">⏳</span>
+            <span class="prompt-card-text">"Should I buy this now or wait?"</span>
+            <span class="prompt-card-arrow">→</span>
+          </button>
+          <button type="button" class="ask-prompt-card" onclick="triggerAskPagePrompt('Find running shoes under ₹2,000')">
+            <span class="prompt-card-icon">👟</span>
+            <span class="prompt-card-text">"Find running shoes under ₹2,000"</span>
+            <span class="prompt-card-arrow">→</span>
+          </button>
+          <button type="button" class="ask-prompt-card" onclick="triggerAskPagePrompt('Find a shirt for boys aged 9–10 under ₹500')">
+            <span class="prompt-card-icon">👕</span>
+            <span class="prompt-card-text">"Find a shirt for boys aged 9–10 under ₹500"</span>
+            <span class="prompt-card-arrow">→</span>
+          </button>
+        </div>
+      </section>
+
+      <!-- 3. What Ask DealFinder Can Do Section (9 Feature Cards) -->
+      <section id="ask-capabilities-section" class="ask-page-section">
+        <div class="section-title-wrap text-center">
+          <div class="pill-badge-mini">CAPABILITIES</div>
+          <h2 class="ask-section-heading">What Ask DealFinder Can Do</h2>
+          <p class="ask-section-desc">Not just another search box. A comprehensive AI shopping co-pilot designed to protect your wallet and eliminate buyer's remorse.</p>
+        </div>
+
+        <div class="ask-capabilities-grid">
+          
+          <!-- FEATURE 1: Find What You Need -->
+          <div class="capability-card">
+            <div class="capability-header">
+              <div class="capability-icon-wrap">🎯</div>
+              <span class="capability-plan-badge badge-free">Free & Pro</span>
+            </div>
+            <h3 class="capability-title">Find What You Need</h3>
+            <p class="capability-desc">Tell DealFinder what you want in normal language. No complicated search keywords or rigid filters required.</p>
+            <div class="capability-example-box">
+              <div class="example-quote">"I need a gaming laptop under ₹60,000 for college and gaming."</div>
+              <div class="capability-tags-list">
+                <span class="cap-tag">Product category</span>
+                <span class="cap-tag">Budget constraint</span>
+                <span class="cap-tag">Use case</span>
+                <span class="cap-tag">Specs matching</span>
+              </div>
+            </div>
+          </div>
+
+          <!-- FEATURE 2: Compare Stores -->
+          <div class="capability-card">
+            <div class="capability-header">
+              <div class="capability-icon-wrap">🏬</div>
+              <span class="capability-plan-badge badge-pro">🔒 Pro</span>
+            </div>
+            <h3 class="capability-title">Compare Stores</h3>
+            <p class="capability-desc">Find the same or similar products across multiple ecommerce stores and compare real out-of-pocket prices.</p>
+            <div class="capability-example-box">
+              <div class="stores-chip-row">
+                <span class="store-chip-mini">Amazon</span>
+                <span class="store-chip-mini">Flipkart</span>
+                <span class="store-chip-mini">Croma</span>
+                <span class="store-chip-mini">Myntra</span>
+                <span class="store-chip-mini">AJIO</span>
+                <span class="store-chip-mini">Meesho</span>
+              </div>
+              <div class="store-comparison-mini-table">
+                <div class="store-row-mini"><span>Amazon</span><strong>₹34,499</strong><span class="tag-green-mini">Prime Free Delivery</span></div>
+                <div class="store-row-mini"><span>Flipkart</span><strong>₹35,999</strong><span>+ ₹99 Delivery</span></div>
+                <div class="store-row-mini"><span>Croma</span><strong>₹34,990</strong><span>Bank Offer ₹1,500 off</span></div>
+              </div>
+            </div>
+          </div>
+
+          <!-- FEATURE 3: Is This Actually a Good Deal? -->
+          <div class="capability-card">
+            <div class="capability-header">
+              <div class="capability-icon-wrap">⚖️</div>
+              <span class="capability-plan-badge badge-pro">🔒 Pro</span>
+            </div>
+            <h3 class="capability-title">Is This Actually a Good Deal?</h3>
+            <p class="capability-desc">Don't trust the discount percentage blindly. DealFinder analyzes available price data to determine whether the current price represents a meaningful deal.</p>
+            <div class="capability-example-box">
+              <div class="discount-audit-widget">
+                <div class="audit-item">
+                  <div class="audit-label">Advertised Discount</div>
+                  <div class="audit-value audit-fake">50% OFF</div>
+                </div>
+                <div class="audit-arrow">vs</div>
+                <div class="audit-item">
+                  <div class="audit-label">Actual Price Advantage</div>
+                  <div class="audit-value audit-real">+2.4%</div>
+                </div>
+              </div>
+              <div class="audit-summary-note">
+                ⚠️ Store claims 50% discount against inflated MRP. Current price is only 2.4% below typical 90-day selling price.
+              </div>
+            </div>
+          </div>
+
+          <!-- FEATURE 4: Buy Now or Wait? -->
+          <div class="capability-card">
+            <div class="capability-header">
+              <div class="capability-icon-wrap">⏳</div>
+              <span class="capability-plan-badge badge-pro">🔒 Pro</span>
+            </div>
+            <h3 class="capability-title">Buy Now or Wait?</h3>
+            <p class="capability-desc">Understand whether the current price looks attractive compared with available historical price information.</p>
+            <div class="capability-example-box">
+              <div class="price-cycle-grid">
+                <div class="cycle-stat"><span>Current Price</span><strong>₹34,999</strong></div>
+                <div class="cycle-stat"><span>Recent Low</span><strong>₹31,999</strong></div>
+                <div class="cycle-stat"><span>Typical Price</span><strong>₹36,500</strong></div>
+              </div>
+              <div class="cycle-verdict-banner verdict-wait-banner">
+                <span class="verdict-emoji">⏳</span>
+                <div>
+                  <strong>Consider Waiting</strong>
+                  <div style="font-size: 11px; opacity: 0.85;">Expected price drop within 2–3 weeks based on recurring festive cycles.</div>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <!-- FEATURE 5: Find Better Alternatives -->
+          <div class="capability-card">
+            <div class="capability-header">
+              <div class="capability-icon-wrap">⚡</div>
+              <span class="capability-plan-badge badge-pro">🔒 Pro</span>
+            </div>
+            <h3 class="capability-title">Find Better Alternatives</h3>
+            <p class="capability-desc">Can't find the right product within your budget? Ask DealFinder to find similar products that match your requirements.</p>
+            <div class="capability-example-box">
+              <div class="example-quote">"I want this phone but it's ₹45,000. Find similar phones below ₹30,000."</div>
+              <div class="alternative-pill-box">
+                <div class="alt-pill-item">
+                  <span class="alt-name">Motorola Edge 50 Fusion</span>
+                  <span class="alt-price">₹22,999</span>
+                  <span class="alt-save">Matches 144Hz OLED & Sony Sensor</span>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <!-- FEATURE 6: Compare Products -->
+          <div class="capability-card">
+            <div class="capability-header">
+              <div class="capability-icon-wrap">📑</div>
+              <span class="capability-plan-badge badge-pro">🔒 Pro</span>
+            </div>
+            <h3 class="capability-title">Compare Products</h3>
+            <p class="capability-desc">Ask DealFinder to compare products based on the things that matter to you, such as performance, display, battery, and value.</p>
+            <div class="capability-example-box">
+              <div class="example-quote">"Compare these 3 laptops for coding."</div>
+              <div class="compare-spec-pills">
+                <span>CPU / Chipset</span>
+                <span>RAM & Speed</span>
+                <span>SSD Storage</span>
+                <span>Display & Nits</span>
+                <span>Battery Wh</span>
+                <span>Warranty</span>
+              </div>
+            </div>
+          </div>
+
+          <!-- FEATURE 7: Understand Reviews -->
+          <div class="capability-card">
+            <div class="capability-header">
+              <div class="capability-icon-wrap">⭐</div>
+              <span class="capability-plan-badge badge-pro">🔒 Pro</span>
+            </div>
+            <h3 class="capability-title">Understand Reviews</h3>
+            <p class="capability-desc">Instead of reading hundreds of reviews, get a concise summary of verified buyer positives, complaints, and long-term concerns.</p>
+            <div class="capability-example-box">
+              <div class="reviews-summary-grid">
+                <div class="reviews-col reviews-pos">
+                  <div class="col-head">✓ BUYERS LIKE</div>
+                  <div class="col-item">• Excellent Battery Life (9h+)</div>
+                  <div class="col-item">• Crisp OLED color calibration</div>
+                  <div class="col-item">• Snappy IDE & coding response</div>
+                </div>
+                <div class="reviews-col reviews-neg">
+                  <div class="col-head">⚠ COMMON CONCERNS</div>
+                  <div class="col-item">• Warm temperatures under render</div>
+                  <div class="col-item">• Non-upgradeable soldered RAM</div>
+                  <div class="col-item">• Average 720p webcam</div>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <!-- FEATURE 8: Track a Product -->
+          <div class="capability-card">
+            <div class="capability-header">
+              <div class="capability-icon-wrap">🔔</div>
+              <span class="capability-plan-badge badge-pro">🔒 Pro</span>
+            </div>
+            <h3 class="capability-title">Track a Product</h3>
+            <p class="capability-desc">Ask DealFinder to watch a product and receive immediate alerts on meaningful price drops across all supported stores.</p>
+            <div class="capability-example-box">
+              <div class="track-widget-box">
+                <div class="track-widget-row">
+                  <div><span>Current Price:</span> <strong>₹49,999</strong></div>
+                  <div><span>Target Price:</span> <strong>₹45,000</strong></div>
+                </div>
+                <div class="track-status-pill">
+                  <span class="status-dot"></span> Status: Watching price (30-min sweeps)
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <!-- FEATURE 9: Personalized Shopping -->
+          <div class="capability-card">
+            <div class="capability-header">
+              <div class="capability-icon-wrap">👤</div>
+              <span class="capability-plan-badge badge-ultra">🔒 Ultra</span>
+            </div>
+            <h3 class="capability-title">Personalized Shopping</h3>
+            <p class="capability-desc">DealFinder can use your requirements such as budget, category, and priority trade-offs to make tailored recommendations.</p>
+            <div class="capability-example-box">
+              <div class="profile-spec-row">
+                <div class="profile-chip"><strong>Budget:</strong> ₹30,000</div>
+                <div class="profile-chip"><strong>Category:</strong> Smartphones</div>
+                <div class="profile-chip"><strong>Priority:</strong> Camera + Battery</div>
+              </div>
+              <div style="font-size: 11px; color: var(--text-muted); margin-top: 8px;">
+                Adaptive weighting ranks battery stamina and OIS camera sensors above synthetic gaming benchmarks.
+              </div>
+            </div>
+          </div>
+
+        </div>
+      </section>
+
+      <!-- 4. From Search to Purchase Section -->
+      <section class="ask-page-section ask-journey-section">
+        <div class="section-title-wrap text-center">
+          <div class="pill-badge-mini">THE SHOPPING JOURNEY</div>
+          <h2 class="ask-section-heading">From Search to Purchase</h2>
+          <p class="ask-section-desc">How DealFinder guides you through every step of a confident, verified buying decision.</p>
+        </div>
+
+        <div class="journey-timeline-grid">
+          <div class="journey-step-card">
+            <div class="journey-step-num">1</div>
+            <div class="journey-step-icon">💬</div>
+            <div class="journey-step-title">Tell Us What You Want</div>
+            <p class="journey-step-desc">Type your needs naturally without keyword gymnastics or complex filters.</p>
+          </div>
+          <div class="journey-step-card">
+            <div class="journey-step-num">2</div>
+            <div class="journey-step-icon">🎯</div>
+            <div class="journey-step-title">Understand Requirements</div>
+            <p class="journey-step-desc">AI extracts budget constraints, performance priorities, and use-cases.</p>
+          </div>
+          <div class="journey-step-card">
+            <div class="journey-step-num">3</div>
+            <div class="journey-step-icon">🏬</div>
+            <div class="journey-step-title">Search & Compare</div>
+            <p class="journey-step-desc">Scrapes top retailers in real-time to find identical and similar SKUs.</p>
+          </div>
+          <div class="journey-step-card">
+            <div class="journey-step-num">4</div>
+            <div class="journey-step-icon">⚖️</div>
+            <div class="journey-step-title">Analyze Price & Deal</div>
+            <p class="journey-step-desc">Audits claimed discounts against actual historical selling floors.</p>
+          </div>
+          <div class="journey-step-card">
+            <div class="journey-step-num">5</div>
+            <div class="journey-step-icon">⚡</div>
+            <div class="journey-step-title">Find Alternatives</div>
+            <p class="journey-step-desc">Uncovers higher-spec models that deliver better value per rupee.</p>
+          </div>
+          <div class="journey-step-card">
+            <div class="journey-step-num">6</div>
+            <div class="journey-step-icon">⏳</div>
+            <div class="journey-step-title">Help You Decide</div>
+            <p class="journey-step-desc">Provides definitive Buy Now vs Wait guidance based on price cycles.</p>
+          </div>
+          <div class="journey-step-card">
+            <div class="journey-step-num">7</div>
+            <div class="journey-step-icon">🔔</div>
+            <div class="journey-step-title">Track the Product</div>
+            <p class="journey-step-desc">Monitors price drops 24/7 so you never miss a verified discount window.</p>
+          </div>
+        </div>
+      </section>
+
+      <!-- 5. Real Examples Section -->
+      <section class="ask-page-section ask-examples-section">
+        <div class="section-title-wrap text-center">
+          <div class="pill-badge-mini">REAL-WORLD DEMONSTRATION</div>
+          <h2 class="ask-section-heading">See How It Works in Real Conversations</h2>
+          <p class="ask-section-desc">Experience how natural language turns into actionable deal intelligence and multi-store verification.</p>
+        </div>
+
+        <div class="conversation-showcase-card">
+          <!-- User message -->
+          <div class="chat-bubble-user">
+            <div class="bubble-avatar">👤</div>
+            <div class="bubble-content">
+              <div class="bubble-sender">You asked:</div>
+              <div class="bubble-text">"I need a laptop under ₹60,000 for college and coding with at least 16GB RAM."</div>
+            </div>
+          </div>
+
+          <!-- Assistant response -->
+          <div class="chat-bubble-ai">
+            <div class="bubble-avatar ai-avatar">🧠</div>
+            <div class="bubble-content">
+              <div class="bubble-sender">DealFinder AI Assistant:</div>
+              <div class="bubble-text">
+                <p>I parsed your requirements and analyzed 14 current retail listings across Amazon, Flipkart, and Croma.</p>
+                
+                <!-- Extracted requirements preview -->
+                <div class="chat-req-pills">
+                  <span class="req-chip">💰 Budget: ≤ ₹60,000</span>
+                  <span class="req-chip">🎯 Use: College & Coding</span>
+                  <span class="req-chip">⚡ RAM: ≥ 16GB</span>
+                </div>
+
+                <!-- Best Match Product Card Mockup -->
+                <div class="chat-product-preview">
+                  <div class="preview-badge">🏆 TOP RECOMMENDATION</div>
+                  <div class="preview-title">Acer Swift Go 14 (OLED, Intel Core Ultra 5, 16GB LPDDR5X, 512GB SSD)</div>
+                  <div class="preview-meta">
+                    <span class="preview-price">₹57,990</span>
+                    <span class="preview-mrp">₹69,990</span>
+                    <span class="preview-verdict">⚡ BUY NOW — Best Price in 60 Days</span>
+                  </div>
+                  <div class="preview-why">
+                    <strong>Why it matches:</strong> 16GB fast LPDDR5X RAM handles VS Code, Docker, and multi-tab browser dev smoothly. The 2.8K 90Hz OLED display reduces eye fatigue during late-night coding sessions.
+                  </div>
+                  <div class="preview-tradeoff">
+                    <strong>Trade-off:</strong> Memory is soldered (not upgradeable), but 16GB is more than sufficient for your full-stack college curriculum.
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- ================================================================
+           6. INTERACTIVE ASSISTANT WORKSPACE (LIVE RESULTS & PROGRESS)
+           ================================================================ -->
+      <div id="ask-workspace" class="ask-workspace-container">
+        <!-- Ask Hero Banner (Active during query) -->
+        <div id="ask-header-card" class="ask-header-card" style="display: none;">
+          <div class="ask-header-content">
+            <div class="ask-header-badge">🧠 DealFinder AI Shopping Assistant</div>
+            <h1 id="ask-header-query" class="ask-header-title">"Find me a gaming laptop under ₹60,000"</h1>
+            <p class="ask-header-desc">
+              Natural-language requirements parsed, cross-referenced with live store scrapers, and analyzed for authentic value.
+            </p>
+            <div class="ask-header-meta">
+              <span id="ask-badge-status" class="ask-meta-pill pill-green">Live Scraper Verified</span>
+              <span id="ask-badge-count" class="ask-meta-pill">0 deals matched</span>
+              <span id="ask-badge-provider" class="ask-meta-pill pill-purple">AI Powered</span>
+            </div>
+          </div>
+        </div>
 
       <!-- Animated Progress Stepper -->
       <div id="ask-loading-container" class="ask-loading-wrapper" style="display: none;">
@@ -489,7 +901,7 @@
               <span style="font-size: 20px;">🧠</span>
               <h3 class="ask-ai-title">DealFinder AI Analysis & Trade-Offs</h3>
             </div>
-            <span id="ask-ai-provider-pill" class="ai-provider-pill">OpenAI / Gemini</span>
+            <span id="ask-ai-provider-pill" class="ai-provider-pill">AI Shopping Assistant</span>
           </div>
 
           <div id="ask-ai-summary" class="ask-ai-summary-text"></div>
@@ -612,8 +1024,22 @@
           </div>
         </div>
 
+      </div><!-- end ask-results-container -->
+    </div><!-- end ask-workspace -->
+
+    <!-- 7. Bottom CTA Section -->
+    <section class="ask-page-section ask-bottom-cta">
+      <div class="bottom-cta-inner">
+        <div class="bottom-cta-icon">🧠</div>
+        <h2 class="bottom-cta-title">Ready to Shop Smarter?</h2>
+        <p class="bottom-cta-desc">Stop overpaying and guessing discounts. Let DealFinder AI analyze prices across top stores before you spend a single rupee.</p>
+        <div class="bottom-cta-actions">
+          <button type="button" onclick="focusAskInput()" class="btn-hero-primary">Start Asking Now</button>
+          <button type="button" onclick="navigateToDashboard()" class="btn-hero-secondary">Back to Search</button>
+        </div>
       </div>
-    </div>
+    </section>
+  </div>
 
     <!-- ====================================================================
          VIEW 6: DEAL INVESTIGATION VIEW (Phase 11)
@@ -682,7 +1108,7 @@
   <div id="modal-auth" class="modal-overlay" onclick="if(event.target === this) closeAuthModal()">
     <div class="modal-dialog" style="max-width: 440px;">
       <div class="modal-header">
-        <h3 class="modal-title">DealFinder Account</h3>
+        <h3 class="modal-title">Welcome to DealFinder</h3>
         <button class="modal-close-btn" onclick="closeAuthModal()">×</button>
       </div>
 
@@ -694,20 +1120,129 @@
       <form onsubmit="event.preventDefault(); handleAuthSubmit();">
         <div class="auth-form-group">
           <label class="auth-form-label">Email Address</label>
-          <input type="email" id="auth-input-email" class="auth-form-input" placeholder="you@example.com" required />
+          <input type="email" id="auth-input-email" class="auth-form-input" placeholder="you@example.com (or select demo account below)" required />
         </div>
 
-        <div class="auth-form-group">
-          <label class="auth-form-label">Password</label>
-          <input type="password" id="auth-input-password" class="auth-form-input" placeholder="••••••••" required />
+        <div class="auth-form-group" id="auth-password-group">
+          <label class="auth-form-label">Password <span style="font-size: 10px; color: var(--text-dim); font-weight: normal;">(Not required for demo accounts)</span></label>
+          <input type="password" id="auth-input-password" class="auth-form-input" placeholder="••••••••" />
         </div>
 
         <div id="auth-error-msg" style="color: #dc2626; font-size: 12px; margin-bottom: 12px; font-weight: 600;"></div>
 
         <button type="submit" id="btn-auth-submit" class="btn-auth-submit" data-mode="login">
-          Log In to DealFinder
+          Continue
         </button>
       </form>
+
+      <!-- Testing & Evaluation Demo Accounts -->
+      <div class="demo-accounts-box">
+        <div class="demo-accounts-title">Quick Demo Login (No Password Required)</div>
+        <div class="demo-account-list">
+          <button type="button" class="demo-account-chip" onclick="quickLoginDemo('free@gmail.com')">
+            <span class="demo-chip-label"><span class="plan-badge plan-badge-free">FREE</span> Basic Shopping</span>
+            <span class="demo-chip-email">free@gmail.com</span>
+          </button>
+          <button type="button" class="demo-account-chip" onclick="quickLoginDemo('pro@gmail.com')">
+            <span class="demo-chip-label"><span class="plan-badge plan-badge-pro">PRO</span> AI & Compare</span>
+            <span class="demo-chip-email">pro@gmail.com</span>
+          </button>
+          <button type="button" class="demo-account-chip" onclick="quickLoginDemo('ultra@gmail.com')">
+            <span class="demo-chip-label"><span class="plan-badge plan-badge-ultra">ULTRA</span> Full Power</span>
+            <span class="demo-chip-email">ultra@gmail.com</span>
+          </button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Plan Upgrade & Tier Overview Modal -->
+  <div id="modal-plan-upgrade" class="modal-overlay" onclick="if(event.target === this) closePlanUpgradeModal()">
+    <div class="modal-dialog" style="max-width: 660px;">
+      <div class="modal-header">
+        <h3 class="modal-title" id="plan-upgrade-modal-title">✨ DealFinder Plans & Access</h3>
+        <button class="modal-close-btn" onclick="closePlanUpgradeModal()">×</button>
+      </div>
+
+      <!-- Locked Feature Callout (Visible when Free user clicks locked feature) -->
+      <div id="plan-upgrade-locked-banner" class="upgrade-locked-callout" style="display: none;">
+        <div class="upgrade-callout-header">
+          <span class="upgrade-callout-icon">🔒</span>
+          <div>
+            <div id="locked-feature-title" class="upgrade-callout-title">Premium Feature</div>
+            <div id="locked-feature-subtitle" class="upgrade-callout-subtitle">This feature is available on Pro and Ultra plans.</div>
+          </div>
+        </div>
+        <div class="upgrade-callout-benefits-title">Upgrade your plan to unlock:</div>
+        <div class="upgrade-callout-benefits-grid">
+          <div class="upgrade-benefit-item">✓ Price History</div>
+          <div class="upgrade-benefit-item">✓ AI Deal Score</div>
+          <div class="upgrade-benefit-item">✓ Price Prediction</div>
+          <div class="upgrade-benefit-item">✓ Deal Alerts</div>
+          <div class="upgrade-benefit-item">✓ Advanced AI features</div>
+          <div class="upgrade-benefit-item">✓ Product Comparison</div>
+        </div>
+      </div>
+
+      <div id="plan-upgrade-intro" style="font-size: 13px; color: var(--text-muted); margin-bottom: 14px; line-height: 1.5;">
+        Upgrade to Pro or Ultra to unlock the AI Shopping Assistant, side-by-side Product Face-Off, Price Drop Watchlists, and 30-minute real-time deal sweeps.
+      </div>
+      <div class="plans-comparison-grid">
+        <!-- FREE PLAN -->
+        <div class="plan-column-card" id="card-plan-free">
+          <div class="plan-column-header">
+            <div class="plan-column-title"><span class="plan-badge plan-badge-free">FREE</span></div>
+            <div class="plan-column-price">Always Free</div>
+          </div>
+          <ul class="plan-feature-bullets">
+            <li>✓ Deal Finder & Search</li>
+            <li>✓ Product Browsing & Details</li>
+            <li>✓ 24-Hour Scheduled Updates</li>
+            <li class="locked">✕ 30-min Deal Updates</li>
+            <li class="locked">✕ AI Shopping Assistant</li>
+            <li class="locked">✕ Compare Face-Off</li>
+            <li class="locked">✕ Price Drop Watchlist</li>
+          </ul>
+          <button type="button" id="btn-select-free" class="btn-ghost-nav" style="width: 100%; font-size: 12px;" onclick="quickLoginDemo('free@gmail.com'); closePlanUpgradeModal();">Select Free</button>
+        </div>
+
+        <!-- PRO PLAN -->
+        <div class="plan-column-card" id="card-plan-pro">
+          <div class="plan-column-header">
+            <div class="plan-column-title"><span class="plan-badge plan-badge-pro">PRO</span></div>
+            <div class="plan-column-price">Recommended</div>
+          </div>
+          <ul class="plan-feature-bullets">
+            <li>✓ Everything in Free</li>
+            <li>✓ <strong>30-Minute Real-Time Sweeps</strong></li>
+            <li>✓ <strong>AI Shopping Assistant</strong></li>
+            <li>✓ <strong>Side-by-Side Compare</strong></li>
+            <li>✓ <strong>Price Drop Watchlist</strong></li>
+          </ul>
+          <button type="button" id="btn-select-pro" class="btn-primary-nav" style="width: 100%; font-size: 12px;" onclick="quickLoginDemo('pro@gmail.com'); closePlanUpgradeModal();">Upgrade to Pro Demo</button>
+        </div>
+
+        <!-- ULTRA PLAN -->
+        <div class="plan-column-card" id="card-plan-ultra">
+          <div class="plan-column-header">
+            <div class="plan-column-title"><span class="plan-badge plan-badge-ultra">ULTRA</span></div>
+            <div class="plan-column-price">Power Shopper</div>
+          </div>
+          <ul class="plan-feature-bullets">
+            <li>✓ Everything in Pro</li>
+            <li>✓ Priority Scanning Cadence</li>
+            <li>✓ Deep Market Intelligence</li>
+            <li>✓ Future Ultra Exclusives</li>
+          </ul>
+          <button type="button" id="btn-select-ultra" class="btn-ghost-nav" style="width: 100%; font-size: 12px; border-color: rgba(245, 158, 11, 0.5); color: #d97706;" onclick="quickLoginDemo('ultra@gmail.com'); closePlanUpgradeModal();">Upgrade to Ultra Demo</button>
+        </div>
+      </div>
+
+      <!-- Action Footer -->
+      <div class="upgrade-modal-footer">
+        <button type="button" class="btn-ghost-nav" onclick="closePlanUpgradeModal()" id="btn-modal-maybe-later">Maybe Later</button>
+        <button type="button" class="btn-primary-nav" onclick="quickLoginDemo('pro@gmail.com'); closePlanUpgradeModal();" id="btn-modal-upgrade-action">Upgrade Plan</button>
+      </div>
     </div>
   </div>
 
@@ -722,7 +1257,7 @@
         <div style="display: flex; align-items: center; justify-content: space-between; padding: 12px 16px; background: var(--bg-surface); border-radius: 8px; margin-bottom: 16px; border: 1px solid var(--border-light);">
           <div>
             <div style="font-size: 12px; color: var(--text-dim); text-transform: uppercase; font-weight: 700;">Scanner Architecture</div>
-            <div id="scanner-state-label" style="font-weight: 800; font-size: 15px; color: var(--text-main); margin-top: 2px;">🟢 Scheduler Running (10m Cycle)</div>
+            <div id="scanner-state-label" style="font-weight: 800; font-size: 15px; color: var(--text-main); margin-top: 2px;">🟢 PRO (30m) • FREE (24h)</div>
           </div>
           <div style="text-align: right;">
             <div style="font-size: 11px; color: var(--text-dim);">Next Automatic Sweep</div>
@@ -732,20 +1267,20 @@
 
         <div style="display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; margin-bottom: 16px;">
           <div style="background: var(--bg-surface); padding: 10px; border-radius: 6px; text-align: center; border: 1px solid var(--border-light);">
-            <div style="font-size: 10px; color: var(--text-dim); font-weight: 700;">STORES CHECKED</div>
+            <div style="font-size: 10px; color: var(--text-dim); font-weight: 700;">PRODUCTS CHECKED</div>
             <div id="scanner-stat-checked" style="font-size: 16px; font-weight: 800; color: var(--text-main); margin-top: 2px;">0</div>
           </div>
           <div style="background: var(--bg-surface); padding: 10px; border-radius: 6px; text-align: center; border: 1px solid var(--border-light);">
-            <div style="font-size: 10px; color: var(--text-dim); font-weight: 700;">DEALS FOUND</div>
+            <div style="font-size: 10px; color: var(--text-dim); font-weight: 700;">PRICES UPDATED</div>
+            <div id="scanner-stat-updated" style="font-size: 16px; font-weight: 800; color: var(--brand-orange); margin-top: 2px;">0</div>
+          </div>
+          <div style="background: var(--bg-surface); padding: 10px; border-radius: 6px; text-align: center; border: 1px solid var(--border-light);">
+            <div style="font-size: 10px; color: var(--text-dim); font-weight: 700;">NEW DEALS</div>
             <div id="scanner-stat-deals" style="font-size: 16px; font-weight: 800; color: #10b981; margin-top: 2px;">0</div>
           </div>
           <div style="background: var(--bg-surface); padding: 10px; border-radius: 6px; text-align: center; border: 1px solid var(--border-light);">
-            <div style="font-size: 10px; color: var(--text-dim); font-weight: 700;">QUALIFIED</div>
-            <div id="scanner-stat-qualified" style="font-size: 16px; font-weight: 800; color: var(--brand-orange); margin-top: 2px;">0</div>
-          </div>
-          <div style="background: var(--bg-surface); padding: 10px; border-radius: 6px; text-align: center; border: 1px solid var(--border-light);">
-            <div style="font-size: 10px; color: var(--text-dim); font-weight: 700;">ALERTS SENT</div>
-            <div id="scanner-stat-alerts" style="font-size: 16px; font-weight: 800; color: #6366f1; margin-top: 2px;">0</div>
+            <div style="font-size: 10px; color: var(--text-dim); font-weight: 700;">STATUS</div>
+            <div id="scanner-stat-alerts" style="font-size: 14px; font-weight: 800; color: #10b981; margin-top: 4px;">✓ Healthy</div>
           </div>
         </div>
 
@@ -886,6 +1421,37 @@
       </div>
     </div>
   </footer>
+
+  <!-- ====================================================================
+       PERSISTENT COMPARE BOTTOM BAR
+       ==================================================================== -->
+  <div id="compare-bottom-bar" class="compare-bottom-dock" style="display: none;">
+    <div class="container compare-dock-inner">
+      <div class="compare-dock-left">
+        <div class="compare-dock-heading">
+          <span class="compare-dock-icon">⚖️</span>
+          <div>
+            <strong id="compare-dock-title">Compare Products</strong>
+            <span id="compare-dock-count" class="compare-dock-badge">0 selected</span>
+          </div>
+        </div>
+        <p id="compare-dock-hint" class="compare-dock-hint">Select at least 2 products to compare (up to 4)</p>
+      </div>
+
+      <div id="compare-dock-chips" class="compare-dock-chips">
+        <!-- Injected dynamically via renderBottomCompareBar in app.js -->
+      </div>
+
+      <div class="compare-dock-actions">
+        <button id="btn-compare-now" onclick="navigateToCompareView()" class="btn-primary-nav" disabled>
+          Compare Now →
+        </button>
+        <button onclick="clearCompareSelection()" class="btn-ghost-nav" style="padding: 6px 12px; font-size: 12px;" title="Clear all selected items">
+          Clear
+        </button>
+      </div>
+    </div>
+  </div>
 
 </body>
 </html>

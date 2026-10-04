@@ -535,6 +535,20 @@ def init_db() -> None:
             if "image_url" not in existing_offer_img_cols:
                 conn.execute("ALTER TABLE offers ADD COLUMN image_url TEXT")
 
+            # Check/add columns to scheduler_runs (Observability for 3-tier plans)
+            cur_sched = conn.execute("PRAGMA table_info(scheduler_runs)")
+            existing_sched_cols = {row["name"] for row in cur_sched.fetchall()}
+            sched_cols_to_add = [
+                ("plan_tier", "TEXT DEFAULT 'pro'"),
+                ("products_checked", "INTEGER DEFAULT 0"),
+                ("prices_updated", "INTEGER DEFAULT 0"),
+                ("new_deals", "INTEGER DEFAULT 0"),
+                ("failures", "INTEGER DEFAULT 0"),
+            ]
+            for col_name, col_type in sched_cols_to_add:
+                if col_name not in existing_sched_cols:
+                    conn.execute(f"ALTER TABLE scheduler_runs ADD COLUMN {col_name} {col_type}")
+
             conn.execute("CREATE INDEX IF NOT EXISTS idx_deals_category ON deals(category)")
             conn.execute("CREATE INDEX IF NOT EXISTS idx_deals_category_subcat ON deals(primary_category, subcategory)")
             conn.execute("CREATE INDEX IF NOT EXISTS idx_products_category_subcat ON products(primary_category, subcategory)")
@@ -589,6 +603,69 @@ def init_db() -> None:
             )
             """)
             conn.execute("CREATE INDEX IF NOT EXISTS idx_investigations_canonical_url ON investigations(canonical_url, created_at DESC)")
+
+            # Check/add columns to users (Phase 3.1 & AI Gateway Plan system)
+            cur_u = conn.execute("PRAGMA table_info(users)")
+            existing_u_cols = {row["name"] for row in cur_u.fetchall()}
+            if "plan" not in existing_u_cols:
+                conn.execute("ALTER TABLE users ADD COLUMN plan TEXT DEFAULT 'free'")
+
+            # AI Gateway Tables (Step 7, 8, 9)
+            conn.execute("""
+            CREATE TABLE IF NOT EXISTS ai_usage (
+                user_id TEXT NOT NULL,
+                day TEXT NOT NULL,
+                count INTEGER NOT NULL DEFAULT 0,
+                PRIMARY KEY (user_id, day)
+            )
+            """)
+
+            conn.execute("""
+            CREATE TABLE IF NOT EXISTS ai_request_log (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                timestamp TEXT NOT NULL,
+                user_id TEXT,
+                plan TEXT,
+                route TEXT,
+                provider TEXT,
+                status TEXT,
+                latency_ms INTEGER DEFAULT 0,
+                queue_wait_ms INTEGER DEFAULT 0,
+                cache_hit INTEGER DEFAULT 0,
+                fallback_count INTEGER DEFAULT 0,
+                error_class TEXT
+            )
+            """)
+            conn.execute("CREATE INDEX IF NOT EXISTS idx_ai_req_log_user_time ON ai_request_log(user_id, timestamp)")
+            conn.execute("CREATE INDEX IF NOT EXISTS idx_ai_req_log_time ON ai_request_log(timestamp DESC)")
+
+            conn.execute("""
+            CREATE TABLE IF NOT EXISTS ai_cache (
+                cache_key TEXT PRIMARY KEY,
+                data_snapshot_token TEXT,
+                response_json TEXT NOT NULL,
+                cached_at TEXT NOT NULL,
+                expires_at TEXT NOT NULL
+            )
+            """)
+            conn.execute("CREATE INDEX IF NOT EXISTS idx_ai_cache_exp ON ai_cache(expires_at)")
+
+            # Seed demo accounts idempotently
+            demo_seed = [
+                ("demo-free-id", "free@gmail.com", "free"),
+                ("demo-pro-id", "pro@gmail.com", "pro"),
+                ("demo-ultra-id", "ultra@gmail.com", "ultra"),
+            ]
+            now_iso = datetime.now(timezone.utc).isoformat()
+            for uid, uemail, utier in demo_seed:
+                conn.execute(
+                    """
+                    INSERT INTO users (user_id, email, password_hash, created_at, tier, plan)
+                    VALUES (?, ?, 'demo_no_password', ?, ?, ?)
+                    ON CONFLICT(email) DO UPDATE SET tier = excluded.tier, plan = excluded.plan
+                    """,
+                    (uid, uemail, now_iso, utier, utier),
+                )
 
             _backfill_price_daily(conn)
             _cleanup_investigations(conn)
@@ -1273,6 +1350,11 @@ def record_scheduler_run(
     qualified_deals: int = 0,
     telegram_sent: int = 0,
     next_run: Optional[str] = None,
+    plan_tier: str = "pro",
+    products_checked: int = 0,
+    prices_updated: int = 0,
+    new_deals: int = 0,
+    failures: int = 0,
 ) -> int:
     now_iso = datetime.now(timezone.utc).isoformat()
     with _lock:
@@ -1283,13 +1365,15 @@ def record_scheduler_run(
                 INSERT INTO scheduler_runs (
                     run_at, next_run, status, stores_checked, stores_successful,
                     stores_failed, stores_rate_limited, deals_found,
-                    qualified_deals, telegram_sent
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    qualified_deals, telegram_sent, plan_tier, products_checked,
+                    prices_updated, new_deals, failures
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     now_iso, next_run, status, stores_checked, stores_successful,
                     stores_failed, stores_rate_limited, deals_found,
-                    qualified_deals, telegram_sent
+                    qualified_deals, telegram_sent, plan_tier, products_checked,
+                    prices_updated, new_deals, failures
                 ),
             )
             conn.commit()
@@ -2970,4 +3054,217 @@ def batch_persist_search_results(
                         )
         finally:
             conn.close()
+
+
+# ==============================================================================
+# AI Gateway Database Helpers (Step 7, 8, 9)
+# ==============================================================================
+
+def increment_ai_usage(user_id: str, day: str) -> int:
+    """Atomic upsert to increment user's daily AI request usage count."""
+    with _lock:
+        conn = get_conn()
+        try:
+            conn.execute(
+                """
+                INSERT INTO ai_usage (user_id, day, count)
+                VALUES (?, ?, 1)
+                ON CONFLICT(user_id, day) DO UPDATE SET count = count + 1
+                """,
+                (user_id, day),
+            )
+            conn.commit()
+            cur = conn.execute("SELECT count FROM ai_usage WHERE user_id = ? AND day = ?", (user_id, day))
+            row = cur.fetchone()
+            return int(row["count"]) if row else 1
+        finally:
+            conn.close()
+
+
+def get_ai_daily_usage(user_id: str, day: str) -> int:
+    """Read the current daily usage count for a user."""
+    with _lock:
+        conn = get_conn()
+        try:
+            cur = conn.execute("SELECT count FROM ai_usage WHERE user_id = ? AND day = ?", (user_id, day))
+            row = cur.fetchone()
+            return int(row["count"]) if row else 0
+        finally:
+            conn.close()
+
+
+def log_ai_request(
+    user_id: str,
+    plan: str,
+    route: str,
+    provider: Optional[str],
+    status: str,
+    latency_ms: int = 0,
+    queue_wait_ms: int = 0,
+    cache_hit: bool = False,
+    fallback_count: int = 0,
+    error_class: Optional[str] = None,
+) -> None:
+    """Log an AI assistant request execution record (never logs prompts or keys)."""
+    now_iso = datetime.now(timezone.utc).isoformat()
+    with _lock:
+        conn = get_conn()
+        try:
+            conn.execute(
+                """
+                INSERT INTO ai_request_log (
+                    timestamp, user_id, plan, route, provider, status,
+                    latency_ms, queue_wait_ms, cache_hit, fallback_count, error_class
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    now_iso, user_id, plan, route, provider or "", status,
+                    latency_ms, queue_wait_ms, 1 if cache_hit else 0, fallback_count, error_class or ""
+                ),
+            )
+            conn.commit()
+        finally:
+            conn.close()
+
+
+def get_ai_metrics_summary() -> dict:
+    """Aggregate observability metrics from the AI request log table."""
+    with _lock:
+        conn = get_conn()
+        try:
+            cur_total = conn.execute("SELECT COUNT(*) as total FROM ai_request_log")
+            total_requests = cur_total.fetchone()["total"]
+
+            cur_status = conn.execute(
+                "SELECT status, COUNT(*) as cnt FROM ai_request_log GROUP BY status"
+            )
+            status_counts = {r["status"]: r["cnt"] for r in cur_status.fetchall()}
+
+            cur_prov = conn.execute(
+                "SELECT provider, COUNT(*) as cnt FROM ai_request_log WHERE provider != '' GROUP BY provider"
+            )
+            provider_counts = {r["provider"]: r["cnt"] for r in cur_prov.fetchall()}
+
+            cur_route = conn.execute(
+                "SELECT route, COUNT(*) as cnt FROM ai_request_log GROUP BY route"
+            )
+            route_counts = {r["route"]: r["cnt"] for r in cur_route.fetchall()}
+
+            cur_cache = conn.execute("SELECT SUM(cache_hit) as hits FROM ai_request_log")
+            cache_hits = cur_cache.fetchone()["hits"] or 0
+
+            cur_fallback = conn.execute("SELECT SUM(fallback_count) as fbs FROM ai_request_log")
+            total_fallbacks = cur_fallback.fetchone()["fbs"] or 0
+
+            # Latencies for successful llm calls
+            cur_lat = conn.execute(
+                "SELECT latency_ms FROM ai_request_log WHERE status = 'success' AND route = 'llm' ORDER BY latency_ms ASC"
+            )
+            latencies = [r["latency_ms"] for r in cur_lat.fetchall()]
+            p50_latency = 0
+            p95_latency = 0
+            if latencies:
+                p50_latency = latencies[int(len(latencies) * 0.5)]
+                p95_latency = latencies[min(int(len(latencies) * 0.95), len(latencies) - 1)]
+
+            cur_plans = conn.execute(
+                "SELECT plan, COUNT(*) as cnt FROM ai_request_log GROUP BY plan"
+            )
+            plan_usage = {r["plan"]: r["cnt"] for r in cur_plans.fetchall()}
+
+            cur_rejected = conn.execute(
+                "SELECT COUNT(*) as cnt FROM ai_request_log WHERE status = 'rejected_free'"
+            )
+            rejected_free = cur_rejected.fetchone()["cnt"] or 0
+
+            return {
+                "total_requests": total_requests,
+                "success_count": status_counts.get("success", 0),
+                "failure_count": status_counts.get("failed", 0) + status_counts.get("unavailable", 0),
+                "rate_limit_count": status_counts.get("rate_limited", 0) + status_counts.get("quota_exceeded", 0),
+                "rejected_free_count": rejected_free,
+                "cache_hits": cache_hits,
+                "total_fallbacks": total_fallbacks,
+                "latency_p50_ms": p50_latency,
+                "latency_p95_ms": p95_latency,
+                "provider_breakdown": provider_counts,
+                "route_breakdown": route_counts,
+                "plan_usage": plan_usage,
+            }
+        finally:
+            conn.close()
+
+
+def get_ai_db_cache(cache_key: str, data_snapshot_token: Optional[str] = None) -> Optional[dict]:
+    """Retrieve unexpired AI response from SQLite cache matching data snapshot if provided."""
+    now_iso = datetime.now(timezone.utc).isoformat()
+    with _lock:
+        conn = get_conn()
+        try:
+            if data_snapshot_token:
+                cur = conn.execute(
+                    """
+                    SELECT response_json FROM ai_cache
+                    WHERE cache_key = ? AND data_snapshot_token = ? AND expires_at > ?
+                    """,
+                    (cache_key, data_snapshot_token, now_iso),
+                )
+            else:
+                cur = conn.execute(
+                    """
+                    SELECT response_json FROM ai_cache
+                    WHERE cache_key = ? AND expires_at > ?
+                    """,
+                    (cache_key, now_iso),
+                )
+            row = cur.fetchone()
+            if row:
+                try:
+                    return json.loads(row["response_json"])
+                except Exception:
+                    return None
+            return None
+        finally:
+            conn.close()
+
+
+def set_ai_db_cache(
+    cache_key: str,
+    data_snapshot_token_or_dict: Any,
+    response_dict_or_ttl: Any = None,
+    ttl_seconds: int = 900,
+) -> None:
+    """Store AI response in SQLite cache with expiry. Flexible parameter ordering."""
+    if isinstance(data_snapshot_token_or_dict, dict):
+        snapshot_token = ""
+        payload_dict = data_snapshot_token_or_dict
+        ttl = int(response_dict_or_ttl) if response_dict_or_ttl is not None else ttl_seconds
+    else:
+        snapshot_token = str(data_snapshot_token_or_dict or "")
+        payload_dict = response_dict_or_ttl if isinstance(response_dict_or_ttl, dict) else {}
+        ttl = ttl_seconds
+
+    now = datetime.now(timezone.utc)
+    now_iso = now.isoformat()
+    exp_iso = (now + timedelta(seconds=ttl)).isoformat()
+    payload = json.dumps(payload_dict)
+    with _lock:
+        conn = get_conn()
+        try:
+            conn.execute(
+                """
+                INSERT INTO ai_cache (cache_key, data_snapshot_token, response_json, cached_at, expires_at)
+                VALUES (?, ?, ?, ?, ?)
+                ON CONFLICT(cache_key) DO UPDATE SET
+                    data_snapshot_token = excluded.data_snapshot_token,
+                    response_json = excluded.response_json,
+                    cached_at = excluded.cached_at,
+                    expires_at = excluded.expires_at
+                """,
+                (cache_key, snapshot_token, payload, now_iso, exp_iso),
+            )
+            conn.commit()
+        finally:
+            conn.close()
+
 

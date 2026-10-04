@@ -83,23 +83,21 @@ class ProviderManager:
     def build_chain_for_role(self, role: str = "fast") -> List[BaseAIProvider]:
         """
         Build an ordered fallback chain tailored to the request role:
-        - "fast" (default for Ask DealFinder): Groq -> NVIDIA -> Gemini -> OpenRouter -> OpenCode
-        - "reasoning": NVIDIA -> Groq -> Gemini -> OpenRouter -> OpenCode
-        - "multimodal": Gemini -> Groq -> NVIDIA -> OpenRouter -> OpenCode
+        Primary Providers: NVIDIA -> Groq -> OpenCode -> OpenRouter (with Gemini safety layer)
         """
-        groq = self.get_groq_provider()
         nvidia = self.get_nvidia_provider()
-        gemini = self.get_gemini_provider()
-        openrouter = self.get_openrouter_provider()
+        groq = self.get_groq_provider()
         opencode = self.get_opencode_provider()
+        openrouter = self.get_openrouter_provider()
+        gemini = self.get_gemini_provider()
 
         chain: List[BaseAIProvider] = []
         if role == "reasoning":
-            chain = [nvidia, groq, gemini, openrouter, opencode]
+            chain = [nvidia, groq, opencode, openrouter, gemini]
         elif role == "multimodal":
-            chain = [gemini, groq, nvidia, openrouter, opencode]
+            chain = [gemini, nvidia, groq, opencode, openrouter]
         else:  # "fast" / general
-            chain = [groq, nvidia, gemini, openrouter, opencode]
+            chain = [groq, nvidia, opencode, openrouter, gemini]
 
         # Only include mock provider if test mode is explicitly enabled
         if getattr(settings, "ai_test_mode", False):

@@ -34,8 +34,8 @@ function resolveInitialApiBase() {
     }
   } catch (_) {}
 
-  // Default fallback for external frontend hosts (e.g. Live Server 5500)
-  return 'http://127.0.0.1:8001/api/v1';
+  // Default fallback for external frontend hosts (e.g. Vite 5173, Live Server 5500)
+  return 'http://127.0.0.1:8000/api/v1';
 }
 
 let API_BASE = resolveInitialApiBase();
@@ -50,10 +50,10 @@ async function autoDiscoverBackend() {
 
   const candidateBases = [
     API_BASE,
-    'http://127.0.0.1:8001/api/v1',
-    'http://localhost:8001/api/v1',
     'http://127.0.0.1:8000/api/v1',
     'http://localhost:8000/api/v1',
+    'http://127.0.0.1:8001/api/v1',
+    'http://localhost:8001/api/v1',
     'http://127.0.0.1:8080/api/v1'
   ];
 
@@ -94,7 +94,7 @@ const AppState = {
   categoryDealsCache: {},
   trendingDeals: [],
   radarEvents: [],
-  selectedForCompare: new Set(),
+  selectedForCompare: new Map(),
   authToken: localStorage.getItem("dealfinder_auth_token") || null,
   currentSearchQuery: null,
   searchAbortController: null,
@@ -282,6 +282,7 @@ document.addEventListener("DOMContentLoaded", () => {
   initSearch();
   initAuthUI();
   loadDashboardData();
+  renderBottomCompareBar();
 
   // Trigger scanner status check promptly (400ms), then continue on a 20-second cycle
   setTimeout(() => {
@@ -341,7 +342,7 @@ function handleRouteChange() {
     }
   } else if (hash.startsWith("#/compare")) {
     showCompareView();
-  } else if (hash.startsWith("#/ask")) {
+  } else if (hash.startsWith("#/ask-dealfinder") || hash.startsWith("#/ask")) {
     const rawQuery = getQueryParamFromHash("q") || "";
     showAskView(rawQuery);
   } else if (hash.startsWith("#/watchlist")) {
@@ -350,6 +351,9 @@ function handleRouteChange() {
   } else {
     showDashboardView();
   }
+
+  renderBottomCompareBar();
+  updateCardCompareButtons();
 }
 
 function hideAllViews() {
@@ -367,6 +371,24 @@ function showInvestigateView(url) {
 
   document.querySelectorAll(".nav-link").forEach(l => l.classList.remove("active"));
   window.scrollTo(0, 0);
+
+  if (!canUseFeature("deal_intelligence")) {
+    const container = document.getElementById("investigate-content-container");
+    if (container) {
+      container.innerHTML = `
+        <div class="locked-feature-card">
+          <div class="locked-icon-badge">🔒</div>
+          <div class="locked-card-title">Deal Intelligence & Investigation is a PRO Feature</div>
+          <p class="locked-card-desc">Deep multi-stage product audits, historical price distribution graphs, and store ladders are available on <strong>Pro</strong> and <strong>Ultra</strong> plans.</p>
+          <div class="locked-card-actions">
+            <button onclick="openPlanUpgradeModal('investigate')" class="btn-primary-nav">Upgrade to Pro</button>
+            <button onclick="navigateToDashboard()" class="btn-ghost-nav">Back to Search</button>
+          </div>
+        </div>
+      `;
+    }
+    return;
+  }
 
   if (url && typeof startInvestigationFlow === "function") {
     startInvestigationFlow(url);
@@ -505,6 +527,24 @@ function showCheckView() {
   hideAllViews();
   const vCheck = document.getElementById("view-check");
   if (vCheck) vCheck.style.display = "block";
+
+  if (!canUseFeature("deal_checker")) {
+    const container = document.getElementById("check-verdict-container");
+    if (container) {
+      container.innerHTML = `
+        <div class="locked-feature-card">
+          <div class="locked-icon-badge">🔒</div>
+          <div class="locked-card-title">Deal Checker is a PRO Feature</div>
+          <p class="locked-card-desc">Single-URL authenticity checks, 90-day price distribution graphs, and empirical recommendations are available on <strong>Pro</strong> and <strong>Ultra</strong> plans.</p>
+          <div class="locked-card-actions">
+            <button onclick="openPlanUpgradeModal('deal_checker')" class="btn-primary-nav">Upgrade to Pro</button>
+            <button onclick="navigateToDashboard()" class="btn-ghost-nav">Back to Search</button>
+          </div>
+        </div>
+      `;
+    }
+    return;
+  }
 }
 
 function showCompareView() {
@@ -527,6 +567,10 @@ function navigateToDashboard() {
 // Ask DealFinder — AI Shopping Assistant UI Controllers
 // ==========================================================================
 function setSearchMode(mode) {
+  if (mode === "ask" && !canUseFeature("ai_assistant")) {
+    openPlanUpgradeModal("ai_assistant");
+    return;
+  }
   AppState.searchMode = mode;
   const tabSearch = document.getElementById("tab-mode-search");
   const tabAsk = document.getElementById("tab-mode-ask");
@@ -580,17 +624,52 @@ function handleHeroSearchSubmit(event) {
     return;
   }
 
-  if (AppState.searchMode === "ask") {
-    triggerAskDealFinder(val);
-  } else {
-    triggerSearch(val);
+  triggerSearch(val);
+}
+
+function handleCategorySearchSubmit(event) {
+  if (event) event.preventDefault();
+  const catInput = document.getElementById("category-search-input");
+  const val = catInput ? catInput.value.trim() : "";
+  if (!val) return;
+
+  if (isProductUrl(val)) {
+    window.location.hash = `#/investigate?url=${encodeURIComponent(val)}`;
+    return;
+  }
+
+  triggerSearch(val);
+}
+
+function handleAskPageSearchSubmit(event) {
+  if (event) event.preventDefault();
+  const input = document.getElementById("ask-page-search-input");
+  const val = input ? input.value.trim() : "";
+  if (!val) return;
+  triggerAskDealFinder(val);
+}
+
+function triggerAskPagePrompt(promptText) {
+  const input = document.getElementById("ask-page-search-input");
+  if (input) input.value = promptText;
+  triggerAskDealFinder(promptText);
+}
+
+function focusAskInput() {
+  const input = document.getElementById("ask-page-search-input");
+  if (input) {
+    input.focus();
+    input.scrollIntoView({ behavior: "smooth", block: "center" });
   }
 }
 
 function triggerAskDealFinder(rawQuery) {
   const query = (rawQuery || "").trim();
-  if (!query) return;
-  const targetHash = `#/ask?q=${encodeURIComponent(query)}`;
+  if (!query) {
+    window.location.hash = "#/ask-dealfinder";
+    return;
+  }
+  const targetHash = `#/ask-dealfinder?q=${encodeURIComponent(query)}`;
   if (window.location.hash === targetHash) {
     showAskView(query);
   } else {
@@ -610,24 +689,36 @@ function showAskView(query) {
 
   const queryEl = document.getElementById("ask-header-query");
   const breadcrumbEl = document.getElementById("ask-breadcrumb-query");
-  if (queryEl) queryEl.textContent = query ? `"${query}"` : "AI Shopping Assistant";
-  if (breadcrumbEl) breadcrumbEl.textContent = query || "Query";
-
-  window.scrollTo(0, 0);
+  const headerCard = document.getElementById("ask-header-card");
+  const askInput = document.getElementById("ask-page-search-input");
 
   if (query && query.trim()) {
-    executeAskDealFinder(query.trim());
+    const trimmed = query.trim();
+    if (queryEl) queryEl.textContent = `"${trimmed}"`;
+    if (breadcrumbEl) breadcrumbEl.textContent = trimmed;
+    if (headerCard) headerCard.style.display = "block";
+    if (askInput) askInput.value = trimmed;
+
+    // Scroll to interactive workspace smoothly if executing query
+    const workspace = document.getElementById("ask-workspace");
+    if (workspace) {
+      setTimeout(() => {
+        workspace.scrollIntoView({ behavior: "smooth", block: "start" });
+      }, 60);
+    }
+
+    executeAskDealFinder(trimmed);
   } else {
+    if (breadcrumbEl) breadcrumbEl.textContent = "AI Shopping Assistant";
+    if (headerCard) headerCard.style.display = "none";
+    if (askInput) askInput.value = "";
+
     const resultsContainer = document.getElementById("ask-results-container");
     const loadingContainer = document.getElementById("ask-loading-container");
     if (loadingContainer) loadingContainer.style.display = "none";
-    if (resultsContainer) {
-      resultsContainer.style.display = "block";
-      const productsGrid = document.getElementById("ask-products-grid");
-      if (productsGrid) {
-        productsGrid.innerHTML = renderEmptyState("Enter your shopping requirements above to get AI recommendations.");
-      }
-    }
+    if (resultsContainer) resultsContainer.style.display = "none";
+
+    window.scrollTo(0, 0);
   }
 }
 
@@ -640,6 +731,30 @@ async function executeAskDealFinder(query, isFollowUp = false) {
   const badgeCount = document.getElementById("ask-badge-count");
   const badgeProvider = document.getElementById("ask-badge-provider");
   const providerPill = document.getElementById("ask-ai-provider-pill");
+
+  if (!canAccess("ai_assistant")) {
+    if (loadingContainer) loadingContainer.style.display = "none";
+    if (resultsContainer) resultsContainer.style.display = "block";
+    const box = document.getElementById("ask-requirements-box");
+    if (box) box.style.display = "none";
+    const aiSec = document.getElementById("ask-ai-section");
+    if (aiSec) aiSec.style.display = "none";
+    if (productsGrid) {
+      productsGrid.innerHTML = `
+        <div class="locked-feature-card">
+          <div class="locked-icon-badge">🧠</div>
+          <div class="locked-card-title">AI Shopping Assistant is a PRO Feature</div>
+          <p class="locked-card-desc">Conversational requirement extraction, budget understanding, trade-off analysis, and intelligent deal advice are available on <strong>Pro</strong> and <strong>Ultra</strong> plans.</p>
+          <div class="locked-card-actions">
+            <button onclick="openPlanUpgradeModal('ai_assistant')" class="btn-primary-nav">Upgrade to Pro</button>
+            <button onclick="quickLoginDemo('pro@gmail.com')" class="btn-ghost-nav">Try Pro Demo (Instant)</button>
+          </div>
+        </div>
+      `;
+    }
+    showFeatureLockedPrompt("ai_assistant");
+    return;
+  }
 
   if (loadingContainer) loadingContainer.style.display = "block";
   if (resultsContainer && !isFollowUp) resultsContainer.style.display = "none";
@@ -671,26 +786,186 @@ async function executeAskDealFinder(query, isFollowUp = false) {
   }, 1100);
 
   try {
-    const payload = { query: query };
-    if (isFollowUp && AppState.askSessionId) {
-      payload.session_id = AppState.askSessionId;
+    let res;
+    let usingNewEndpoint = false;
+
+    // --- Try the new authenticated /ai/assistant endpoint first ---
+    // It enforces plan validation on the backend (DB-authoritative, never client-trusts headers).
+    if (AppState.authToken) {
+      const aiPayload = {
+        query: query,
+        conversation_history: isFollowUp && AppState.aiConversationHistory ? AppState.aiConversationHistory : undefined,
+      };
+      try {
+        res = await fetchWithTimeout(`${API_BASE}/ai/assistant`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(aiPayload),
+        }, 35000);
+        usingNewEndpoint = true;
+      } catch (_newEndpointErr) {
+        // New endpoint unavailable (providers not configured, etc.) — fall back to legacy
+        res = null;
+      }
     }
 
-    const res = await fetchWithTimeout(`${API_BASE}/ask`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(payload),
-    }, 35000);
+    // --- Fall back to legacy /ask endpoint ---
+    if (!res || (usingNewEndpoint && !res.ok && res.status === 404)) {
+      const legacyPayload = { query: query };
+      if (isFollowUp && AppState.askSessionId) {
+        legacyPayload.session_id = AppState.askSessionId;
+      }
+      res = await fetchWithTimeout(`${API_BASE}/ask`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(legacyPayload),
+      }, 35000);
+      usingNewEndpoint = false;
+    }
 
     clearInterval(AppState.askStepperTimer);
     AppState.askStepperTimer = null;
     setStepUI(4);
 
+    if (res.status === 403) {
+      if (loadingContainer) loadingContainer.style.display = "none";
+      if (resultsContainer) resultsContainer.style.display = "block";
+      const box = document.getElementById("ask-requirements-box");
+      if (box) box.style.display = "none";
+      const aiSec = document.getElementById("ask-ai-section");
+      if (aiSec) aiSec.style.display = "none";
+      if (productsGrid) {
+        productsGrid.innerHTML = `
+          <div class="locked-feature-card">
+            <div class="locked-icon-badge">🧠</div>
+            <div class="locked-card-title">AI Shopping Assistant is a PRO Feature</div>
+            <p class="locked-card-desc">Conversational requirement extraction, budget understanding, trade-off analysis, and intelligent deal advice are available on <strong>Pro</strong> and <strong>Ultra</strong> plans.</p>
+            <div class="locked-card-actions">
+              <button onclick="openPlanUpgradeModal('ai_assistant')" class="btn-primary-nav">Upgrade to Pro</button>
+              <button onclick="quickLoginDemo('pro@gmail.com')" class="btn-ghost-nav">Try Pro Demo (Instant)</button>
+            </div>
+          </div>
+        `;
+      }
+      showFeatureLockedPrompt("ai_assistant");
+      return;
+    }
+
+    if (res.status === 503) {
+      if (loadingContainer) loadingContainer.style.display = "none";
+      if (resultsContainer) resultsContainer.style.display = "block";
+      const box = document.getElementById("ask-requirements-box");
+      if (box) box.style.display = "none";
+      const aiSec = document.getElementById("ask-ai-section");
+      if (aiSec) aiSec.style.display = "none";
+
+      let errData = {};
+      try { errData = await res.json(); } catch (_) {}
+      const errMsg = (errData.detail && errData.detail.message) || errData.message || "AI Shopping Assistant is temporarily unavailable. You can still search products normally.";
+      const candidateDeals = (errData.detail && errData.detail.products) || errData.products || [];
+
+      if (productsGrid) {
+        let dealsHtml = "";
+        if (candidateDeals.length > 0) {
+          dealsHtml = `
+            <div style="margin-top: 1.5rem; text-align: left;">
+              <h4 style="font-size: 0.95rem; font-weight: 600; color: #475569; margin-bottom: 0.75rem;">Verified Deals Found For "${escapeHTML(query)}":</h4>
+              <div class="deals-grid">
+                ${candidateDeals.map(p => renderDealCard({
+                  name: p.title || p.name,
+                  price: p.price,
+                  original_price: p.mrp || p.original_price,
+                  discount_percent: p.discount_percent,
+                  store: p.store,
+                  url: p.url,
+                  image_url: p.image || p.image_url,
+                  deal_score: p.deal_score,
+                })).join("")}
+              </div>
+            </div>
+          `;
+        }
+        productsGrid.innerHTML = `
+          <div class="ask-service-unavailable-card" style="background: #fff; border: 1px solid #e2e8f0; border-radius: 12px; padding: 2rem; text-align: center; max-width: 620px; margin: 2rem auto; box-shadow: 0 4px 12px rgba(0,0,0,0.05);">
+            <div style="font-size: 2.2rem; margin-bottom: 0.75rem;">🤖⚠️</div>
+            <h3 style="font-size: 1.2rem; font-weight: 700; color: #1e293b; margin-bottom: 0.5rem;">AI Shopping Assistant is temporarily unavailable</h3>
+            <p style="color: #64748b; font-size: 0.95rem; line-height: 1.5; margin-bottom: 1.25rem;">
+              ${escapeHTML(errMsg)}
+            </p>
+            <div style="display: flex; gap: 0.75rem; justify-content: center; flex-wrap: wrap;">
+              <button onclick="executeAskDealFinder('${escapeHTML(query)}')" class="btn-primary-nav" style="padding: 0.6rem 1.4rem; font-weight: 600;">
+                🔄 Try Again
+              </button>
+              <button onclick="navigateTo('search', { q: '${escapeHTML(query)}' })" class="btn-ghost-nav" style="padding: 0.6rem 1.4rem;">
+                🔍 Search Products Normally
+              </button>
+            </div>
+            ${dealsHtml}
+          </div>
+        `;
+      }
+      return;
+    }
+
     if (!res.ok) {
       throw new Error(`Ask DealFinder failed: HTTP ${res.status}`);
     }
 
-    const data = await res.json();
+    const rawData = await res.json();
+    // Normalize new /ai/assistant endpoint response into legacy format understood by existing renderers
+    let data;
+    if (usingNewEndpoint && rawData.route !== undefined) {
+      // New endpoint shape: { route, llm_used, summary, comparison_notes, products, total_matches, cache_hit, provider_used }
+      // Products from grounding engine shape: { id, title, store, price, mrp, discount_percent, url, image, deal_score }
+      const groundedProducts = (rawData.products || []).map(p => ({
+        name: p.title,
+        brand: "",
+        price: p.price,
+        original_price: p.mrp,
+        discount_percent: p.discount_percent,
+        store: p.store,
+        url: p.url,
+        image_url: p.image,
+        deal_score: p.deal_score,
+        availability: p.availability || "in_stock",
+        scraped_at: "Just now",
+        variant_key: p.url || p.id,
+      }));
+      // Update conversation history for follow-ups
+      if (!AppState.aiConversationHistory) AppState.aiConversationHistory = [];
+      AppState.aiConversationHistory.push({ role: "user", content: query });
+      if (rawData.summary) AppState.aiConversationHistory.push({ role: "assistant", content: rawData.summary });
+      // Keep history bounded to last 8 turns
+      if (AppState.aiConversationHistory.length > 8) {
+        AppState.aiConversationHistory = AppState.aiConversationHistory.slice(-8);
+      }
+
+      data = {
+        summary: rawData.summary || "",
+        ai_status: rawData.llm_used ? "available" : "search",
+        provider_used: rawData.provider_used || (rawData.route === "search" ? "DealFinder Search" : null),
+        model_used: null,
+        products: groundedProducts,
+        total_filtered: rawData.total_matches || groundedProducts.length,
+        best_match: groundedProducts[0] ? { name: groundedProducts[0].name, ...groundedProducts[0] } : null,
+        requirements: null,
+        recommendation: null,
+        buy_now: rawData.comparison_notes ? [rawData.comparison_notes] : [],
+        consider_waiting: [],
+        deal_analysis: groundedProducts[0] ? {
+          current_price: groundedProducts[0].price,
+          historical_price: groundedProducts[0].original_price,
+          discount_percent: groundedProducts[0].discount_percent,
+          deal_score: groundedProducts[0].deal_score,
+          explanation: rawData.summary,
+        } : null,
+        ai_message: rawData.cache_hit ? "Served from cache (no LLM tokens consumed)" : null,
+        cache_hit: rawData.cache_hit,
+        alternatives: [],
+      };
+    } else {
+      data = rawData;
+    }
     AppState.askSessionId = data.session_id;
 
     if (loadingContainer) loadingContainer.style.display = "none";
@@ -1320,6 +1595,14 @@ function normalizeProductToCard(item) {
 }
 
 function handleSortChange(sortVal) {
+  if (sortVal === "deal_score_desc" && !canUseFeature("deal_score")) {
+    openPlanUpgradeModal("deal_score");
+    const sel = document.getElementById("category-sort-select");
+    if (sel) {
+      sel.value = AppState.activeSort && AppState.activeSort !== "deal_score_desc" ? AppState.activeSort : "discount_desc";
+    }
+    return;
+  }
   AppState.activeSort = sortVal;
   applyCategoryFiltersAndRender();
 }
@@ -1364,8 +1647,12 @@ function applyCategoryFiltersAndRender() {
 
   if (!container) return;
 
-  // In-place reconciliation to prevent unmounting cards or resetting user scroll
-  reconcileGridResults(container, filtered);
+  if (slug === "search") {
+    AppState.currentSearchVisibleCount = 16;
+    renderSearchResultsWithPagination(container, filtered);
+  } else {
+    reconcileGridResults(container, filtered);
+  }
 }
 
 function reconcileGridResults(container, deals) {
@@ -1464,6 +1751,15 @@ function renderDealCard(deal) {
   const savings = deal.cheapest_elsewhere_savings;
   const altStore = deal.cheapest_elsewhere_store;
 
+  // Feature permission flags
+  const hasDealScore = canUseFeature("deal_score");
+  const hasFakeDiscountDetector = canUseFeature("fake_discount_detection");
+  const hasCheaperElsewhere = canUseFeature("cheaper_elsewhere");
+  const hasPriceHistory = canUseFeature("price_history");
+  const hasPriceAlerts = canUseFeature("price_alerts");
+  const hasCompare = canUseFeature("compare");
+  const hasAiDealAnalysis = canUseFeature("ai_deal_analysis");
+
   // Image
   const imgUrl = deal.image_url || `https://images.unsplash.com/photo-1526170375885-4d8ecf77b99f?auto=format&fit=crop&w=400&q=80`;
 
@@ -1492,20 +1788,83 @@ function renderDealCard(deal) {
     scoreText = "-- / 100";
   }
 
-  // Discount Detector Callout
-  let detectorHtml = "";
-  if (verPct !== null && verPct !== undefined && verPct > 0) {
-    detectorHtml = `
-      <div class="discount-detector-callout">
-        <span class="detector-listed">Listed: ${dispPct}% off</span> • 
-        <span class="detector-verified">Verified: ${verPct}% off (90d basis)</span>
+  // Deal Score & Verdict row HTML
+  let verdictRowHtml = "";
+  if (hasDealScore) {
+    verdictRowHtml = `
+      <div class="card-verdict-row">
+        <span class="score-text">Deal Score: ${scoreText}</span>
+        <span class="verdict-pill ${verdictClass}">${verdictLabel}</span>
       </div>
     `;
   } else {
+    verdictRowHtml = `
+      <div class="card-verdict-row">
+        <span class="score-text score-text-locked" title="True Deal Score is a Pro & Ultra feature" onclick="openPlanUpgradeModal('deal_score')">
+          Deal Score: 🔒 <span class="badge-lock-text">Pro</span>
+        </span>
+        <button type="button" class="verdict-pill verdict-locked" title="Empirical Verdict is a Pro & Ultra feature" onclick="openPlanUpgradeModal('deal_score')">
+          🔒 Locked
+        </button>
+      </div>
+    `;
+  }
+
+  // Match / Value Scores HTML
+  let matchScoresHtml = "";
+  if (deal.requirement_match_score !== undefined && deal.requirement_match_score !== null) {
+    if (hasAiDealAnalysis) {
+      matchScoresHtml = `
+        <div style="display: flex; gap: 6px; flex-wrap: wrap; margin-top: 8px;">
+          <span style="font-size: 11px; font-weight: 700; background: #ecfdf5; color: #047857; padding: 2px 7px; border-radius: 4px; border: 1px solid #a7f3d0;">
+            🎯 Match: ${Math.round(deal.requirement_match_score)}%
+          </span>
+          ${deal.value_score !== undefined && deal.value_score !== null ? `
+            <span style="font-size: 11px; font-weight: 700; background: #eff6ff; color: #1d4ed8; padding: 2px 7px; border-radius: 4px; border: 1px solid #bfdbfe;">
+              💎 Value: ${Math.round(deal.value_score)}/100
+            </span>
+          ` : ""}
+        </div>
+      `;
+    } else {
+      matchScoresHtml = `
+        <div style="display: flex; gap: 6px; flex-wrap: wrap; margin-top: 8px; cursor: pointer;" onclick="openPlanUpgradeModal('ai_deal_analysis')" title="AI Match & Value Analysis is a Pro feature">
+          <span style="font-size: 11px; font-weight: 700; background: #f1f5f9; color: #64748b; padding: 2px 7px; border-radius: 4px; border: 1px dashed #cbd5e1;">
+            🎯 Match: 🔒 Pro
+          </span>
+          ${deal.value_score !== undefined && deal.value_score !== null ? `
+            <span style="font-size: 11px; font-weight: 700; background: #f1f5f9; color: #64748b; padding: 2px 7px; border-radius: 4px; border: 1px dashed #cbd5e1;">
+              💎 Value: 🔒 Pro
+            </span>
+          ` : ""}
+        </div>
+      `;
+    }
+  }
+
+  // Discount Detector Callout
+  let detectorHtml = "";
+  if (hasFakeDiscountDetector) {
+    if (verPct !== null && verPct !== undefined && verPct > 0) {
+      detectorHtml = `
+        <div class="discount-detector-callout">
+          <span class="detector-listed">Listed: ${dispPct}% off</span> • 
+          <span class="detector-verified">Verified: ${verPct}% off (90d basis)</span>
+        </div>
+      `;
+    } else {
+      detectorHtml = `
+        <div class="discount-detector-callout">
+          <span class="detector-listed">Listed: ${dispPct}% off</span> • 
+          <span style="color: var(--text-dim);">90-day history warming</span>
+        </div>
+      `;
+    }
+  } else {
     detectorHtml = `
-      <div class="discount-detector-callout">
+      <div class="discount-detector-callout discount-detector-locked" onclick="openPlanUpgradeModal('fake_discount_detection')" title="Fake Discount Detection is a Pro feature">
         <span class="detector-listed">Listed: ${dispPct}% off</span> • 
-        <span style="color: var(--text-dim);">90-day history warming</span>
+        <span class="detector-verified-locked">🔒 Verified Discount (Pro)</span>
       </div>
     `;
   }
@@ -1513,13 +1872,78 @@ function renderDealCard(deal) {
   // Same Product Cheaper Callout
   let cheaperHtml = "";
   if (savings && savings > 0 && altStore) {
-    cheaperHtml = `
-      <div class="cheaper-elsewhere-banner">
-        💡 ₹${Math.round(savings).toLocaleString("en-IN")} less at ${escapeHTML(altStore)}
-      </div>
+    if (hasCheaperElsewhere) {
+      cheaperHtml = `
+        <div class="cheaper-elsewhere-banner">
+          💡 ₹${Math.round(savings).toLocaleString("en-IN")} less at ${escapeHTML(altStore)}
+        </div>
+      `;
+    } else {
+      cheaperHtml = `
+        <div class="cheaper-elsewhere-banner cheaper-banner-locked" onclick="openPlanUpgradeModal('cheaper_elsewhere')" title="Store Arbitrage Alerts are a Pro feature">
+          💡 Store Arbitrage Alert 🔒 (Pro)
+        </div>
+      `;
+    }
+  }
+
+  // Card Footer Action Buttons
+  const buyButtonHtml = `
+    <a href="${escapeHTML(url)}" target="_blank" rel="noopener noreferrer" class="btn-buy-deal">
+      Buy at ${escapeHTML(store)}
+    </a>
+  `;
+
+  let historyButtonHtml = "";
+  if (hasPriceHistory) {
+    historyButtonHtml = `
+      <button class="btn-icon-action" title="View Price History & Quality" onclick="openPriceHistoryModal('${escapeHTML(vKey)}', '${escapeHTML(title)}', ${price || 0}, '${escapeHTML(store)}')">
+        📈
+      </button>
+    `;
+  } else {
+    historyButtonHtml = `
+      <button class="btn-icon-action btn-icon-locked" title="Price History 🔒 (Pro & Ultra)" onclick="openPlanUpgradeModal('price_history')">
+        📈<span class="btn-lock-mini">🔒</span>
+      </button>
     `;
   }
 
+  let alertButtonHtml = "";
+  if (hasPriceAlerts) {
+    alertButtonHtml = `
+      <button class="btn-icon-action" title="Track Price Alerts" onclick="openTrackModal('${escapeHTML(vKey)}', '${escapeHTML(title)}', ${price || 0})">
+        🔔
+      </button>
+    `;
+  } else {
+    alertButtonHtml = `
+      <button class="btn-icon-action btn-icon-locked" title="Price Alerts & Tracking 🔒 (Pro & Ultra)" onclick="openPlanUpgradeModal('price_alerts')">
+        🔔<span class="btn-lock-mini">🔒</span>
+      </button>
+    `;
+  }
+
+  let compareButtonHtml = "";
+  if (hasCompare) {
+    const isSelected = isProductSelectedForCompare(vKey);
+    compareButtonHtml = `
+      <button class="btn-compare-action ${isSelected ? 'active' : ''}" 
+              data-compare-vkey="${escapeHTML(vKey)}"
+              title="${isSelected ? 'Remove from comparison' : 'Add to comparison'}" 
+              onclick="toggleCompare('${escapeHTML(vKey)}', { title: '${escapeHTML(title).replace(/'/g, "\\'")}', price: ${price || 0}, store: '${escapeHTML(store).replace(/'/g, "\\'")}', image_url: '${escapeHTML(imgUrl).replace(/'/g, "\\'")}' })">
+        ${isSelected ? '✓ Added' : '+ Compare'}
+      </button>
+    `;
+  } else {
+    compareButtonHtml = `
+      <button class="btn-compare-action btn-compare-locked" 
+              title="Product Comparison 🔒 (Pro & Ultra)" 
+              onclick="openPlanUpgradeModal('compare')">
+        + Compare 🔒
+      </button>
+    `;
+  }
 
   return `
     <div class="deal-card" data-vkey="${escapeHTML(vKey)}" data-deal-key="${escapeHTML(vKey)}" data-price="${price !== undefined ? price : 0}" data-score="${deal.deal_score !== null && deal.deal_score !== undefined ? deal.deal_score : ''}">
@@ -1540,40 +1964,16 @@ function renderDealCard(deal) {
         <span class="card-rating">★ 4.4</span>
       </div>
 
-      <div class="card-verdict-row">
-        <span class="score-text">Deal Score: ${scoreText}</span>
-        <span class="verdict-pill ${verdictClass}">${verdictLabel}</span>
-      </div>
-
-      ${deal.requirement_match_score !== undefined && deal.requirement_match_score !== null ? `
-        <div style="display: flex; gap: 6px; flex-wrap: wrap; margin-top: 8px;">
-          <span style="font-size: 11px; font-weight: 700; background: #ecfdf5; color: #047857; padding: 2px 7px; border-radius: 4px; border: 1px solid #a7f3d0;">
-            🎯 Match: ${Math.round(deal.requirement_match_score)}%
-          </span>
-          ${deal.value_score !== undefined && deal.value_score !== null ? `
-            <span style="font-size: 11px; font-weight: 700; background: #eff6ff; color: #1d4ed8; padding: 2px 7px; border-radius: 4px; border: 1px solid #bfdbfe;">
-              💎 Value: ${Math.round(deal.value_score)}/100
-            </span>
-          ` : ""}
-        </div>
-      ` : ""}
-
+      ${verdictRowHtml}
+      ${matchScoresHtml}
       ${detectorHtml}
       ${cheaperHtml}
 
       <div class="card-footer">
-        <a href="${escapeHTML(url)}" target="_blank" rel="noopener noreferrer" class="btn-buy-deal">
-          Buy at ${escapeHTML(store)}
-        </a>
-        <button class="btn-icon-action" title="View Price History & Quality" onclick="openPriceHistoryModal('${escapeHTML(vKey)}', '${escapeHTML(title)}', ${price || 0}, '${escapeHTML(store)}')">
-          📈
-        </button>
-        <button class="btn-icon-action" title="Track Price Alerts" onclick="openTrackModal('${escapeHTML(vKey)}', '${escapeHTML(title)}', ${price || 0})">
-          🔔
-        </button>
-        <button class="btn-icon-action" title="Compare" onclick="toggleCompare('${escapeHTML(vKey)}')">
-          ⚖️
-        </button>
+        ${buyButtonHtml}
+        ${historyButtonHtml}
+        ${alertButtonHtml}
+        ${compareButtonHtml}
       </div>
     </div>
   `;
@@ -1584,6 +1984,26 @@ function renderRadarCard(ev) {
   let badge = "📉 90-Day Low";
   if (ev.event_type === "stddev_drop") badge = `⚡ ${(ev.magnitude || 2.5).toFixed(1)}σ Price Drop`;
   if (ev.event_type === "multi_store_drop") badge = "📊 Multi-Store Drop";
+
+  const hasRadar = canUseFeature("deal_radar");
+
+  if (!hasRadar) {
+    return `
+      <div class="radar-card-locked" style="background: #ffffff; border: 1px dashed #cbd5e1; border-radius: var(--radius-lg); padding: 18px; box-shadow: var(--shadow-sm); cursor: pointer; transition: all 0.2s;" onclick="openPlanUpgradeModal('deal_radar')" title="Deal Radar is available on Pro & Ultra plans">
+        <div style="display: flex; align-items: center; justify-content: space-between; margin-bottom: 8px;">
+          <span style="font-size: 11px; font-weight: 800; background: #f1f5f9; color: #64748b; padding: 3px 8px; border-radius: var(--radius-sm); border: 1px dashed #cbd5e1;">
+            ${badge} 🔒
+          </span>
+          <span style="font-size: 11px; color: var(--text-dim);">${formatTimeAgo(ev.created_at)}</span>
+        </div>
+        <h4 style="font-size: 14px; font-weight: 700; color: var(--text-primary); margin-bottom: 6px;">${escapeHTML(title)}</h4>
+        <p style="font-size: 12px; color: var(--text-muted); line-height: 1.4; margin-bottom: 12px;">${escapeHTML(ev.detail || "")}</p>
+        <button type="button" class="btn-ghost-nav" style="font-size: 12px; padding: 4px 8px; color: #6366f1; border-color: rgba(99, 102, 241, 0.3);">
+          🔒 Unlock Deal Radar (Pro) →
+        </button>
+      </div>
+    `;
+  }
 
   return `
     <div style="background: #ffffff; border: 1px solid var(--border-subtle); border-radius: var(--radius-lg); padding: 18px; box-shadow: var(--shadow-sm);">
@@ -1614,34 +2034,35 @@ function renderEmptyState(message, retryFn = null) {
 }
 
 // ==========================================================================
-// Search & URL Paste Engine
+// Search & URL Paste Engine (Cancellable, Stable, Responsive)
 // ==========================================================================
-// ==========================================================================
-// Search & URL Paste Engine (Debounced, Cancellable, Streaming SSE)
-// ==========================================================================
+function setSearchButtonsLoading(isLoading) {
+  const heroBtn = document.getElementById("hero-search-submit-btn");
+  const catBtn = document.getElementById("category-search-submit-btn");
+  [heroBtn, catBtn].forEach(btn => {
+    if (!btn) return;
+    btn.disabled = isLoading;
+    if (isLoading) {
+      if (!btn.dataset.originalHtml) {
+        btn.dataset.originalHtml = btn.innerHTML;
+      }
+      btn.innerHTML = `<span class="btn-spinner-mini"></span> Searching...`;
+    } else {
+      if (btn.dataset.originalHtml) {
+        btn.innerHTML = btn.dataset.originalHtml;
+      } else {
+        btn.textContent = "Search";
+      }
+    }
+  });
+}
+
 function initSearch() {
-  const heroForm = document.getElementById("hero-search-form");
   const heroInput = document.getElementById("hero-search-input");
-  const catForm = document.getElementById("category-search-form");
   const catInput = document.getElementById("category-search-input");
 
-  if (heroForm && heroInput) {
-    heroForm.addEventListener("submit", (e) => {
-      e.preventDefault();
-      if (AppState.searchDebounceTimer) {
-        clearTimeout(AppState.searchDebounceTimer);
-        AppState.searchDebounceTimer = null;
-      }
-      const val = (heroInput.value || "").trim();
-      if (val.length < 2) return;
-      if (AppState.searchMode === "ask") {
-        triggerAskDealFinder(val);
-      } else {
-        triggerSearch(val);
-      }
-    });
-
-    // Keystrokes ONLY sync input values — NEVER trigger premature search or page transitions!
+  // Keystrokes ONLY sync input values — NEVER trigger premature search or page transitions!
+  if (heroInput) {
     heroInput.addEventListener("input", () => {
       if (catInput && catInput.value !== heroInput.value) {
         catInput.value = heroInput.value;
@@ -1649,19 +2070,7 @@ function initSearch() {
     });
   }
 
-  if (catForm && catInput) {
-    catForm.addEventListener("submit", (e) => {
-      e.preventDefault();
-      if (AppState.searchDebounceTimer) {
-        clearTimeout(AppState.searchDebounceTimer);
-        AppState.searchDebounceTimer = null;
-      }
-      const val = (catInput.value || "").trim();
-      if (val.length < 2) return;
-      triggerSearch(val);
-    });
-
-    // Keystrokes ONLY sync input values — NEVER trigger premature search or page transitions!
+  if (catInput) {
     catInput.addEventListener("input", () => {
       if (heroInput && heroInput.value !== catInput.value) {
         heroInput.value = catInput.value;
@@ -1692,157 +2101,10 @@ function cancelActiveSearch(reason = "user_cancelled") {
     AppState.searchProgressTimer = null;
   }
   setGlobalSyncState(false);
+  setSearchButtonsLoading(false);
   updateCancelButtonVisibility(false);
-  const progressEl = document.getElementById("search-progress-text");
-  if (progressEl && reason === "user_cancelled") {
-    progressEl.textContent = "Search cancelled by user.";
-  }
   console.log(`[SEARCH] Search cancelled (${reason}).`);
 }
-
-const DEFAULT_STORE_CHIPS = ["Amazon", "Flipkart", "Myntra", "AJIO", "Meesho", "Croma", "Reliance Digital", "Tata CLiQ", "Snapdeal", "DesiDime"];
-
-function initStoreChips(storeNames = DEFAULT_STORE_CHIPS) {
-  const chipsContainer = document.getElementById("search-store-chips");
-  if (!chipsContainer) return;
-
-  const existingChips = chipsContainer.querySelectorAll(".store-status-chip");
-  if (existingChips.length === storeNames.length) {
-    // Reuse existing DOM nodes directly — avoid destroying and recreating elements
-    for (const chip of existingChips) {
-      chip.className = "store-status-chip searching";
-      const statusEl = chip.querySelector(".chip-status");
-      if (statusEl) statusEl.textContent = "Searching...";
-    }
-    chipsContainer.style.display = "flex";
-    return;
-  }
-
-  // Initial creation via DocumentFragment
-  const fragment = document.createDocumentFragment();
-  for (const name of storeNames) {
-    const chip = document.createElement("span");
-    chip.className = "store-status-chip searching";
-    chip.id = `chip-${name.toLowerCase().replace(/[^a-z0-9]/g, '')}`;
-    chip.innerHTML = `
-      <span class="chip-dot"></span>
-      <span class="chip-name">${escapeHTML(name)}</span>
-      <span class="chip-status">Searching...</span>
-    `;
-    fragment.appendChild(chip);
-  }
-  chipsContainer.innerHTML = "";
-  chipsContainer.appendChild(fragment);
-  chipsContainer.style.display = "flex";
-}
-
-function updateStoreChip(storeName, status, durationMs, offersFound = null) {
-  const chipId = `chip-${storeName.toLowerCase().replace(/[^a-z0-9]/g, '')}`;
-  const chip = document.getElementById(chipId);
-  if (!chip) return;
-
-  // Direct CSS class toggling without destroying or recreating badge DOM nodes
-  chip.classList.remove("searching", "done", "success", "timeout", "error", "omitted");
-  chip.classList.add(status === "n/a" ? "omitted" : status);
-
-  const statusEl = chip.querySelector(".chip-status");
-  if (statusEl) {
-    if (status === "done" || status === "success") {
-      if (offersFound !== null && offersFound !== undefined) {
-        statusEl.textContent = offersFound > 0 ? `${offersFound} found` : "0 found";
-      } else {
-        statusEl.textContent = durationMs ? `Done (${Math.round(durationMs)}ms)` : "Done";
-      }
-    } else if (status === "timeout") {
-      statusEl.textContent = "Timed out";
-    } else if (status === "searching") {
-      statusEl.textContent = "Searching...";
-    } else if (status === "n/a" || status === "omitted") {
-      statusEl.textContent = "N/A";
-    } else {
-      statusEl.textContent = status;
-    }
-  }
-}
-
-function finalizeAllStoreChips() {
-  const chipsContainer = document.getElementById("search-store-chips");
-  if (!chipsContainer) return;
-  const chips = chipsContainer.querySelectorAll(".store-status-chip");
-  for (const chip of chips) {
-    if (chip.classList.contains("searching")) {
-      chip.classList.remove("searching");
-      chip.classList.add("timeout");
-      const statusEl = chip.querySelector(".chip-status");
-      if (statusEl) {
-        statusEl.textContent = "Timed out";
-      }
-    }
-  }
-}
-
-function renderIncrementalCards(container, items, isInitialBatch = false) {
-  if (!container || !items || items.length === 0) return;
-  const t0 = performance.now();
-
-  // If container currently holds loading spinner or empty state, clear once.
-  // Never clear existing deal cards during a background synchronization.
-  const hasLoadingOrEmpty = container.querySelector(".search-loading-wrapper") || container.querySelector(".empty-state-wrap");
-  if (hasLoadingOrEmpty || (isInitialBatch && !AppState.isBackgroundSyncing)) {
-    container.innerHTML = "";
-    AppState.renderedProductIds.clear();
-  }
-
-  // Pre-filter unmounted deals
-  const newDeals = [];
-  for (const rawItem of items) {
-    const deal = normalizeProductToCard(rawItem);
-    const pid = deal.product_id || deal.variant_key || `${deal.title || ''}|${deal.store || ''}`;
-    if (!AppState.renderedProductIds.has(pid)) {
-      AppState.renderedProductIds.add(pid);
-      newDeals.push({ deal, pid });
-    }
-  }
-
-  if (newDeals.length === 0) return;
-
-  // Mount in non-blocking batches of maximum 10 cards per animation frame tick
-  const CHUNK_SIZE = 10;
-  let index = 0;
-
-  function mountNextChunk() {
-    if (!container.isConnected) return;
-
-    const fragment = document.createDocumentFragment();
-    const end = Math.min(index + CHUNK_SIZE, newDeals.length);
-
-    for (let i = index; i < end; i++) {
-      const { deal, pid } = newDeals[i];
-      const temp = document.createElement("div");
-      temp.innerHTML = renderDealCard(deal);
-      const card = temp.firstElementChild;
-      if (card) {
-        card.setAttribute("data-pid", pid);
-        card.classList.add("card-fade-in");
-        fragment.appendChild(card);
-      }
-    }
-
-    container.appendChild(fragment);
-    index = end;
-
-    if (index < newDeals.length) {
-      requestAnimationFrame(mountNextChunk);
-    } else {
-      const renderMs = Math.round(performance.now() - t0);
-      AppState.searchTelemetry.renderTime += renderMs;
-      console.log(`[FRONTEND TELEMETRY] Batch rendered ${newDeals.length} cards in ${renderMs}ms (Total DOM cards: ${container.children.length})`);
-    }
-  }
-
-  requestAnimationFrame(mountNextChunk);
-}
-
 async function triggerSearch(rawQuery) {
   const query = (rawQuery || "").trim();
   if (!query) return;
@@ -1867,30 +2129,188 @@ async function triggerSearch(rawQuery) {
   }
 }
 
+function renderSearchIntentPills(intent) {
+  const pContainer = document.getElementById("search-intent-pills");
+  if (!pContainer) return;
+  if (!intent) {
+    pContainer.style.display = "none";
+    pContainer.innerHTML = "";
+    return;
+  }
+  const pills = [];
+  if (intent.category) {
+    const catLabel = intent.category.replace(/_/g, " ").replace(/\b\w/g, c => c.toUpperCase());
+    pills.push(`📁 ${escapeHTML(catLabel)}`);
+  }
+  const pType = intent.product_type || intent.requested_product_type;
+  if (pType) {
+    const label = pType.replace(/_/g, " ").replace(/\b\w/g, c => c.toUpperCase());
+    pills.push(`🎯 ${escapeHTML(label)}`);
+  }
+  if (intent.brand) {
+    pills.push(`🏷️ ${escapeHTML(intent.brand)}`);
+  }
+  if (intent.gender) {
+    pills.push(`👤 ${escapeHTML(intent.gender.toUpperCase())}`);
+  }
+  if (intent.age_min != null && intent.age_max != null) {
+    const ageStr = intent.age_min === intent.age_max ? `${intent.age_min} Yrs` : `${intent.age_min}-${intent.age_max} Yrs`;
+    pills.push(`👶 Age: ${escapeHTML(ageStr)}`);
+  }
+  if (intent.budget_min != null && intent.budget_max != null) {
+    pills.push(`💰 ₹${Math.round(intent.budget_min).toLocaleString("en-IN")} - ₹${Math.round(intent.budget_max).toLocaleString("en-IN")}`);
+  } else if (intent.budget_max != null || intent.max_price != null) {
+    const maxP = intent.budget_max != null ? intent.budget_max : intent.max_price;
+    pills.push(`💰 ≤ ₹${Math.round(maxP).toLocaleString("en-IN")}`);
+  } else if (intent.budget_min != null || intent.min_price != null) {
+    const minP = intent.budget_min != null ? intent.budget_min : intent.min_price;
+    pills.push(`💰 ≥ ₹${Math.round(minP).toLocaleString("en-IN")}`);
+  }
+  if (intent.material) {
+    pills.push(`🧵 ${escapeHTML(intent.material.toUpperCase())}`);
+  }
+  if (intent.color) {
+    pills.push(`🎨 ${escapeHTML(intent.color.toUpperCase())}`);
+  }
+  if (intent.network) {
+    pills.push(`📶 ${escapeHTML(intent.network.toUpperCase())}`);
+  }
+  if (intent.primary_requirement) {
+    pills.push(`⭐ ${escapeHTML(intent.primary_requirement.toUpperCase())}`);
+  }
+  if (intent.fit) {
+    pills.push(`✂️ Fit: ${escapeHTML(intent.fit.toUpperCase())}`);
+  }
+  if (intent.style) {
+    pills.push(`✨ Style: ${escapeHTML(intent.style.toUpperCase())}`);
+  }
+  if (intent.required_specs) {
+    for (const [k, v] of Object.entries(intent.required_specs)) {
+      pills.push(`⚙️ ${k.toUpperCase()}: ${escapeHTML(v)}`);
+    }
+  }
+  if (pills.length > 0) {
+    pContainer.innerHTML = pills.map(p => `
+      <span style="font-size: 12px; font-weight: 600; background: rgba(255, 107, 0, 0.08); color: var(--brand-orange); padding: 4px 10px; border-radius: 20px; border: 1px solid rgba(255, 107, 0, 0.2);">
+        ${p}
+      </span>
+    `).join("");
+    pContainer.style.display = "flex";
+  } else {
+    pContainer.style.display = "none";
+    pContainer.innerHTML = "";
+  }
+}
+
+function renderSearchResultsWithPagination(container, deals) {
+  if (!container) return;
+  if (!deals || deals.length === 0) {
+    container.innerHTML = renderEmptyState("No products match the selected criteria.");
+    return;
+  }
+
+  const limit = AppState.currentSearchVisibleCount || 16;
+  const visibleDeals = deals.slice(0, limit);
+
+  const fragment = document.createDocumentFragment();
+  visibleDeals.forEach(deal => {
+    const temp = document.createElement("div");
+    temp.innerHTML = renderDealCard(deal);
+    const card = temp.firstElementChild;
+    if (card) {
+      card.classList.add("card-fade-in");
+      fragment.appendChild(card);
+    }
+  });
+
+  container.innerHTML = "";
+  container.appendChild(fragment);
+
+  // If more deals remain beyond the visible limit, render a clean Load More button
+  if (deals.length > limit) {
+    const remaining = deals.length - limit;
+    const loadMoreWrap = document.createElement("div");
+    loadMoreWrap.className = "load-more-deals-wrap";
+    loadMoreWrap.id = "search-load-more-wrap";
+    loadMoreWrap.innerHTML = `
+      <button type="button" class="btn-load-more" onclick="loadMoreSearchResults()">
+        <span>Show More Deals (${remaining} more)</span> ↓
+      </button>
+    `;
+    container.appendChild(loadMoreWrap);
+  }
+}
+
+function loadMoreSearchResults() {
+  const container = document.getElementById("category-products-grid");
+  if (!container) return;
+
+  const slug = AppState.activeCategory;
+  let deals = AppState.categoryDealsCache[slug] || [];
+
+  if (AppState.activeSubcategory !== "all") {
+    deals = deals.filter(d => matchesSubcategory(d, AppState.activeSubcategory));
+  }
+  if (AppState.activePriceBracket !== "all") {
+    deals = deals.filter(d => {
+      const p = d.current_price !== undefined ? d.current_price : (d.price || 0);
+      if (AppState.activePriceBracket === "under_2k") return p < 2000;
+      if (AppState.activePriceBracket === "2k_10k") return p >= 2000 && p <= 10000;
+      if (AppState.activePriceBracket === "10k_50k") return p > 10000 && p <= 50000;
+      if (AppState.activePriceBracket === "above_50k") return p > 50000;
+      return true;
+    });
+  }
+
+  const prevCount = AppState.currentSearchVisibleCount || 16;
+  AppState.currentSearchVisibleCount = prevCount + 16;
+  const newLimit = AppState.currentSearchVisibleCount;
+
+  const oldBtnWrap = document.getElementById("search-load-more-wrap");
+  if (oldBtnWrap) oldBtnWrap.remove();
+
+  const nextSlice = deals.slice(prevCount, newLimit);
+  const fragment = document.createDocumentFragment();
+  nextSlice.forEach(deal => {
+    const temp = document.createElement("div");
+    temp.innerHTML = renderDealCard(deal);
+    const card = temp.firstElementChild;
+    if (card) {
+      card.classList.add("card-fade-in");
+      fragment.appendChild(card);
+    }
+  });
+  container.appendChild(fragment);
+
+  if (deals.length > newLimit) {
+    const remaining = deals.length - newLimit;
+    const loadMoreWrap = document.createElement("div");
+    loadMoreWrap.className = "load-more-deals-wrap";
+    loadMoreWrap.id = "search-load-more-wrap";
+    loadMoreWrap.innerHTML = `
+      <button type="button" class="btn-load-more" onclick="loadMoreSearchResults()">
+        <span>Show More Deals (${remaining} more)</span> ↓
+      </button>
+    `;
+    container.appendChild(loadMoreWrap);
+  }
+}
+
 async function executeNaturalSearch(query, options = {}) {
-  const isBackground = Boolean(options.isBackground);
   const container = document.getElementById("category-products-grid");
   const countEl = document.getElementById("category-metric-count");
-  const normalizedQuery = (query || "").trim().toLowerCase();
-
-  const hasExistingResults = (
-    AppState.currentSearchQuery === normalizedQuery &&
-    AppState.categoryDealsCache["search"] &&
-    AppState.categoryDealsCache["search"].length > 0 &&
-    container &&
-    container.querySelectorAll(".deal-card").length > 0
-  );
-
-  const isUserInitiatedNewSearch = !isBackground && (!hasExistingResults || AppState.currentSearchQuery !== normalizedQuery);
+  const normalizedQuery = (query || "").trim();
+  if (!normalizedQuery) return;
 
   // 1. Generation Counter & Life-Cycle Cancellation
   const thisSearchId = ++AppState.activeSearchId;
-  cancelActiveSearch();
+  cancelActiveSearch("new_search");
 
-  AppState.currentSearchQuery = normalizedQuery;
+  AppState.currentSearchQuery = normalizedQuery.toLowerCase();
   AppState.isSearching = true;
   AppState.activePriceBracket = "all";
   AppState.activeSubcategory = "all";
+  AppState.currentSearchVisibleCount = 16;
 
   // Sync price bracket buttons
   const priceBtns = document.querySelectorAll(".price-bracket-btn");
@@ -1912,362 +2332,101 @@ async function executeNaturalSearch(query, options = {}) {
     }
   });
 
+  // Hide noisy layout-shifting chips/pills during search
+  const storeChips = document.getElementById("search-store-chips");
+  if (storeChips) storeChips.style.display = "none";
+  const intentPills = document.getElementById("search-intent-pills");
+  if (intentPills) {
+    intentPills.style.display = "none";
+    intentPills.innerHTML = "";
+  }
+
+  // Create fresh AbortController for this search
   const currentController = new AbortController();
   AppState.searchAbortController = currentController;
-  updateCancelButtonVisibility(!isBackground);
+  updateCancelButtonVisibility(true);
+  setSearchButtonsLoading(true);
 
-  // Reset telemetry
-  AppState.searchTelemetry = {
-    startTime: performance.now(),
-    timeToFirstChunk: 0,
-    renderTime: 0,
-    totalDuration: 0,
-  };
+  if (countEl) countEl.textContent = "Searching...";
 
-  const searchSteps = [
-    "Auditing prices across stores...",
-    "Scanning live product offers...",
-    "Cross-referencing 90-day price history...",
-    "Evaluating deal score & value rating..."
-  ];
-  let stepIdx = 0;
+  // EXACTLY ONE clean loading indicator in the stable container
+  if (container) {
+    container.innerHTML = `
+      <div class="search-loading-single">
+        <div class="search-spinner-simple"></div>
+        <div class="search-loading-text">Searching for verified deals across stores...</div>
+        <div class="search-loading-subtext">Scanning Amazon, Flipkart, Croma, and verified retailers</div>
+      </div>
+    `;
+  }
 
-  // Show full loading spinner ONLY if this is a brand-new user-initiated query without existing results
-  if (isUserInitiatedNewSearch) {
-    AppState.renderedProductIds.clear();
-    if (container) {
+  try {
+    const res = await fetchWithTimeout(
+      `${API_BASE}/search?q=${encodeURIComponent(normalizedQuery)}`,
+      { signal: currentController.signal },
+      18000
+    );
+
+    if (!res.ok) {
+      throw new Error(`Search API returned HTTP ${res.status}`);
+    }
+
+    const data = await res.json();
+
+    // Guard against stale response if another search was triggered
+    if (thisSearchId !== AppState.activeSearchId || currentController.signal.aborted) {
+      return;
+    }
+
+    // Render parsed intent pills if present
+    if (data.parsed_intent) {
+      renderSearchIntentPills(data.parsed_intent);
+    }
+
+    const rawProducts = data.products || data.results || [];
+    const normalized = rawProducts.map(normalizeProductToCard);
+    AppState.categoryDealsCache["search"] = normalized;
+
+    if (countEl) {
+      countEl.textContent = `${normalized.length} products`;
+    }
+
+    if (container && thisSearchId === AppState.activeSearchId) {
+      if (normalized.length === 0) {
+        container.innerHTML = renderEmptyState(
+          `No verified deals found matching "${escapeHTML(normalizedQuery)}". Try searching iPhone 16, gaming laptop, or running shoes.`
+        );
+      } else {
+        renderSearchResultsWithPagination(container, normalized);
+      }
+    }
+  } catch (err) {
+    // If request was aborted or superseded by a newer search, do nothing
+    if (err.name === "AbortError" || currentController.signal.aborted || thisSearchId !== AppState.activeSearchId) {
+      return;
+    }
+
+    console.error("[SEARCH] Search request failed:", err);
+    if (container && thisSearchId === AppState.activeSearchId) {
+      if (countEl) countEl.textContent = "0 products";
       container.innerHTML = `
-        <div class="search-loading-wrapper">
-          <div class="loading-spinner"></div>
-          <p id="search-progress-text" class="search-progress-label">${searchSteps[0]}</p>
+        <div class="search-error-state">
+          <div class="search-error-icon">⚠️</div>
+          <p class="search-error-title">Couldn't complete the search.</p>
+          <p class="search-error-desc">There was a temporary issue fetching live deals. Please try again.</p>
+          <button type="button" class="btn-try-again" onclick="executeNaturalSearch('${escapeHTML(normalizedQuery).replace(/'/g, "\\'")}')">Try Again</button>
         </div>
       `;
     }
-    if (countEl) countEl.textContent = "Searching...";
-    initStoreChips();
-
-    AppState.searchProgressTimer = setInterval(() => {
-      stepIdx = (stepIdx + 1) % searchSteps.length;
-      const progressEl = document.getElementById("search-progress-text");
-      if (progressEl) {
-        progressEl.textContent = searchSteps[stepIdx];
-      }
-    }, 2500);
-  } else {
-    // Non-blocking background sync / SWR: keep existing cards on screen and show subtle indicator
-    setGlobalSyncState(true);
-  }
-
-  const FRONTEND_SEARCH_DEADLINE_MS = 18000;
-  let searchSafetyTimeoutId = setTimeout(() => {
-    if (AppState.isSearching && AppState.activeSearchId === thisSearchId) {
-      console.warn("[FRONTEND] Hard search safety deadline reached (18s). Finalizing search.");
-      if (AppState.searchEventSource) {
-        try { AppState.searchEventSource.close(); } catch (_) {}
-        AppState.searchEventSource = null;
-      }
-      finalizeResults(AppState.categoryDealsCache["search"] || []);
-    }
-  }, FRONTEND_SEARCH_DEADLINE_MS);
-
-  // Finalizer helper
-  const finalizeResults = (rawItems) => {
-    if (thisSearchId !== AppState.activeSearchId) return;
-
-    if (searchSafetyTimeoutId) {
-      clearTimeout(searchSafetyTimeoutId);
-      searchSafetyTimeoutId = null;
-    }
-    AppState.isSearching = false;
-    if (AppState.searchProgressTimer) {
-      clearInterval(AppState.searchProgressTimer);
-      AppState.searchProgressTimer = null;
-    }
-    finalizeAllStoreChips();
-    setGlobalSyncState(false);
-    updateCancelButtonVisibility(false);
-    if (AppState.searchAbortController === currentController) {
-      AppState.searchAbortController = null;
-    }
-    if (AppState.searchEventSource) {
-      try { AppState.searchEventSource.close(); } catch (_) {}
-      AppState.searchEventSource = null;
-    }
-
-    const totalDuration = Math.round(performance.now() - AppState.searchTelemetry.startTime);
-    AppState.searchTelemetry.totalDuration = totalDuration;
-    console.log(`[FRONTEND TELEMETRY] Search complete: time_to_first_chunk_ms=${AppState.searchTelemetry.timeToFirstChunk}, render_time_ms=${AppState.searchTelemetry.renderTime}, stream_total_duration_ms=${totalDuration}`);
-
-    if (rawItems && rawItems.length > 0) {
-      const normalized = rawItems.map(normalizeProductToCard);
-      AppState.categoryDealsCache["search"] = normalized;
-      applyCategoryFiltersAndRender();
-      if (countEl) countEl.textContent = `${normalized.length} products`;
-    } else if (!AppState.categoryDealsCache["search"] || AppState.categoryDealsCache["search"].length === 0) {
-      AppState.categoryDealsCache["search"] = [];
-      if (countEl) countEl.textContent = "0 products";
-      if (container && (!hasExistingResults || !isBackground)) {
-        container.innerHTML = renderEmptyState(
-          `No products found matching "${escapeHTML(query)}". Try searching iPhone 16, Samsung Galaxy, or Sony WH-1000XM5.`
-        );
+  } finally {
+    if (thisSearchId === AppState.activeSearchId) {
+      AppState.isSearching = false;
+      setSearchButtonsLoading(false);
+      updateCancelButtonVisibility(false);
+      if (AppState.searchAbortController === currentController) {
+        AppState.searchAbortController = null;
       }
     }
-  };
-
-  function renderSearchIntentPills(intent) {
-    const pContainer = document.getElementById("search-intent-pills");
-    if (!pContainer) return;
-    if (!intent) {
-      pContainer.style.display = "none";
-      pContainer.innerHTML = "";
-      return;
-    }
-    const pills = [];
-    if (intent.category) {
-      const catLabel = intent.category.replace(/_/g, " ").replace(/\b\w/g, c => c.toUpperCase());
-      pills.push(`📁 ${escapeHTML(catLabel)}`);
-    }
-    const pType = intent.product_type || intent.requested_product_type;
-    if (pType) {
-      const label = pType.replace(/_/g, " ").replace(/\b\w/g, c => c.toUpperCase());
-      pills.push(`🎯 ${escapeHTML(label)}`);
-    }
-    if (intent.brand) {
-      pills.push(`🏷️ ${escapeHTML(intent.brand)}`);
-    }
-    if (intent.gender) {
-      pills.push(`👤 ${escapeHTML(intent.gender.toUpperCase())}`);
-    }
-    if (intent.age_min != null && intent.age_max != null) {
-      const ageStr = intent.age_min === intent.age_max ? `${intent.age_min} Yrs` : `${intent.age_min}-${intent.age_max} Yrs`;
-      pills.push(`👶 Age: ${escapeHTML(ageStr)}`);
-    }
-    if (intent.budget_min != null && intent.budget_max != null) {
-      pills.push(`💰 ₹${Math.round(intent.budget_min).toLocaleString("en-IN")} - ₹${Math.round(intent.budget_max).toLocaleString("en-IN")}`);
-    } else if (intent.budget_max != null || intent.max_price != null) {
-      const maxP = intent.budget_max != null ? intent.budget_max : intent.max_price;
-      pills.push(`💰 ≤ ₹${Math.round(maxP).toLocaleString("en-IN")}`);
-    } else if (intent.budget_min != null || intent.min_price != null) {
-      const minP = intent.budget_min != null ? intent.budget_min : intent.min_price;
-      pills.push(`💰 ≥ ₹${Math.round(minP).toLocaleString("en-IN")}`);
-    }
-    if (intent.material) {
-      pills.push(`🧵 ${escapeHTML(intent.material.toUpperCase())}`);
-    }
-    if (intent.color) {
-      pills.push(`🎨 ${escapeHTML(intent.color.toUpperCase())}`);
-    }
-    if (intent.network) {
-      pills.push(`📶 ${escapeHTML(intent.network.toUpperCase())}`);
-    }
-    if (intent.primary_requirement) {
-      pills.push(`⭐ ${escapeHTML(intent.primary_requirement.toUpperCase())}`);
-    }
-    if (intent.fit) {
-      pills.push(`✂️ Fit: ${escapeHTML(intent.fit.toUpperCase())}`);
-    }
-    if (intent.style) {
-      pills.push(`✨ Style: ${escapeHTML(intent.style.toUpperCase())}`);
-    }
-    if (intent.required_specs) {
-      for (const [k, v] of Object.entries(intent.required_specs)) {
-        pills.push(`⚙️ ${k.toUpperCase()}: ${escapeHTML(v)}`);
-      }
-    }
-    if (pills.length > 0) {
-      pContainer.innerHTML = pills.map(p => `
-        <span style="font-size: 12px; font-weight: 600; background: rgba(255, 107, 0, 0.08); color: var(--brand-orange); padding: 4px 10px; border-radius: 20px; border: 1px solid rgba(255, 107, 0, 0.2);">
-          ${p}
-        </span>
-      `).join("");
-      pContainer.style.display = "flex";
-    } else {
-      pContainer.style.display = "none";
-    }
-  }
-
-  // Fallback to standard fetch
-  const fallbackFetch = async () => {
-    if (thisSearchId !== AppState.activeSearchId) return;
-    try {
-      const res = await fetchWithTimeout(
-        `${API_BASE}/search?q=${encodeURIComponent(query)}`,
-        { signal: currentController.signal },
-        15000
-      );
-      if (!res.ok) throw new Error(`Search API error (HTTP ${res.status})`);
-      const data = await res.json();
-      if (data.parsed_intent) {
-        renderSearchIntentPills(data.parsed_intent);
-      }
-      finalizeResults(data.products || data.results || []);
-    } catch (err) {
-      if (err.name === "AbortError" || currentController.signal.aborted || thisSearchId !== AppState.activeSearchId) return;
-      console.error("Fetch search failed:", err);
-      finalizeResults([]);
-    }
-  };
-
-  // 2. Connect via SSE if supported
-  if (typeof window !== "undefined" && window.EventSource) {
-    let receivedAnyData = false;
-    const streamUrl = `${API_BASE}/search/stream?q=${encodeURIComponent(query)}`;
-    const es = new EventSource(streamUrl);
-    AppState.searchEventSource = es;
-
-    currentController.signal.addEventListener("abort", () => {
-      try { es.close(); } catch (_) {}
-    });
-
-    const recordFirstChunk = () => {
-      if (!AppState.searchTelemetry.timeToFirstChunk) {
-        AppState.searchTelemetry.timeToFirstChunk = Math.round(performance.now() - AppState.searchTelemetry.startTime);
-        console.log(`[FRONTEND TELEMETRY] time_to_first_chunk_ms=${AppState.searchTelemetry.timeToFirstChunk}`);
-      }
-    };
-
-    es.addEventListener("targeted_stores", (e) => {
-      if (thisSearchId !== AppState.activeSearchId || currentController.signal.aborted) return;
-      try {
-        const payload = JSON.parse(e.data);
-        if (payload.targeted_stores && payload.targeted_stores.length > 0) {
-          initStoreChips(payload.targeted_stores);
-        }
-      } catch (err) {
-        console.warn("[SSE] Failed parsing targeted_stores event:", err);
-      }
-    });
-
-    es.addEventListener("intent", (e) => {
-      if (thisSearchId !== AppState.activeSearchId || currentController.signal.aborted) return;
-      try {
-        const payload = JSON.parse(e.data);
-        if (payload.intent) {
-          renderSearchIntentPills(payload.intent);
-        }
-      } catch (err) {
-        console.warn("[SSE] Failed parsing intent event:", err);
-      }
-    });
-
-    es.addEventListener("cached_results", (e) => {
-      if (thisSearchId !== AppState.activeSearchId || currentController.signal.aborted) return;
-      try {
-        recordFirstChunk();
-        const payload = JSON.parse(e.data);
-        if (payload.products && payload.products.length > 0) {
-          receivedAnyData = true;
-          renderIncrementalCards(container, payload.products, true);
-          const normalized = payload.products.map(normalizeProductToCard);
-          AppState.categoryDealsCache["search"] = normalized;
-          if (countEl) countEl.textContent = `${normalized.length} products (cached)`;
-          const progressEl = document.getElementById("search-progress-text");
-          if (progressEl) progressEl.textContent = `Found ${normalized.length} cached deals.`;
-        }
-      } catch (err) {
-        console.warn("[SSE] Failed parsing cached_results event:", err);
-      }
-    });
-
-    es.addEventListener("initial", (e) => {
-      if (thisSearchId !== AppState.activeSearchId || currentController.signal.aborted) return;
-      try {
-        recordFirstChunk();
-        const payload = JSON.parse(e.data);
-        if (payload.instant_catalog_matches && payload.instant_catalog_matches.length > 0) {
-          receivedAnyData = true;
-          renderIncrementalCards(container, payload.instant_catalog_matches, true);
-          const normalized = payload.instant_catalog_matches.map(normalizeProductToCard);
-          AppState.categoryDealsCache["search"] = normalized;
-          if (countEl) countEl.textContent = `${normalized.length} products`;
-          const progressEl = document.getElementById("search-progress-text");
-          if (progressEl) {
-            progressEl.textContent = `Found ${normalized.length} verified deals in catalog • Auditing live store prices...`;
-          }
-        }
-      } catch (err) {
-        console.warn("[SSE] Failed parsing initial event:", err);
-      }
-    });
-
-    es.addEventListener("status", (e) => {
-      if (thisSearchId !== AppState.activeSearchId || currentController.signal.aborted) return;
-      try {
-        const payload = JSON.parse(e.data);
-        if (payload.store_name) {
-          updateStoreChip(payload.store_name, payload.status, payload.duration_ms);
-        }
-      } catch (err) {
-        console.warn("[SSE] Failed parsing status event:", err);
-      }
-    });
-
-    es.addEventListener("store_update", (e) => {
-      if (thisSearchId !== AppState.activeSearchId || currentController.signal.aborted) return;
-      try {
-        recordFirstChunk();
-        const payload = JSON.parse(e.data);
-        receivedAnyData = true;
-        const progressEl = document.getElementById("search-progress-text");
-        if (progressEl && payload.store_name) {
-          progressEl.textContent = `Checked ${payload.store_name} (${payload.offers_found} offers) • Scanning remaining stores (${payload.completed_stores}/${payload.total_stores})...`;
-        }
-        if (payload.store_name) {
-          const statusText = (payload.offers_found !== undefined && payload.offers_found > 0) ? "done" : (payload.status === "no_results" ? "done" : payload.status);
-          updateStoreChip(payload.store_name, statusText, payload.duration_ms, payload.offers_found);
-        }
-
-        if (payload.new_products && payload.new_products.length > 0) {
-          renderIncrementalCards(container, payload.new_products, false);
-          const currentList = AppState.categoryDealsCache["search"] || [];
-          const existingKeys = new Set(currentList.map(item => item.variant_key || `${item.title}|${item.store}`));
-          const added = [];
-          for (const item of payload.new_products) {
-            const card = normalizeProductToCard(item);
-            const key = card.variant_key || `${card.title}|${card.store}`;
-            if (!existingKeys.has(key)) {
-              existingKeys.add(key);
-              added.push(card);
-            }
-          }
-          if (added.length > 0) {
-            AppState.categoryDealsCache["search"] = currentList.concat(added);
-            if (countEl) countEl.textContent = `${AppState.categoryDealsCache["search"].length} products`;
-          }
-        }
-      } catch (err) {
-        console.warn("[SSE] Failed parsing store_update event:", err);
-      }
-    });
-
-    es.addEventListener("complete", (e) => {
-      if (thisSearchId !== AppState.activeSearchId || currentController.signal.aborted) return;
-      try {
-        const payload = JSON.parse(e.data);
-        es.close();
-        if (AppState.searchEventSource === es) {
-          AppState.searchEventSource = null;
-        }
-        finalizeResults(payload.products || []);
-      } catch (err) {
-        console.warn("[SSE] Failed parsing complete event:", err);
-        fallbackFetch();
-      }
-    });
-
-    es.onerror = (err) => {
-      es.close();
-      if (AppState.searchEventSource === es) {
-        AppState.searchEventSource = null;
-      }
-      if (!receivedAnyData && !currentController.signal.aborted && thisSearchId === AppState.activeSearchId) {
-        fallbackFetch();
-      } else {
-        finalizeResults(AppState.categoryDealsCache["search"] || []);
-      }
-    };
-  } else {
-    await fallbackFetch();
   }
 }
 
@@ -2277,6 +2436,21 @@ async function executeNaturalSearch(query, options = {}) {
 async function loadCheckVerdict(urlOrQuery) {
   const container = document.getElementById("check-verdict-container");
   if (!container) return;
+
+  if (!canUseFeature("deal_checker")) {
+    container.innerHTML = `
+      <div class="locked-feature-card">
+        <div class="locked-icon-badge">🔒</div>
+        <div class="locked-card-title">Deal Checker is a PRO Feature</div>
+        <p class="locked-card-desc">Single-URL authenticity checks, 90-day price distribution graphs, and empirical recommendations are available on <strong>Pro</strong> and <strong>Ultra</strong> plans.</p>
+        <div class="locked-card-actions">
+          <button onclick="openPlanUpgradeModal('deal_checker')" class="btn-primary-nav">Upgrade to Pro</button>
+          <button onclick="navigateToDashboard()" class="btn-ghost-nav">Back to Search</button>
+        </div>
+      </div>
+    `;
+    return;
+  }
 
   container.innerHTML = `
     <div style="text-align: center; padding: 60px 0;">
@@ -2481,6 +2655,10 @@ async function pollScannerStatus() {
 // Tracking & Watchlist Modal
 // ==========================================================================
 function openTrackModal(vKey, title, currentPrice) {
+  if (!canUseFeature("price_alerts")) {
+    showFeatureLockedPrompt("price_alerts");
+    return;
+  }
   const modal = document.getElementById("modal-tracking");
   const keyInput = document.getElementById("track-variant-key");
   const titleEl = document.getElementById("track-product-title");
@@ -2515,6 +2693,12 @@ async function submitTrackPrice() {
       body: JSON.stringify({ variant_key: vKey, target_price: targetPrice }),
     });
 
+    if (res.status === 403) {
+      closeTrackModal();
+      showFeatureLockedPrompt("watchlist");
+      return;
+    }
+
     if (res.ok) {
       if (msgEl) {
         msgEl.style.color = "#059669";
@@ -2525,7 +2709,7 @@ async function submitTrackPrice() {
       const err = await res.json();
       if (msgEl) {
         msgEl.style.color = "#dc2626";
-        msgEl.textContent = err.detail || "Tracking registration failed.";
+        msgEl.textContent = err.detail?.message || err.detail || "Tracking registration failed.";
       }
     }
   } catch (e) {
@@ -2534,6 +2718,10 @@ async function submitTrackPrice() {
 }
 
 function openWatchlistModal() {
+  if (!canAccess("watchlist")) {
+    showFeatureLockedPrompt("watchlist");
+    return;
+  }
   const modal = document.getElementById("modal-watchlist");
   if (modal) {
     modal.style.display = "flex";
@@ -2554,27 +2742,39 @@ async function loadMyWatchlist() {
 
   try {
     const res = await fetchWithTimeout(`${API_BASE}/track/mine`, {}, 6000);
+    if (res.status === 403) {
+      listEl.innerHTML = `
+        <div style="text-align: center; padding: 24px 12px;">
+          <div style="font-size: 28px; margin-bottom: 8px;">🔒</div>
+          <h4 style="font-size: 14px; font-weight: 700; color: var(--text-main); margin-bottom: 6px;">Watchlist Available on Pro & Ultra</h4>
+          <p style="font-size: 12px; color: var(--text-muted); margin-bottom: 14px;">Price drop alerts and tracked products are available on Pro and Ultra plans.</p>
+          <button onclick="closeWatchlistModal(); openPlanUpgradeModal('watchlist');" class="btn-primary-nav" style="font-size: 12px; padding: 6px 14px;">Upgrade to Pro</button>
+        </div>
+      `;
+      return;
+    }
     if (!res.ok) throw new Error("Could not fetch watchlist");
-    const items = await res.json();
+    const data = await res.json();
+    const items = Array.isArray(data) ? data : (data.tracked || []);
 
     if (items.length === 0) {
-      listEl.innerHTML = `<p style="color: var(--text-muted); font-size: 13px; text-align: center; padding: 20px;">You are not tracking any products yet. Click 🔔 on any product to set a price target.</p>`;
+      listEl.innerHTML = `<p style="color: var(--text-muted); font-size: 13px; text-align: center; padding: 20px;">No products tracked yet. Click 🔔 on any product to set a price target.</p>`;
       return;
     }
 
     listEl.innerHTML = items.map(it => `
       <div style="display: flex; align-items: center; justify-content: space-between; padding: 12px; border-bottom: 1px solid var(--border-subtle);">
         <div>
-          <h4 style="font-size: 13px; font-weight: 700; color: var(--text-primary);">${escapeHTML(it.variant_key.replace(/\|/g, " "))}</h4>
+          <h4 style="font-size: 13px; font-weight: 700; color: var(--text-primary);">${escapeHTML((it.variant_key || "").replace(/\|/g, " "))}</h4>
           <span style="font-size: 12px; color: var(--text-muted);">Target: ${fmtINR(it.target_price)}</span>
         </div>
-        <button onclick="deleteTrackedProduct('${escapeHTML(it.variant_key)}')" style="background: none; border: none; color: #dc2626; cursor: pointer; font-size: 12px; font-weight: 700;">
+        <button onclick="deleteTrackedProduct('${escapeHTML(it.variant_key || "")}')" style="background: none; border: none; color: #dc2626; cursor: pointer; font-size: 12px; font-weight: 700;">
           Remove
         </button>
       </div>
     `).join("");
   } catch (e) {
-    listEl.innerHTML = `<p style="color: var(--text-muted); font-size: 13px; text-align: center; padding: 20px;">Please login to view your personal tracking list.</p>`;
+    listEl.innerHTML = `<p style="color: var(--text-muted); font-size: 13px; text-align: center; padding: 20px;">No products tracked yet. Click 🔔 on any product to set a price target.</p>`;
   }
 }
 
@@ -2588,9 +2788,311 @@ async function deleteTrackedProduct(vKey) {
 }
 
 // ==========================================================================
+// Central Access Control & Plan Gating (Free, Pro, Ultra)
+// ==========================================================================
+
+const FEATURE_ACCESS = {
+  // Core search and discovery (Available to Free, Pro, Ultra)
+  search: ["free", "pro", "ultra"],
+  search_bar: ["free", "pro", "ultra"],
+  natural_search: ["free", "pro", "ultra"],
+  category_search: ["free", "pro", "ultra"],
+  search_results: ["free", "pro", "ultra"],
+  product_details: ["free", "pro", "ultra"],
+  deal_search: ["free", "pro", "ultra"],
+  product_browsing: ["free", "pro", "ultra"],
+  deal_finder: ["free", "pro", "ultra"],
+  "24h_updates": ["free", "pro", "ultra"],
+
+  // Premium features (Exclusive to Pro & Ultra)
+  price_history: ["pro", "ultra"],
+  price_prediction: ["pro", "ultra"],
+  deal_score: ["pro", "ultra"],
+  verdict: ["pro", "ultra"],
+  ai_deal_analysis: ["pro", "ultra"],
+  buy_now_wait_avoid: ["pro", "ultra"],
+  fake_discount_detection: ["pro", "ultra"],
+  discount_detector: ["pro", "ultra"],
+  cheaper_elsewhere: ["pro", "ultra"],
+  compare: ["pro", "ultra"],
+  product_comparison: ["pro", "ultra"],
+  watchlist: ["pro", "ultra"],
+  price_alerts: ["pro", "ultra"],
+  saved_products: ["pro", "ultra"],
+  ai_assistant: ["pro", "ultra"],
+  copilot: ["pro", "ultra"],
+  deal_radar: ["pro", "ultra"],
+  deal_checker: ["pro", "ultra"],
+  investigate: ["pro", "ultra"],
+  deal_intelligence: ["pro", "ultra"],
+  scanner_telemetry: ["pro", "ultra"],
+  "30min_updates": ["pro", "ultra"],
+  new_deal_discovery: ["free", "pro", "ultra"],
+  price_updates: ["free", "pro", "ultra"],
+  priority_scanning: ["ultra"],
+};
+
+const PLAN_FEATURES_CLIENT = {
+  free: {
+    deal_finder: true,
+    deal_search: true,
+    product_browsing: true,
+    product_details: true,
+    "24h_updates": true,
+    "30min_updates": false,
+    new_deal_discovery: true,
+    price_updates: true,
+    ai_assistant: false,
+    compare: false,
+    watchlist: false,
+  },
+  pro: {
+    deal_finder: true,
+    deal_search: true,
+    product_browsing: true,
+    product_details: true,
+    "24h_updates": false,
+    "30min_updates": true,
+    new_deal_discovery: true,
+    price_updates: true,
+    ai_assistant: true,
+    compare: true,
+    watchlist: true,
+  },
+  ultra: {
+    deal_finder: true,
+    deal_search: true,
+    product_browsing: true,
+    product_details: true,
+    "24h_updates": false,
+    "30min_updates": true,
+    new_deal_discovery: true,
+    price_updates: true,
+    ai_assistant: true,
+    compare: true,
+    watchlist: true,
+  },
+};
+
+const FEATURE_TITLES = {
+  price_history: "Price History & 90-Day Analysis",
+  price_prediction: "Future Price Prediction",
+  deal_score: "TRUE DEAL SCORE",
+  verdict: "Buy Now / Wait / Avoid Recommendations",
+  ai_deal_analysis: "AI Deal Intelligence & Scoring",
+  fake_discount_detection: "Fake Discount Detection",
+  cheaper_elsewhere: "Cheaper Elsewhere Store Arbitrage",
+  compare: "Product Face-Off Comparison",
+  product_comparison: "Product Face-Off Comparison",
+  watchlist: "Saved Products & Watchlist",
+  price_alerts: "Price Drop Alerts & Tracking",
+  ai_assistant: "AI Shopping Assistant / Copilot",
+  copilot: "AI Shopping Assistant / Copilot",
+  deal_radar: "Deal Radar Outlier Detection",
+  deal_checker: "Verified Deal Checker",
+  investigate: "Deal Intelligence & Investigation",
+  deal_intelligence: "Deal Intelligence & Investigation",
+  scanner_telemetry: "Autonomous Scanner Telemetry & Health",
+  "30min_updates": "30-Minute Real-Time Scraper Sweeps",
+};
+
+function getCurrentPlan() {
+  const storedUser = localStorage.getItem("dealfinder_auth_user");
+  if (storedUser) {
+    try {
+      const u = JSON.parse(storedUser);
+      if (u && (u.plan || u.tier)) {
+        return (u.plan || u.tier).toLowerCase();
+      }
+    } catch (_) {}
+  }
+  return AppState.currentUser?.plan || "free";
+}
+
+function canUseFeature(feature) {
+  const plan = getCurrentPlan();
+  const allowed = FEATURE_ACCESS[feature];
+  if (!allowed) {
+    const rules = PLAN_FEATURES_CLIENT[plan] || PLAN_FEATURES_CLIENT.free;
+    return Boolean(rules[feature]);
+  }
+  return allowed.includes(plan);
+}
+
+function canAccess(feature) {
+  return canUseFeature(feature);
+}
+
+function showFeatureLockedPrompt(feature) {
+  const label = FEATURE_TITLES[feature] || "This feature";
+  showToast(`🔒 ${label} is available on Pro and Ultra plans.`);
+  openPlanUpgradeModal(feature);
+}
+
+function openPlanUpgradeModal(feature = null) {
+  const modal = document.getElementById("modal-plan-upgrade");
+  if (!modal) return;
+  modal.style.display = "flex";
+
+  const currentPlan = getCurrentPlan();
+
+  // Highlight active user plan card
+  ["free", "pro", "ultra"].forEach(p => {
+    const card = document.getElementById(`card-plan-${p}`);
+    if (card) {
+      if (p === currentPlan) {
+        card.classList.add("active-user-plan");
+      } else {
+        card.classList.remove("active-user-plan");
+      }
+    }
+  });
+
+  const banner = document.getElementById("plan-upgrade-locked-banner");
+  const headingEl = document.getElementById("locked-feature-title");
+  const subEl = document.getElementById("locked-feature-subtitle");
+  const intro = document.getElementById("plan-upgrade-intro");
+
+  if (feature && banner) {
+    banner.style.display = "block";
+    const title = FEATURE_TITLES[feature] || "Premium Feature";
+    if (headingEl) headingEl.textContent = `🔒 ${title}`;
+    if (subEl) subEl.textContent = "This feature is available on Pro and Ultra plans.";
+    if (intro) intro.style.display = "none";
+  } else {
+    if (banner) banner.style.display = "none";
+    if (intro) {
+      intro.style.display = "block";
+      intro.innerHTML = "Upgrade to <strong>Pro</strong> or <strong>Ultra</strong> to unlock the AI Shopping Assistant, side-by-side Product Face-Off, Price Drop Watchlists, and 30-minute real-time deal sweeps.";
+    }
+  }
+}
+
+function closePlanUpgradeModal() {
+  const modal = document.getElementById("modal-plan-upgrade");
+  if (modal) modal.style.display = "none";
+}
+
+function syncPlanUI() {
+  const plan = getCurrentPlan();
+  const isFree = plan === "free";
+
+  // 1. Navigation items
+  const navAsk = document.getElementById("nav-link-ask");
+  if (navAsk) {
+    navAsk.innerHTML = isFree ? `🧠 Ask DealFinder <span class="nav-lock">🔒</span>` : `🧠 Ask DealFinder`;
+    navAsk.title = isFree ? "AI Shopping Assistant 🔒 (Pro & Ultra)" : "AI Shopping Assistant";
+  }
+
+  const navRadar = document.getElementById("nav-link-radar");
+  if (navRadar) {
+    navRadar.innerHTML = isFree ? `Deal Radar <span class="nav-lock">🔒</span>` : `Deal Radar`;
+    navRadar.title = isFree ? "Deal Radar 🔒 (Pro & Ultra)" : "Deal Radar";
+  }
+
+  const navWatchlist = document.getElementById("nav-link-watchlist");
+  if (navWatchlist) {
+    navWatchlist.innerHTML = isFree ? `Watchlist <span class="nav-lock">🔒</span>` : `Watchlist`;
+    navWatchlist.title = isFree ? "Price Alerts & Watchlist 🔒 (Pro & Ultra)" : "Price Watchlist";
+  }
+
+  const navCompare = document.getElementById("nav-link-compare");
+  if (navCompare) {
+    navCompare.innerHTML = isFree ? `Compare <span class="nav-lock">🔒</span>` : `Compare`;
+    navCompare.title = isFree ? "Product Face-Off Comparison 🔒 (Pro & Ultra)" : "Product Comparison";
+  }
+
+  // 2. Header compare button
+  const headerCompareBtn = document.getElementById("header-btn-compare");
+  const headerCompareIcon = document.getElementById("header-compare-icon");
+  if (headerCompareBtn && headerCompareIcon) {
+    if (isFree) {
+      headerCompareIcon.innerHTML = `⚖️<span class="btn-lock-mini" style="position:relative;top:-3px;font-size:10px;">🔒</span>`;
+      headerCompareBtn.title = "Compare Products 🔒 (Pro & Ultra feature)";
+    } else {
+      headerCompareIcon.textContent = `⚖️`;
+      headerCompareBtn.title = "Compare Selected Products";
+    }
+  }
+
+  // 3. Hero tab for Ask AI
+  const tabAsk = document.getElementById("tab-mode-ask");
+  if (tabAsk) {
+    if (isFree) {
+      tabAsk.innerHTML = `<span>🧠</span> Ask DealFinder <span class="ai-badge-chip badge-chip-locked">🔒 Pro</span>`;
+    } else {
+      tabAsk.innerHTML = `<span>🧠</span> Ask DealFinder <span class="ai-badge-chip">AI Assistant</span>`;
+    }
+  }
+
+  // 4. Scanner Pill
+  const scannerPill = document.querySelector(".scanner-pill");
+  if (scannerPill) {
+    if (isFree) {
+      scannerPill.title = "Autonomous Scanner · Retailer telemetry details available on Pro/Ultra 🔒";
+    } else {
+      scannerPill.title = "Autonomous scraper status — Click to view retailer health";
+    }
+  }
+
+  // 5. Category sort dropdown
+  const sortSelect = document.getElementById("category-sort-select");
+  if (sortSelect) {
+    const dealScoreOpt = sortSelect.querySelector("option[value='deal_score_desc']");
+    if (dealScoreOpt) {
+      dealScoreOpt.textContent = isFree ? "Highest Deal Score 🔒 (Pro)" : "Highest Deal Score";
+    }
+  }
+
+  // 6. Refresh displayed cards and radar on screen to match current plan
+  const trendGrid = document.getElementById("trending-deals-grid");
+  if (trendGrid && AppState.trendingDeals && AppState.trendingDeals.length > 0) {
+    trendGrid.innerHTML = AppState.trendingDeals.slice(0, 8).map(renderDealCard).join("");
+  }
+
+  const radarGrid = document.getElementById("radar-events-grid");
+  if (radarGrid && AppState.radarEvents && AppState.radarEvents.length > 0) {
+    radarGrid.innerHTML = AppState.radarEvents.slice(0, 4).map(renderRadarCard).join("");
+  }
+
+  const catGrid = document.getElementById("category-products-grid");
+  if (catGrid && AppState.activeCategory && AppState.categoryDealsCache[AppState.activeCategory]) {
+    applyCategoryFiltersAndRender();
+  }
+
+  updateCardCompareButtons();
+}
+
+// ==========================================================================
 // Authentication Modal & Controllers
 // ==========================================================================
+
 function initAuthUI() {
+  updateAuthButtonState();
+  syncAuthWithBackend();
+}
+
+async function syncAuthWithBackend() {
+  if (!AppState.authToken) {
+    updateAuthButtonState();
+    return;
+  }
+  try {
+    const res = await fetchWithTimeout(`${API_BASE}/auth/me`, {}, 4000);
+    if (res.ok) {
+      const data = await res.json();
+      const plan = (data.plan || data.tier || "free").toLowerCase();
+      AppState.currentUser = { email: data.email, userId: data.user_id, plan: plan };
+      localStorage.setItem("dealfinder_auth_user", JSON.stringify(AppState.currentUser));
+    } else if (res.status === 401) {
+      AppState.authToken = null;
+      AppState.currentUser = null;
+      localStorage.removeItem("dealfinder_auth_token");
+      localStorage.removeItem("dealfinder_auth_user");
+    }
+  } catch (_) {
+    // Offline / local cache preserved
+  }
   updateAuthButtonState();
 }
 
@@ -2618,7 +3120,7 @@ function setAuthTab(mode) {
   if (mode === "login") {
     if (tabLogin) tabLogin.classList.add("active");
     if (tabSignup) tabSignup.classList.remove("active");
-    if (submitBtn) submitBtn.textContent = "Log In to DealFinder";
+    if (submitBtn) submitBtn.textContent = "Continue";
     submitBtn?.setAttribute("data-mode", "login");
   } else {
     if (tabLogin) tabLogin.classList.remove("active");
@@ -2628,36 +3130,62 @@ function setAuthTab(mode) {
   }
 }
 
-async function handleAuthSubmit() {
+function quickLoginDemo(email) {
+  const emailInput = document.getElementById("auth-input-email");
+  if (emailInput) emailInput.value = email;
+  handleAuthSubmit(email);
+}
+
+async function handleAuthSubmit(forcedEmail = null) {
   const submitBtn = document.getElementById("btn-auth-submit");
   const mode = submitBtn?.getAttribute("data-mode") || "login";
-  const email = document.getElementById("auth-input-email")?.value.trim();
-  const password = document.getElementById("auth-input-password")?.value;
+  const email = (forcedEmail || document.getElementById("auth-input-email")?.value || "").trim().toLowerCase();
+  const password = document.getElementById("auth-input-password")?.value || "";
   const msgEl = document.getElementById("auth-error-msg");
 
-  if (!email || !password) {
-    if (msgEl) msgEl.textContent = "Please provide email and password.";
+  const isDemo = ["free@gmail.com", "pro@gmail.com", "ultra@gmail.com"].includes(email);
+
+  if (!email) {
+    if (msgEl) msgEl.textContent = "Please provide an email address.";
     return;
   }
 
-  const endpoint = mode === "signup" ? `${API_BASE}/auth/signup` : `${API_BASE}/auth/login`;
+  if (!isDemo && !password && mode === "signup") {
+    if (msgEl) msgEl.textContent = "Please provide a password.";
+    return;
+  }
+
+  const endpoint = mode === "signup" && !isDemo ? `${API_BASE}/auth/signup` : `${API_BASE}/auth/login`;
 
   try {
     const res = await fetchWithTimeout(endpoint, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ email, password }),
+      body: JSON.stringify({ email, password: password || "demo_no_password" }),
     });
 
     const data = await res.json();
 
     if (res.ok && data.token) {
       AppState.authToken = data.token;
-      AppState.currentUser = { email: data.email, userId: data.user_id };
+      const plan = (data.plan || data.tier || (isDemo ? email.split('@')[0] : "free")).toLowerCase();
+      AppState.currentUser = { email: data.email, userId: data.user_id, plan: plan };
       localStorage.setItem("dealfinder_auth_token", data.token);
       localStorage.setItem("dealfinder_auth_user", JSON.stringify(AppState.currentUser));
       updateAuthButtonState();
       closeAuthModal();
+      showToast(`Welcome! Logged in as ${plan.toUpperCase()} tier (${escapeHTML(data.email)})`);
+
+      // Refresh route views if applicable
+      const hash = window.location.hash;
+      if (hash.startsWith("#/compare")) {
+        renderCompareView();
+      } else if (hash.startsWith("#/ask")) {
+        const qEl = document.getElementById("ask-header-query");
+        if (qEl && qEl.textContent && qEl.textContent !== "AI Shopping Assistant") {
+          executeAskDealFinder(qEl.textContent.replace(/"/g, ""));
+        }
+      }
     } else {
       if (msgEl) msgEl.textContent = data.detail || "Authentication failed.";
     }
@@ -2667,11 +3195,18 @@ async function handleAuthSubmit() {
 }
 
 function handleLogout() {
+  if (AppState.authToken) {
+    fetchWithTimeout(`${API_BASE}/auth/logout`, { method: "POST" }).catch(() => {});
+  }
   AppState.authToken = null;
   AppState.currentUser = null;
   localStorage.removeItem("dealfinder_auth_token");
   localStorage.removeItem("dealfinder_auth_user");
   updateAuthButtonState();
+  showToast("Logged out. Returned to Free tier.");
+  if (window.location.hash.startsWith("#/compare")) {
+    renderCompareView();
+  }
 }
 
 function updateAuthButtonState() {
@@ -2683,82 +3218,705 @@ function updateAuthButtonState() {
     try { AppState.currentUser = JSON.parse(storedUser); } catch(e) {}
   }
 
+  const plan = getCurrentPlan();
+  const planBadgeHtml = `<span class="plan-badge plan-badge-${plan}" onclick="openPlanUpgradeModal()" title="Current Membership Plan: ${plan.toUpperCase()} (Click to change)">${plan.toUpperCase()}</span>`;
+
   if (AppState.authToken && AppState.currentUser) {
     authContainer.innerHTML = `
+      ${planBadgeHtml}
       <span style="font-size: 13px; font-weight: 600; color: var(--text-secondary);">👤 ${escapeHTML(AppState.currentUser.email.split('@')[0])}</span>
       <button onclick="handleLogout()" class="btn-ghost-nav" style="font-size: 12px; padding: 6px 10px;">Log Out</button>
     `;
   } else {
     authContainer.innerHTML = `
+      ${planBadgeHtml}
       <button onclick="openAuthModal('login')" class="btn-ghost-nav">Log In</button>
       <button onclick="openAuthModal('signup')" class="btn-primary-nav">Sign Up</button>
     `;
   }
+  syncPlanUI();
 }
 
 // ==========================================================================
-// Compare Face-Off Controller
+// Compare Face-Off Controller & UX
 // ==========================================================================
-function toggleCompare(vKey) {
-  if (AppState.selectedForCompare.has(vKey)) {
-    AppState.selectedForCompare.delete(vKey);
-  } else {
-    if (AppState.selectedForCompare.size >= 4) {
-      alert("You can compare up to 4 products at once.");
-      return;
+
+const COMPARE_STORAGE_KEY = "dealfinder_compare_selection";
+
+function saveCompareSelection(list) {
+  try {
+    const arr = Array.from(list.values());
+    sessionStorage.setItem(COMPARE_STORAGE_KEY, JSON.stringify(arr));
+  } catch (_) {}
+}
+
+function loadCompareSelection() {
+  const map = new Map();
+  try {
+    const raw = sessionStorage.getItem(COMPARE_STORAGE_KEY);
+    if (raw) {
+      const arr = JSON.parse(raw);
+      if (Array.isArray(arr)) {
+        for (const item of arr) {
+          if (item && item.variant_key) {
+            map.set(item.variant_key, item);
+          }
+        }
+      }
     }
-    AppState.selectedForCompare.add(vKey);
+  } catch (_) {}
+  return map;
+}
+
+function getCompareList() {
+  if (!AppState.selectedForCompare) {
+    AppState.selectedForCompare = loadCompareSelection();
+  } else if (AppState.selectedForCompare instanceof Set) {
+    const oldSet = AppState.selectedForCompare;
+    AppState.selectedForCompare = new Map();
+    for (const k of oldSet) {
+      AppState.selectedForCompare.set(k, { variant_key: k, title: k });
+    }
+    saveCompareSelection(AppState.selectedForCompare);
+  } else if (AppState.selectedForCompare.size === 0) {
+    const saved = loadCompareSelection();
+    if (saved.size > 0) {
+      AppState.selectedForCompare = saved;
+    }
+  }
+  return AppState.selectedForCompare;
+}
+
+function isProductSelectedForCompare(vKey) {
+  if (!vKey) return false;
+  const list = getCompareList();
+  if (list.has(vKey)) return true;
+  return false;
+}
+
+function toggleCompare(vKey, itemData = {}) {
+  if (!vKey) return;
+  const list = getCompareList();
+
+  // 1. Check if exact variant key or matching title is already in list (Toggle off)
+  let existingKey = null;
+  if (list.has(vKey)) {
+    existingKey = vKey;
+  } else if (itemData.title) {
+    const normNewTitle = itemData.title.trim().toLowerCase();
+    for (const [k, item] of list.entries()) {
+      if (item.title && item.title.trim().toLowerCase() === normNewTitle) {
+        existingKey = k;
+        break;
+      }
+    }
   }
 
+  if (existingKey) {
+    list.delete(existingKey);
+    saveCompareSelection(list);
+    showCompareNotification("Removed product from comparison", "info");
+    updateCompareUI();
+    return;
+  }
+
+  // Check plan entitlement for Compare feature
+  if (!canAccess("compare")) {
+    showFeatureLockedPrompt("compare");
+    return;
+  }
+
+  // 2. Enforce maximum 4 items
+  if (list.size >= 4) {
+    showCompareNotification("You can compare up to 4 products at once. Remove one to add another.", "warning");
+    return;
+  }
+
+  // 3. Fallback extraction from DOM if metadata missing
+  let title = itemData.title;
+  let price = itemData.price;
+  let store = itemData.store;
+  let img = itemData.image_url;
+
+  if (!title) {
+    const cardEl = document.querySelector(`.deal-card[data-vkey="${CSS.escape ? CSS.escape(vKey) : vKey}"]`);
+    if (cardEl) {
+      const titleEl = cardEl.querySelector(".card-title");
+      const priceEl = cardEl.querySelector(".card-price");
+      const storeEl = cardEl.querySelector(".store-badge");
+      const imgEl = cardEl.querySelector(".card-img-wrap img");
+      if (titleEl) title = titleEl.textContent.trim();
+      if (priceEl) price = parseFloat(cardEl.getAttribute("data-price")) || 0;
+      if (storeEl) store = storeEl.textContent.replace("🏪", "").trim();
+      if (imgEl) img = imgEl.src;
+    }
+  }
+
+  const cleanTitle = title || vKey.replace(/\|/g, " ").replace(/none/g, "").trim();
+
+  list.set(vKey, {
+    variant_key: vKey,
+    title: cleanTitle,
+    price: price || 0,
+    mrp: itemData.mrp || (price ? Math.round(price * 1.25) : 0),
+    store: store || "Store",
+    image_url: img || "",
+    deal_score: itemData.deal_score !== undefined ? itemData.deal_score : null,
+    recommendation: itemData.recommendation || "INSUFFICIENT_DATA",
+    rating: itemData.rating !== undefined ? itemData.rating : null,
+    review_count: itemData.review_count !== undefined ? itemData.review_count : null,
+    availability: itemData.availability || "in_stock",
+    specs: itemData.specs || {},
+  });
+
+  saveCompareSelection(list);
+  const truncated = cleanTitle.length > 25 ? cleanTitle.substring(0, 25) + "…" : cleanTitle;
+  showCompareNotification(`Added "${truncated}" to compare`, "success");
+
+  updateCompareUI();
+}
+
+function removeCompareItem(vKey) {
+  const list = getCompareList();
+  if (list.has(vKey)) {
+    list.delete(vKey);
+    saveCompareSelection(list);
+    updateCompareUI();
+    showCompareNotification("Product removed from comparison", "info");
+  }
+}
+
+function clearCompareSelection() {
+  const list = getCompareList();
+  list.clear();
+  saveCompareSelection(list);
+  updateCompareUI();
+  showCompareNotification("Cleared comparison selection", "info");
+}
+
+function navigateToCompareView() {
+  if (!canUseFeature("compare")) {
+    openPlanUpgradeModal("compare");
+    return;
+  }
+  const list = getCompareList();
+  if (list.size < 2) {
+    showCompareNotification("Select at least 2 products to compare.", "warning");
+    return;
+  }
+  window.location.hash = "#/compare";
+}
+
+function updateCompareUI() {
+  const list = getCompareList();
+  const count = list.size;
+
+  // 1. Header counter badge
   const badge = document.getElementById("compare-count-badge");
-  if (badge) badge.textContent = AppState.selectedForCompare.size;
+  if (badge) badge.textContent = count;
 
-  if (AppState.selectedForCompare.size >= 2) {
-    window.location.hash = "#/compare";
+  // 2. Product card buttons on the screen
+  updateCardCompareButtons();
+
+  // 3. Persistent bottom dock
+  renderBottomCompareBar();
+
+  // 4. If current view is compare view, re-render it
+  if (window.location.hash.startsWith("#/compare")) {
+    renderCompareView();
   }
+}
+
+function updateCardCompareButtons() {
+  const list = getCompareList();
+  const buttons = document.querySelectorAll(".btn-compare-action");
+  buttons.forEach(btn => {
+    const vKey = btn.getAttribute("data-compare-vkey");
+    if (!vKey) return;
+    const isAdded = list.has(vKey);
+    if (isAdded) {
+      btn.classList.add("active");
+      btn.innerHTML = `✓ Added`;
+      btn.title = "Remove from comparison";
+    } else {
+      btn.classList.remove("active");
+      btn.innerHTML = `+ Compare`;
+      btn.title = "Add to comparison";
+    }
+  });
+}
+
+function renderBottomCompareBar() {
+  const dock = document.getElementById("compare-bottom-bar");
+  if (!dock) return;
+
+  const list = getCompareList();
+  const count = list.size;
+  const isCompareHash = window.location.hash.startsWith("#/compare");
+
+  // Hide dock if Free tier, no items, or already on compare page
+  if (!canUseFeature("compare") || count === 0 || isCompareHash) {
+    dock.style.display = "none";
+    return;
+  }
+
+  dock.style.display = "block";
+
+  const countBadge = document.getElementById("compare-dock-count");
+  if (countBadge) countBadge.textContent = `${count} selected`;
+
+  const hintEl = document.getElementById("compare-dock-hint");
+  if (hintEl) {
+    if (count === 1) {
+      hintEl.textContent = "Select at least 1 more product to compare (up to 4).";
+    } else {
+      hintEl.textContent = "Ready for side-by-side face-off comparison.";
+    }
+  }
+
+  const chipsContainer = document.getElementById("compare-dock-chips");
+  if (chipsContainer) {
+    chipsContainer.innerHTML = Array.from(list.values()).map(it => {
+      const img = it.image_url || "https://images.unsplash.com/photo-1526170375885-4d8ecf77b99f?auto=format&fit=crop&w=400&q=80";
+      return `
+        <div class="compare-dock-chip">
+          <img src="${escapeHTML(img)}" alt="" class="compare-chip-thumb" onerror="this.onerror=null;this.src='https://images.unsplash.com/photo-1526170375885-4d8ecf77b99f?auto=format&fit=crop&w=400&q=80'" />
+          <div class="compare-chip-info">
+            <span class="compare-chip-title" title="${escapeHTML(it.title)}">${escapeHTML(truncateText(it.title, 20))}</span>
+            <span class="compare-chip-price">${fmtINR(it.price)}</span>
+          </div>
+          <button class="compare-chip-remove" onclick="removeCompareItem('${escapeHTML(it.variant_key)}')" title="Remove">×</button>
+        </div>
+      `;
+    }).join("");
+  }
+
+  const compareBtn = document.getElementById("btn-compare-now");
+  if (compareBtn) {
+    if (count >= 2) {
+      compareBtn.disabled = false;
+      compareBtn.innerHTML = `Compare (${count}) →`;
+    } else {
+      compareBtn.disabled = true;
+      compareBtn.innerHTML = `Compare Now →`;
+    }
+  }
+}
+
+let _compareToastTimer = null;
+function showCompareNotification(message, type = "info") {
+  let toast = document.getElementById("compare-toast-notification");
+  if (!toast) {
+    toast = document.createElement("div");
+    toast.id = "compare-toast-notification";
+    toast.className = "compare-toast";
+    document.body.appendChild(toast);
+  }
+
+  let icon = "⚖️";
+  if (type === "success") icon = "✓";
+  if (type === "warning") icon = "⚠️";
+  if (type === "info") icon = "ℹ️";
+
+  toast.innerHTML = `<span>${icon}</span> <span>${escapeHTML(message)}</span>`;
+  toast.style.display = "flex";
+  toast.style.opacity = "1";
+
+  if (_compareToastTimer) clearTimeout(_compareToastTimer);
+  _compareToastTimer = setTimeout(() => {
+    toast.style.opacity = "0";
+    setTimeout(() => { toast.style.display = "none"; }, 200);
+  }, 2500);
+}
+
+function truncateText(str, maxLen = 30) {
+  if (!str) return "";
+  const s = String(str);
+  if (s.length <= maxLen) return s;
+  return s.substring(0, maxLen) + "…";
 }
 
 async function renderCompareView() {
   const container = document.getElementById("compare-content-grid");
   if (!container) return;
 
-  const keys = Array.from(AppState.selectedForCompare);
-  if (keys.length < 2) {
-    container.innerHTML = renderEmptyState("Select at least 2 items to run a side-by-side face-off comparison.");
+  // Plan gating for Compare
+  if (!canAccess("compare")) {
+    container.innerHTML = `
+      <div class="locked-feature-card">
+        <div class="locked-icon-badge">⚖️</div>
+        <div class="locked-card-title">Product Comparison is a PRO Feature</div>
+        <p class="locked-card-desc">Compare is available on <strong>Pro</strong> and <strong>Ultra</strong> plans. Unlock side-by-side spec comparison, factual trade-off analysis, store price ladders, and winner highlights.</p>
+        <div class="locked-card-actions">
+          <button onclick="openPlanUpgradeModal('compare')" class="btn-primary-nav">Upgrade to Pro</button>
+          <button onclick="quickLoginDemo('pro@gmail.com')" class="btn-ghost-nav">Try Pro Demo (Instant)</button>
+        </div>
+      </div>
+    `;
     return;
   }
 
-  container.innerHTML = `<p style="text-align: center; padding: 40px; color: var(--text-muted);">Comparing product trade-offs...</p>`;
+  const list = getCompareList();
+  const keys = Array.from(list.keys());
+
+  // Ensure bottom dock is hidden when navigating to compare view
+  renderBottomCompareBar();
+
+  if (keys.length === 0) {
+    container.innerHTML = `
+      <div class="compare-empty-container">
+        <div class="compare-empty-icon">⚖️</div>
+        <h3>No Products Selected for Comparison</h3>
+        <p>Browse search results or top deals and click "<strong>+ Compare</strong>" on 2 to 4 products to compare prices, specifications, and Deal Scores side-by-side.</p>
+        <button onclick="navigateToDashboard()" class="btn-primary-nav" style="margin: 0 auto; display: block;">Browse Products</button>
+      </div>
+    `;
+    return;
+  }
+
+  if (keys.length === 1) {
+    const single = Array.from(list.values())[0];
+    container.innerHTML = `
+      <div class="compare-empty-container">
+        <div class="compare-empty-icon">⚖️</div>
+        <h3>Select At Least 1 More Product</h3>
+        <p>You have selected <strong>"${escapeHTML(single.title)}"</strong>. Select at least 1 more product (up to 4) to run a side-by-side trade-off comparison.</p>
+        <div style="display: flex; gap: 12px; justify-content: center; margin-top: 16px;">
+          <button onclick="navigateToDashboard()" class="btn-primary-nav">Add Another Product</button>
+          <button onclick="clearCompareSelection()" class="btn-ghost-nav">Clear Selection</button>
+        </div>
+      </div>
+    `;
+    return;
+  }
+
+  container.innerHTML = `
+    <div style="text-align: center; padding: 60px 20px; background: #ffffff; border-radius: 12px; border: 1px solid var(--border-subtle);">
+      <div style="font-size: 36px; margin-bottom: 12px;">⚖️</div>
+      <h3 style="font-size: 16px; font-weight: 700; color: var(--text-primary); margin-bottom: 6px;">Analyzing Product Differences...</h3>
+      <p style="font-size: 13px; color: var(--text-muted);">Comparing real-time prices, verified specs, and deal scores across ${keys.length} items.</p>
+    </div>
+  `;
 
   try {
     const res = await fetchWithTimeout(`${API_BASE}/compare`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ variant_keys: keys }),
+      body: JSON.stringify({
+        variant_keys: keys,
+        products: Array.from(list.values()),
+      }),
     });
 
-    if (!res.ok) throw new Error("Comparison failed");
-    const data = await res.json();
-    const items = data.items || [];
-
-    container.innerHTML = `
-      <div style="display: grid; grid-template-columns: repeat(${items.length}, 1fr); gap: 20px;">
-        ${items.map(it => `
-          <div style="background: #ffffff; border: 1px solid var(--border-subtle); border-radius: var(--radius-lg); padding: 20px;">
-            <h3 style="font-size: 16px; font-weight: 800; margin-bottom: 8px;">${escapeHTML(it.title)}</h3>
-            <div style="font-size: 22px; font-weight: 800; color: var(--text-primary); margin-bottom: 12px;">${fmtINR(it.price)}</div>
-            <div style="background: var(--bg-surface-subtle); padding: 10px; border-radius: var(--radius-sm); font-size: 12px; margin-bottom: 14px;">
-              ${escapeHTML(it.tradeoff_vs_cheapest || "Baseline value")}
-            </div>
-            <a href="${escapeHTML(it.best_store_url || '#')}" target="_blank" class="btn-primary-nav" style="display: block; text-align: center; font-size: 12px; padding: 8px;">
-              View at ${escapeHTML(it.best_store)}
-            </a>
+    if (res.status === 403) {
+      container.innerHTML = `
+        <div class="locked-feature-card">
+          <div class="locked-icon-badge">⚖️</div>
+          <div class="locked-card-title">Product Comparison is a PRO Feature</div>
+          <p class="locked-card-desc">Compare is available on <strong>Pro</strong> and <strong>Ultra</strong> plans. Unlock side-by-side spec comparison, factual trade-off analysis, store price ladders, and winner highlights.</p>
+          <div class="locked-card-actions">
+            <button onclick="openPlanUpgradeModal('compare')" class="btn-primary-nav">Upgrade to Pro</button>
+            <button onclick="quickLoginDemo('pro@gmail.com')" class="btn-ghost-nav">Try Pro Demo (Instant)</button>
           </div>
-        `).join("")}
+        </div>
+      `;
+      return;
+    }
+
+    if (!res.ok) {
+      throw new Error(`Comparison API returned status ${res.status}`);
+    }
+
+    const data = await res.json();
+    const products = data.products || data.items || [];
+
+    if (!products || products.length < 2) {
+      container.innerHTML = `
+        <div class="compare-empty-container">
+          <div class="compare-empty-icon">⚠️</div>
+          <h3>Insufficient Product Data</h3>
+          <p>We could not retrieve complete data for these items. They may have expired or have incomplete listings.</p>
+          <button onclick="navigateToDashboard()" class="btn-primary-nav" style="margin: 0 auto; display: block;">Return to Products</button>
+        </div>
+      `;
+      return;
+    }
+
+    const category = data.category || "general";
+    const categoryIcons = {
+      mobiles: "📱 Mobile",
+      laptops: "💻 Laptop",
+      fashion: "👗 Fashion",
+      electronics: "⚡ Electronics",
+      general: "📦 Product",
+    };
+    const catLabel = categoryIcons[category] || "Product";
+
+    const atAGlance = data.at_a_glance || {};
+    const differences = data.differences || [];
+    const specRows = data.spec_rows || [];
+
+    let html = `
+      <div class="compare-view-header">
+        <div>
+          <div class="compare-header-badge">${catLabel} Comparison</div>
+          <h2 class="section-title" style="margin: 0 0 4px 0;">Product Face-Off Comparison</h2>
+          <p style="font-size: 13px; color: var(--text-muted); margin: 0;">Comparing ${products.length} products with factual trade-offs and verified specifications.</p>
+        </div>
+        <div style="display: flex; gap: 10px; align-items: center;">
+          <button onclick="navigateToDashboard()" class="btn-ghost-nav">← Back to Results</button>
+          <button onclick="clearCompareSelection()" class="btn-ghost-nav" style="color: #ef4444;" title="Remove all items">Clear All</button>
+        </div>
+      </div>
+
+      <!-- 1. Top Product Cards Grid -->
+      <div class="compare-top-cards" style="grid-template-columns: repeat(${products.length}, minmax(220px, 1fr));">
+        ${products.map(p => {
+          const img = p.image_url || "https://images.unsplash.com/photo-1526170375885-4d8ecf77b99f?auto=format&fit=crop&w=400&q=80";
+          const ratingStr = p.rating ? `${Number(p.rating).toFixed(1)} ★` : "Not available";
+          const reviewsStr = p.review_count ? `(${Number(p.review_count).toLocaleString("en-IN")} reviews)` : "";
+          const dealScoreStr = p.deal_score !== null && p.deal_score !== undefined ? `${Math.round(p.deal_score)}/100` : "Evaluating";
+          const recommendation = p.recommendation || "";
+          let scoreBadgeStyle = "background: var(--bg-surface-subtle); color: var(--text-muted); border: 1px solid var(--border-subtle);";
+          if (recommendation.toUpperCase() === "BUY" || (p.deal_score && p.deal_score >= 80)) {
+            scoreBadgeStyle = "background: #ecfdf5; color: #065f46; border: 1px solid #a7f3d0;";
+          } else if (recommendation.toUpperCase() === "WAIT" || (p.deal_score && p.deal_score >= 60)) {
+            scoreBadgeStyle = "background: #fffbeb; color: #92400e; border: 1px solid #fde68a;";
+          }
+
+          const dispDiscount = p.displayed_discount_pct ? `${Math.round(p.displayed_discount_pct)}% off` : null;
+          const storeName = p.store || p.best_store || (p.stores && p.stores[0]) || "Store";
+          const url = p.url || p.best_store_url || "#";
+          const avail = (p.availability || "in_stock").replace(/_/g, " ");
+
+          return `
+            <div class="compare-product-card">
+              <button class="compare-card-remove-btn" onclick="removeCompareItem('${escapeHTML(p.variant_key)}')" title="Remove this product">×</button>
+              
+              <div class="compare-card-image-wrap">
+                <img src="${escapeHTML(img)}" alt="${escapeHTML(p.title)}" onerror="this.onerror=null;this.src='https://images.unsplash.com/photo-1526170375885-4d8ecf77b99f?auto=format&fit=crop&w=400&q=80'" />
+              </div>
+
+              <div class="compare-card-title" title="${escapeHTML(p.title)}">${escapeHTML(p.title)}</div>
+
+              <div class="compare-card-price-wrap">
+                <span class="compare-card-price">${fmtINR(p.price)}</span>
+                ${p.mrp && p.mrp > p.price ? `<span class="compare-card-mrp">${fmtINR(p.mrp)}</span>` : ""}
+                ${dispDiscount ? `<span class="compare-card-discount">${dispDiscount}</span>` : ""}
+              </div>
+
+              <div class="compare-card-meta">
+                <div class="compare-meta-row">
+                  <span>Store</span>
+                  <span class="compare-meta-val">🏪 ${escapeHTML(storeName)}</span>
+                </div>
+                <div class="compare-meta-row">
+                  <span>Rating</span>
+                  <span class="compare-meta-val">${ratingStr} ${reviewsStr}</span>
+                </div>
+                <div class="compare-meta-row">
+                  <span>Deal Score</span>
+                  <span style="font-size: 11px; font-weight: 700; padding: 2px 6px; border-radius: 4px; ${scoreBadgeStyle}">
+                    ${dealScoreStr} ${recommendation && recommendation !== 'INSUFFICIENT_DATA' ? `• ${escapeHTML(recommendation)}` : ''}
+                  </span>
+                </div>
+                <div class="compare-meta-row">
+                  <span>Availability</span>
+                  <span class="compare-meta-val" style="text-transform: capitalize;">${escapeHTML(avail)}</span>
+                </div>
+              </div>
+
+              <a href="${escapeHTML(url)}" target="_blank" rel="noopener noreferrer" class="btn-primary-nav" style="display: block; text-align: center; font-size: 12px; padding: 8px 12px; margin-top: auto; text-decoration: none;">
+                View Product at ${escapeHTML(storeName)} ↗
+              </a>
+            </div>
+          `;
+        }).join("")}
+      </div>
+
+      <!-- 2. "At a Glance" Summary Strip -->
+      <div class="compare-glance-section">
+        <div class="compare-section-heading">At a Glance Summary</div>
+        <div class="compare-glance-grid">
+          ${(atAGlance.price_list && atAGlance.price_list.length > 0) ? `
+            <div class="glance-card glance-price-card">
+              <span class="glance-label">Price Overview</span>
+              <div style="display: flex; flex-direction: column; gap: 4px; margin-top: 6px;">
+                ${atAGlance.price_list.map(it => `
+                  <div style="display: flex; justify-content: space-between; align-items: center; font-size: 11px;">
+                    <span style="color: var(--text-secondary); max-width: 130px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;" title="${escapeHTML(it.title)}">${escapeHTML(truncateText(it.title, 18))}</span>
+                    <strong style="color: var(--text-primary); font-weight: 700;">${fmtINR(it.price)}</strong>
+                  </div>
+                `).join("")}
+              </div>
+            </div>
+          ` : ""}
+
+          ${atAGlance.lowest_price ? `
+            <div class="glance-card lowest-price">
+              <span class="glance-label">Lowest Price</span>
+              <span class="glance-val">${fmtINR(atAGlance.lowest_price.price)}</span>
+              <span class="glance-product" title="${escapeHTML(atAGlance.lowest_price.title)}">${escapeHTML(atAGlance.lowest_price.title)}</span>
+              ${atAGlance.lowest_price.savings_vs_max > 0 ? `
+                <span class="glance-badge">Saves ${fmtINR(atAGlance.lowest_price.savings_vs_max)}</span>
+              ` : `<span class="glance-badge" style="background: #f1f5f9; color: #475569;">Lowest Baseline</span>`}
+            </div>
+          ` : ""}
+
+          ${atAGlance.highest_rating ? `
+            <div class="glance-card highest-rating">
+              <span class="glance-label">Highest Rating</span>
+              <span class="glance-val">${Number(atAGlance.highest_rating.rating).toFixed(1)} ★</span>
+              <span class="glance-product" title="${escapeHTML(atAGlance.highest_rating.title)}">${escapeHTML(atAGlance.highest_rating.title)}</span>
+              ${atAGlance.highest_rating.review_count ? `
+                <span style="font-size: 11px; color: var(--text-muted);">${Number(atAGlance.highest_rating.review_count).toLocaleString("en-IN")} reviews</span>
+              ` : ""}
+            </div>
+          ` : ""}
+
+          ${atAGlance.best_deal_score ? `
+            <div class="glance-card best-deal-score">
+              <span class="glance-label">Best Deal Score</span>
+              <span class="glance-val">${atAGlance.best_deal_score.deal_score}/100</span>
+              <span class="glance-product" title="${escapeHTML(atAGlance.best_deal_score.title)}">${escapeHTML(atAGlance.best_deal_score.title)}</span>
+              ${atAGlance.best_deal_score.recommendation ? `
+                <span class="glance-badge" style="background: #eff6ff; color: #1d4ed8; border: 1px solid #bfdbfe;">
+                  ${escapeHTML(atAGlance.best_deal_score.recommendation)}
+                </span>
+              ` : ""}
+            </div>
+          ` : ""}
+
+          ${(atAGlance.spec_leaders && atAGlance.spec_leaders.length > 0) ? `
+            <div class="glance-card spec-leader">
+              <span class="glance-label">Top Spec: ${escapeHTML(atAGlance.spec_leaders[0].spec)}</span>
+              <span class="glance-val">${escapeHTML(atAGlance.spec_leaders[0].value)}</span>
+              <span class="glance-product" title="${escapeHTML(atAGlance.spec_leaders[0].title)}">${escapeHTML(atAGlance.spec_leaders[0].title)}</span>
+              <span class="glance-badge" style="background: #f5f3ff; color: #6d28d9; border: 1px solid #ddd6fe;">Highest in Class</span>
+            </div>
+          ` : ""}
+        </div>
+      </div>
+
+      <!-- 3. "What's Different?" Factual Differences -->
+      ${differences.length > 0 ? `
+        <div class="compare-diff-card">
+          <h4>🔍 What's Different?</h4>
+          <p style="font-size: 12px; color: var(--text-muted); margin: 0 0 12px 0;">Factual differences and trade-offs computed directly from verified product specifications:</p>
+          <ul class="compare-diff-list">
+            ${differences.map(b => `
+              <li class="compare-diff-item">
+                <span class="compare-diff-bullet">✓</span>
+                <span>${escapeHTML(b)}</span>
+              </li>
+            `).join("")}
+          </ul>
+        </div>
+      ` : ""}
+
+      <!-- 4. Category-Aware Specification Comparison Table -->
+      <div class="compare-table-container">
+        <div style="padding: 16px 20px; border-bottom: 1px solid var(--border-subtle); background: #f8fafc; display: flex; align-items: center; justify-content: space-between;">
+          <h4 style="font-size: 15px; font-weight: 800; color: var(--text-primary); margin: 0;">Side-by-Side Specifications</h4>
+          <span style="font-size: 11px; color: var(--text-muted);">Highlighted rows indicate differences</span>
+        </div>
+
+        <div class="compare-table-responsive-wrapper">
+          <table class="compare-spec-table">
+            <thead>
+              <tr>
+                <th class="sticky-col">Specification</th>
+                ${products.map(p => `
+                  <th>
+                    <div style="font-size: 12px; font-weight: 700; color: var(--text-primary); line-height: 1.3;" title="${escapeHTML(p.title)}">
+                      ${escapeHTML(truncateText(p.title, 28))}
+                    </div>
+                    <div style="font-size: 13px; font-weight: 800; color: var(--brand-orange); margin-top: 4px;">
+                      ${fmtINR(p.price)}
+                    </div>
+                  </th>
+                `).join("")}
+              </tr>
+            </thead>
+            <tbody>
+              ${specRows.map(row => {
+                const isDiff = row.is_different;
+                const winnerKey = row.highlight_best_key;
+
+                return `
+                  <tr class="${isDiff ? 'row-diff' : ''}">
+                    <td class="sticky-col">
+                      ${escapeHTML(row.label)}
+                      ${isDiff ? `<span class="spec-diff-pill">Diff</span>` : ""}
+                    </td>
+                    ${products.map(p => {
+                      const val = row.values ? row.values[p.variant_key] : null;
+                      const isWinner = winnerKey && winnerKey === p.variant_key;
+
+                      if (!val || val === "Not available") {
+                        return `<td><span class="spec-na">Not available</span></td>`;
+                      }
+
+                      if (isWinner) {
+                        return `<td><span class="spec-highlight-winner">★ ${escapeHTML(val)}</span></td>`;
+                      }
+
+                      return `<td>${escapeHTML(val)}</td>`;
+                    }).join("")}
+                  </tr>
+                `;
+              }).join("")}
+            </tbody>
+          </table>
+        </div>
+      </div>
+
+      <!-- 5. Multi-Store Offer Ladder (when multiple offers exist) -->
+      ${products.some(p => p.all_offers && p.all_offers.length > 1) ? `
+        <div class="compare-stores-card">
+          <h4>🏪 Store Price Comparison Across Verified Retailers</h4>
+          <p style="font-size: 12px; color: var(--text-muted); margin: 0 0 16px 0;">Live price comparison across verified merchants for identical models:</p>
+          <div style="display: flex; flex-direction: column; gap: 16px;">
+            ${products.filter(p => p.all_offers && p.all_offers.length > 0).map(p => `
+              <div style="background: var(--bg-surface-subtle); border-radius: 8px; padding: 14px; border: 1px solid var(--border-subtle);">
+                <strong style="font-size: 13px; color: var(--text-primary); display: block; margin-bottom: 8px;">${escapeHTML(p.title)}</strong>
+                <div style="display: flex; flex-direction: column; gap: 8px;">
+                  ${p.all_offers.map(off => `
+                    <div class="compare-store-row">
+                      <div style="display: flex; align-items: center; gap: 8px;">
+                        <span style="font-weight: 700; font-size: 13px;">🏪 ${escapeHTML(off.store_name)}</span>
+                        ${off.seller_name ? `<span style="font-size: 11px; color: var(--text-dim);">(Seller: ${escapeHTML(off.seller_name)})</span>` : ""}
+                      </div>
+                      <div style="display: flex; align-items: center; gap: 12px;">
+                        <strong style="font-size: 14px; color: var(--text-primary);">${fmtINR(off.price)}</strong>
+                        <a href="${escapeHTML(off.url)}" target="_blank" rel="noopener noreferrer" class="btn-ghost-nav" style="font-size: 11px; padding: 3px 8px;">
+                          View Deal ↗
+                        </a>
+                      </div>
+                    </div>
+                  `).join("")}
+                </div>
+              </div>
+            `).join("")}
+          </div>
+        </div>
+      ` : ""}
+    `;
+
+    container.innerHTML = html;
+  } catch (err) {
+    console.error("Comparison load failure:", err);
+    container.innerHTML = `
+      <div class="compare-empty-container">
+        <div class="compare-empty-icon">⚠️</div>
+        <h3>We couldn't load the comparison right now</h3>
+        <p>There was a problem retrieving data from the comparison service. Please check your connection and try again.</p>
+        <div style="display: flex; gap: 12px; justify-content: center; margin-top: 16px;">
+          <button onclick="renderCompareView()" class="btn-primary-nav">Try Again</button>
+          <button onclick="navigateToDashboard()" class="btn-ghost-nav">Back to Dashboard</button>
+        </div>
       </div>
     `;
-  } catch (e) {
-    container.innerHTML = renderEmptyState("Unable to run face-off comparison.");
   }
 }
 
@@ -2793,6 +3951,10 @@ function escapeHTML(str) {
 // Scanner Status Modal (Phase 16)
 // ==========================================================================
 function openScannerStatusModal() {
+  if (!canUseFeature("scanner_telemetry")) {
+    openPlanUpgradeModal("scanner_telemetry");
+    return;
+  }
   const modal = document.getElementById("modal-scanner-status");
   if (modal) modal.classList.add("active");
   refreshScannerTelemetry();
@@ -2807,8 +3969,8 @@ async function refreshScannerTelemetry() {
   const stateLabel = document.getElementById("scanner-state-label");
   const nextSweep = document.getElementById("scanner-next-sweep");
   const statChecked = document.getElementById("scanner-stat-checked");
+  const statUpdated = document.getElementById("scanner-stat-updated");
   const statDeals = document.getElementById("scanner-stat-deals");
-  const statQual = document.getElementById("scanner-stat-qualified");
   const statAlerts = document.getElementById("scanner-stat-alerts");
   const retailerList = document.getElementById("scanner-retailer-list");
 
@@ -2821,20 +3983,28 @@ async function refreshScannerTelemetry() {
     if (statRes.status === "fulfilled" && statRes.value) {
       const s = statRes.value;
       if (stateLabel) {
-        stateLabel.textContent = s.scheduler_running ? "🟢 Scheduler Running (10m Cycle)" : "🔴 Scheduler Standby";
+        stateLabel.textContent = s.scheduler_running ? "🟢 PRO (30m) • FREE (24h)" : "🔴 Scheduler Standby";
       }
       if (nextSweep) {
         if (s.next_run_at) {
           const d = new Date(s.next_run_at);
           nextSweep.textContent = d.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
         } else {
-          nextSweep.textContent = "Every 10 min";
+          nextSweep.textContent = "Every 30 min (Pro)";
         }
       }
-      if (statChecked) statChecked.textContent = s.stores_checked || 0;
-      if (statDeals) statDeals.textContent = s.deals_found || 0;
-      if (statQual) statQual.textContent = s.qualified_deals || 0;
-      if (statAlerts) statAlerts.textContent = s.telegram_sent || 0;
+      if (statChecked) statChecked.textContent = (s.products_checked || s.stores_checked || 0).toLocaleString();
+      if (statUpdated) statUpdated.textContent = (s.prices_updated || 0).toLocaleString();
+      if (statDeals) statDeals.textContent = (s.new_deals || s.deals_found || 0).toLocaleString();
+      if (statAlerts) {
+        if (s.failures && s.failures > 0) {
+          statAlerts.textContent = `⚠️ ${s.failures} issues`;
+          statAlerts.style.color = "#f59e0b";
+        } else {
+          statAlerts.textContent = "✓ Healthy";
+          statAlerts.style.color = "#10b981";
+        }
+      }
     }
 
     if (healthRes.status === "fulfilled" && Array.isArray(healthRes.value) && retailerList) {
@@ -2878,6 +4048,10 @@ async function refreshScannerTelemetry() {
 // Product Price History Modal (Phases 17 & 18)
 // ==========================================================================
 async function openPriceHistoryModal(vKey, title, currentPrice, store) {
+  if (!canUseFeature("price_history")) {
+    openPlanUpgradeModal("price_history");
+    return;
+  }
   const modal = document.getElementById("modal-product-history");
   if (modal) modal.classList.add("active");
 

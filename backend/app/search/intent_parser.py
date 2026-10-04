@@ -316,10 +316,16 @@ def parse_shopping_query_rule_based(raw_query: str) -> ParsedShoppingIntent:
 async def _parse_with_llm(raw_query: str) -> Optional[ParsedShoppingIntent]:
     """
     Optional LLM-assisted query extractor branch.
-    Activated when an OpenAI or Gemini API key is configured.
+    Uses verified ultra-fast Groq or OpenRouter free models for query understanding (zero OpenAI).
     """
-    api_key = os.environ.get("OPENAI_API_KEY") or os.environ.get("GEMINI_API_KEY")
-    if not api_key or os.environ.get("AI_INTENT_EXTRACTION_ENABLED", "true").lower() not in ("true", "1", "yes"):
+    if os.environ.get("AI_INTENT_EXTRACTION_ENABLED", "true").lower() not in ("true", "1", "yes"):
+        return None
+
+    groq_key = os.environ.get("GROQ_API_KEY", "").strip()
+    openrouter_key = os.environ.get("OPENROUTER_API_KEY", "").strip()
+    gemini_key = os.environ.get("GEMINI_API_KEY", "").strip()
+
+    if not (groq_key or openrouter_key or gemini_key):
         return None
 
     try:
@@ -333,14 +339,30 @@ async def _parse_with_llm(raw_query: str) -> Optional[ParsedShoppingIntent]:
             "key_specs: object of technical requirements (e.g. {'gpu': 'RTX 4060'})\n"
             "primary_use_case: string or null ('gaming', 'coding', 'student', etc.)"
         )
-        # Using OpenAI format if OPENAI_API_KEY is available
-        if os.environ.get("OPENAI_API_KEY"):
+        endpoint = None
+        headers = {}
+        model_name = ""
+
+        if groq_key:
+            endpoint = "https://api.groq.com/openai/v1/chat/completions"
+            headers = {"Authorization": f"Bearer {groq_key}"}
+            model_name = "meta-llama/llama-4-scout-17b-16e-instruct"
+        elif openrouter_key:
+            endpoint = "https://openrouter.ai/api/v1/chat/completions"
+            headers = {"Authorization": f"Bearer {openrouter_key}", "HTTP-Referer": "https://dealfinder.local"}
+            model_name = "openrouter/free"
+        elif gemini_key:
+            endpoint = "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions"
+            headers = {"Authorization": f"Bearer {gemini_key}"}
+            model_name = "gemini-2.5-flash"
+
+        if endpoint:
             async with httpx.AsyncClient(timeout=2.0) as client:
                 res = await client.post(
-                    "https://api.openai.com/v1/chat/completions",
-                    headers={"Authorization": f"Bearer {api_key}"},
+                    endpoint,
+                    headers=headers,
                     json={
-                        "model": "gpt-4o-mini",
+                        "model": model_name,
                         "messages": [
                             {"role": "system", "content": system_prompt},
                             {"role": "user", "content": raw_query},

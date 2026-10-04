@@ -13,7 +13,6 @@ from .mock_provider import MockAIProvider
 from .nvidia_provider import NvidiaProvider
 from .ollama_provider import OllamaProvider
 from .opencode_provider import OpenCodeProvider
-from .openai_provider import OpenAIProvider
 from .openrouter_provider import OpenRouterProvider
 
 
@@ -67,11 +66,9 @@ def create_provider(
             base_url=base_url,
         )
     elif norm_name in ("openai", "chatgpt"):
-        return OpenAIProvider(
-            model_name=model_name or "gpt-4o-mini",
-            api_key=api_key,
-            timeout_seconds=timeout_seconds,
-            base_url=base_url or "https://api.openai.com/v1",
+        raise RuntimeError(
+            "OpenAI provider has been permanently removed from DealFinder. "
+            "Please use Groq, NVIDIA, Gemini, or OpenRouter."
         )
     elif norm_name in ("anthropic", "claude"):
         return AnthropicProvider(
@@ -108,7 +105,6 @@ __all__ = [
     "OpenRouterProvider",
     "GeminiProvider",
     "OpenCodeProvider",
-    "OpenAIProvider",
     "AnthropicProvider",
     "OllamaProvider",
     "MockAIProvider",

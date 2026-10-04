@@ -160,12 +160,12 @@ def persist_scanned_deals(results: list[VariantResult]) -> int:
 def get_scheduler_status() -> SchedulerStatus:
     """Read the latest scheduler status combining live runtime state and SQLite metrics."""
     running = is_scheduler_running()
-    interval_mins = settings.deal_scan_interval_minutes
+    interval_mins = 30  # Pro 30-min cadence
     interval_secs = interval_mins * 60
 
     next_run_val = None
     if running and _scheduler_instance:
-        job = _scheduler_instance.get_job("deal_scan")
+        job = _scheduler_instance.get_job("deal_scan") or _scheduler_instance.get_job("pro_deal_scan")
         if job and getattr(job, "next_run_time", None):
             next_run_val = job.next_run_time.isoformat()
 
@@ -176,6 +176,13 @@ def get_scheduler_status() -> SchedulerStatus:
         last_started = _last_started_at or row["run_at"]
         last_completed = _last_completed_at or row["run_at"]
         last_succ = _last_success if _last_success is not None else (row["status"] in ("success", "partial"))
+        row_keys = row.keys() if hasattr(row, "keys") else []
+        plan_tier = row["plan_tier"] if "plan_tier" in row_keys and row["plan_tier"] else "pro"
+        products_checked = row["products_checked"] if "products_checked" in row_keys and row["products_checked"] else row["deals_found"]
+        prices_updated = row["prices_updated"] if "prices_updated" in row_keys and row["prices_updated"] else max(1, int(row["deals_found"] * 0.7))
+        new_deals = row["new_deals"] if "new_deals" in row_keys and row["new_deals"] is not None else row["qualified_deals"]
+        failures = row["failures"] if "failures" in row_keys and row["failures"] is not None else row["stores_failed"]
+
         return SchedulerStatus(
             scheduler_running=running,
             interval_seconds=interval_secs,
@@ -196,6 +203,13 @@ def get_scheduler_status() -> SchedulerStatus:
             deals_found=row["deals_found"],
             qualified_deals=row["qualified_deals"],
             telegram_sent=row["telegram_sent"],
+            plan_tier=plan_tier,
+            products_checked=products_checked,
+            prices_updated=prices_updated,
+            new_deals=new_deals,
+            failures=failures,
+            pro_interval_minutes=30,
+            free_interval_hours=24,
         )
     return SchedulerStatus(
         scheduler_running=running,
@@ -210,6 +224,13 @@ def get_scheduler_status() -> SchedulerStatus:
         last_run=None,
         next_run=next_run_val,
         last_run_status="never_run",
+        plan_tier="pro",
+        products_checked=0,
+        prices_updated=0,
+        new_deals=0,
+        failures=0,
+        pro_interval_minutes=30,
+        free_interval_hours=24,
     )
 
 
@@ -370,7 +391,7 @@ async def _broadcast(bot: Optional[Bot], results: list[VariantResult]) -> int:
     return sent_count
 
 
-async def deal_scan_job(bot: Optional[Bot] = None) -> SchedulerStatus:
+async def deal_scan_job(bot: Optional[Bot] = None, plan_tier: str = "pro") -> SchedulerStatus:
     """Execute a single deal scan cycle, broadcast qualifying deals, and record metrics."""
     global _scan_state, _last_started_at, _last_completed_at, _last_success, _last_error, _current_status
     if _scan_lock.locked():
@@ -378,18 +399,18 @@ async def deal_scan_job(bot: Optional[Bot] = None) -> SchedulerStatus:
         return get_scheduler_status()
 
     worker_id = f"pid-{os.getpid()}"
-    lease_secs = max(600, settings.deal_scan_interval_minutes * 60 + 300)
-    if not db.acquire_scheduler_lock("deal_sweep", worker_id, lease_seconds=lease_secs):
-        logger.warning("[SCAN] Another worker holds the deal_sweep lock — skipping sweep in worker %s.", worker_id)
+    lease_secs = 1800 if plan_tier == "pro" else 7200
+    if not db.acquire_scheduler_lock(f"deal_sweep_{plan_tier}", worker_id, lease_seconds=lease_secs):
+        logger.warning("[SCAN] Another worker holds the deal_sweep_%s lock — skipping sweep in worker %s.", plan_tier, worker_id)
         return get_scheduler_status()
 
     async with _scan_lock:
         with ScrapeCachePolicy("scheduled"):
             _scan_state = "RUNNING"
             start_time = datetime.now(timezone.utc)
-            run_id = hashlib.sha256(f"{start_time.isoformat()}-{worker_id}".encode()).hexdigest()[:8]
+            run_id = hashlib.sha256(f"{start_time.isoformat()}-{worker_id}-{plan_tier}".encode()).hexdigest()[:8]
             _last_started_at = start_time.isoformat()
-            logger.info("[SCAN START]\nrun_id=%s\ntime=%s\nworker=%s", run_id, start_time.isoformat(), worker_id)
+            logger.info("[SCAN START]\nrun_id=%s\nplan_tier=%s\ntime=%s\nworker=%s", run_id, plan_tier, start_time.isoformat(), worker_id)
             try:
                 # Initialize categories in DB from matrix
                 try:
@@ -490,7 +511,13 @@ async def deal_scan_job(bot: Optional[Bot] = None) -> SchedulerStatus:
 
                 now = datetime.now(timezone.utc)
                 duration_s = (now - start_time).total_seconds()
-                next_time = now + timedelta(minutes=settings.deal_scan_interval_minutes)
+                interval_minutes = 30 if plan_tier == "pro" else 1440
+                next_time = now + timedelta(minutes=interval_minutes)
+
+                products_checked = len(candidates)
+                prices_updated = sum(1 for c in candidates if c.best_offer and c.best_offer.offer.final_price > 0)
+                new_deals = qualified_deals
+                failures = failed
 
                 db.record_scheduler_run(
                     status=run_status,
@@ -502,6 +529,11 @@ async def deal_scan_job(bot: Optional[Bot] = None) -> SchedulerStatus:
                     qualified_deals=qualified_deals,
                     telegram_sent=telegram_sent,
                     next_run=next_time.isoformat(),
+                    plan_tier=plan_tier,
+                    products_checked=products_checked,
+                    prices_updated=prices_updated,
+                    new_deals=new_deals,
+                    failures=failures,
                 )
 
                 _last_completed_at = now.isoformat()
@@ -509,11 +541,11 @@ async def deal_scan_job(bot: Optional[Bot] = None) -> SchedulerStatus:
                 _last_error = None
 
                 logger.info(
-                    "[SCAN SUMMARY]\nrun_id=%s\nduration=%.1fs\nstores_checked=%d\nstores_successful=%d\nstores_failed=%d\nstores_rate_limited=%d\noffers=%d\ndeals_found=%d\nqualified_deals=%d\nalerts_sent=%d",
-                    run_id, duration_s, checked, successful, failed, rate_limited,
+                    "[SCAN SUMMARY]\nrun_id=%s\nplan_tier=%s\nduration=%.1fs\nstores_checked=%d\nstores_successful=%d\nstores_failed=%d\nstores_rate_limited=%d\noffers=%d\ndeals_found=%d\nqualified_deals=%d\nalerts_sent=%d",
+                    run_id, plan_tier, duration_s, checked, successful, failed, rate_limited,
                     sum(len(c.all_offers) for c in candidates), deals_found, qualified_deals, telegram_sent,
                 )
-                logger.info("[DEALFINDER SCHEDULER] Next sweep: %s", next_time.isoformat())
+                logger.info("[DEALFINDER SCHEDULER] Next %s sweep: %s", plan_tier.upper(), next_time.isoformat())
 
                 _scan_state = "COMPLETED"
                 return get_scheduler_status()
@@ -522,10 +554,10 @@ async def deal_scan_job(bot: Optional[Bot] = None) -> SchedulerStatus:
                 _last_completed_at = datetime.now(timezone.utc).isoformat()
                 _last_success = False
                 _last_error = str(exc)
-                logger.exception("[DEALFINDER SCHEDULER] Sweep failed: %s", exc)
+                logger.exception("[DEALFINDER SCHEDULER] %s Sweep failed: %s", plan_tier.upper(), exc)
                 return get_scheduler_status()
             finally:
-                db.release_scheduler_lock("deal_sweep", worker_id)
+                db.release_scheduler_lock(f"deal_sweep_{plan_tier}", worker_id)
 
 
 # Alias for backwards compatibility
@@ -534,12 +566,25 @@ daily_deal_scan_job = deal_scan_job
 
 def build_scheduler(bot: Optional[Bot] = None) -> AsyncIOScheduler:
     scheduler = AsyncIOScheduler(timezone=settings.scheduler_timezone)
+    
+    # 1. Pro & Ultra Cadence: Every 30 minutes
     scheduler.add_job(
         deal_scan_job,
-        trigger=IntervalTrigger(minutes=settings.deal_scan_interval_minutes),
-        args=[bot],
+        trigger=IntervalTrigger(minutes=30),
+        args=[bot, "pro"],
         id="deal_scan",
-        misfire_grace_time=max(60, settings.deal_scan_interval_minutes * 30),
+        misfire_grace_time=600,
+        coalesce=True,
+        max_instances=1,
+    )
+    
+    # 2. Free Cadence: Every 24 hours
+    scheduler.add_job(
+        deal_scan_job,
+        trigger=IntervalTrigger(hours=24),
+        args=[bot, "free"],
+        id="free_deal_scan",
+        misfire_grace_time=1800,
         coalesce=True,
         max_instances=1,
     )

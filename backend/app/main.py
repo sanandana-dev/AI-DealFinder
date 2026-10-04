@@ -120,8 +120,50 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
-from .auth import get_current_user, router as auth_router
+from .auth import get_current_user, get_current_user_or_guest, router as auth_router
+from .plans import (
+    ALL_PLANS,
+    DEMO_ACCOUNTS,
+    PLAN_FEATURES,
+    PLAN_FREE,
+    PLAN_PRO,
+    PLAN_ULTRA,
+    can_access,
+    get_feature_locked_detail,
+    get_user_plan,
+    require_feature,
+)
 app.include_router(auth_router)
+from .ai.api import ai_api_router, admin_ai_router
+from .ai.gateway import GatewayServiceUnavailable
+app.include_router(ai_api_router)
+app.include_router(admin_ai_router)
+
+
+@app.exception_handler(GatewayServiceUnavailable)
+async def gateway_service_unavailable_handler(request: Request, exc: GatewayServiceUnavailable):
+    logger.warning("[API] GatewayServiceUnavailable caught at application layer: %s", exc)
+    return JSONResponse(
+        status_code=503,
+        content={
+            "error": "ai_unavailable",
+            "code": "AI_SERVICE_UNAVAILABLE",
+            "message": str(exc) or "AI Shopping Assistant is temporarily unavailable. You can still search products normally.",
+            "retryable": True,
+        },
+    )
+
+
+@app.get("/api/v1/plans")
+def get_plans_info(user: dict = Depends(get_current_user_or_guest)):
+    plan = get_user_plan(user)
+    return {
+        "current_plan": plan,
+        "email": user.get("email"),
+        "plans": ALL_PLANS,
+        "features": PLAN_FEATURES,
+        "access": PLAN_FEATURES.get(plan, PLAN_FEATURES[PLAN_FREE]),
+    }
 
 
 ALLOWED_DOMAINS = {
@@ -303,7 +345,10 @@ from .services.ask_dealfinder import ask_dealfinder as _ask_service, AskDealFind
 
 @app.post("/api/v1/ask", response_model=AskDealFinderResponse)
 @app.post("/api/ask", response_model=AskDealFinderResponse)
-async def ask_endpoint(req: AskDealFinderRequest):
+async def ask_endpoint(
+    req: AskDealFinderRequest,
+    current_user: dict = Depends(require_feature("ai_assistant")),
+):
     """
     Ask DealFinder: Submit conversational shopping requirements.
     Searches live stores via existing scrapers, normalizes and filters items,
@@ -320,6 +365,7 @@ async def ask_endpoint(req: AskDealFinderRequest):
 async def ask_endpoint_get(
     q: str = Query(..., min_length=2, description="Natural language shopping query"),
     session_id: Optional[str] = Query(None, description="Optional conversation session ID"),
+    current_user: dict = Depends(require_feature("ai_assistant")),
 ):
     """GET convenience interface for Ask DealFinder."""
     return await _ask_service(query=q.strip(), session_id=session_id)
@@ -387,7 +433,7 @@ class UserTrackRequest(BaseModel):
 
 
 @app.post("/api/v1/track")
-def track_product(req: UserTrackRequest, current_user: dict = Depends(get_current_user)):
+def track_product(req: UserTrackRequest, current_user: dict = Depends(require_feature("watchlist"))):
     res = db.add_tracked_product(
         user_id=current_user["user_id"],
         variant_key=req.variant_key,
@@ -397,7 +443,7 @@ def track_product(req: UserTrackRequest, current_user: dict = Depends(get_curren
 
 
 @app.delete("/api/v1/track/{variant_key}")
-def untrack_product(variant_key: str, current_user: dict = Depends(get_current_user)):
+def untrack_product(variant_key: str, current_user: dict = Depends(require_feature("watchlist"))):
     removed = db.remove_tracked_product(
         user_id=current_user["user_id"],
         variant_key=variant_key,
@@ -408,7 +454,7 @@ def untrack_product(variant_key: str, current_user: dict = Depends(get_current_u
 
 
 @app.get("/api/v1/track/mine")
-def get_my_tracked_products(current_user: dict = Depends(get_current_user)):
+def get_my_tracked_products(current_user: dict = Depends(require_feature("watchlist"))):
     items = db.get_tracked_products_by_user(user_id=current_user["user_id"])
     return {"tracked": items, "total": len(items)}
 
@@ -431,26 +477,85 @@ def get_deal_radar(
 # ---------------------------------------------------------------------------
 
 class CompareRequest(BaseModel):
-    variant_keys: List[str]
+    variant_keys: List[str] = []
+    items: Optional[List[Dict[str, Any]]] = None
+    products: Optional[List[Dict[str, Any]]] = None
 
 
 @app.post("/api/v1/compare")
-def compare_products(req: CompareRequest):
-    if len(req.variant_keys) < 2 or len(req.variant_keys) > 4:
+def compare_products(
+    req: CompareRequest,
+    current_user: dict = Depends(require_feature("compare")),
+):
+    # Deduplicate keys while preserving order
+    unique_keys = []
+    for k in (req.variant_keys or []):
+        if k and k not in unique_keys:
+            unique_keys.append(k)
+
+    # Build client payload mapping for instant fallback
+    client_payload = (req.products or []) + (req.items or [])
+    client_map = {}
+    for it in client_payload:
+        if not isinstance(it, dict):
+            continue
+        vk = it.get("variant_key") or it.get("product_id") or it.get("title")
+        if vk:
+            client_map[vk] = it
+        if it.get("title"):
+            client_map[it["title"].strip().lower()] = it
+
+    # If keys were not provided, extract from client payload
+    if len(unique_keys) < 2 and client_payload:
+        for it in client_payload:
+            vk = it.get("variant_key") or it.get("product_id") or it.get("title")
+            if vk and vk not in unique_keys:
+                unique_keys.append(vk)
+
+    if len(unique_keys) < 2 or len(unique_keys) > 4:
         raise HTTPException(status_code=400, detail="Comparison requires 2 to 4 variant keys")
 
-    from .comparison import format_faceoff_comparison
+    from .comparison import format_faceoff_comparison, _extract_spec_from_title
 
     compared_items = []
-    for v_key in req.variant_keys:
-        # Check in-memory search index first
+    for v_key in unique_keys:
+        # 1. Check in-memory search index first
         in_mem = _last_results_index.get(v_key)
+
+        # 2. Check search_job_manager active/recent jobs
+        if not in_mem:
+            for job in list(search_job_manager.jobs.values()):
+                for vr in getattr(job, "results", []):
+                    if getattr(vr, "variant_key", None) == v_key:
+                        in_mem = vr
+                        _last_results_index[v_key] = vr
+                        break
+                if in_mem:
+                    break
+
         if in_mem:
             best = in_mem.best_offer
             price = best.offer.final_price
             mrp = best.offer.mrp
-            disc = best.offer.displayed_discount_pct or (round(((mrp - price) / mrp) * 100) if mrp and mrp > price else None)
-            ver_disc = best.offer.verified_discount_pct
+            disc = getattr(best.offer, "discount_pct", None) or (round(((mrp - price) / mrp) * 100) if mrp and mrp > price else None)
+            ver_disc = getattr(best.offer, "verified_discount_pct", None)
+            avail_val = best.offer.availability.value if hasattr(best.offer.availability, "value") else str(best.offer.availability)
+
+            offers_list = []
+            for so in in_mem.all_offers:
+                o_avail = so.offer.availability.value if hasattr(so.offer.availability, "value") else str(so.offer.availability)
+                offers_list.append({
+                    "store_name": so.offer.store_name,
+                    "store_id": so.offer.store_id,
+                    "price": so.offer.final_price,
+                    "mrp": so.offer.mrp,
+                    "url": so.offer.url,
+                    "availability": o_avail,
+                    "seller_name": so.offer.seller_name,
+                    "product_rating": so.offer.product_rating,
+                    "review_count": so.offer.review_count,
+                })
+
             compared_items.append({
                 "variant_key": v_key,
                 "title": in_mem.canonical_title,
@@ -459,48 +564,148 @@ def compare_products(req: CompareRequest):
                 "displayed_discount_pct": disc,
                 "verified_discount_pct": ver_disc,
                 "deal_score": best.deal_score,
-                "recommendation": best.recommendation or best.verdict.value,
+                "recommendation": best.recommendation or (best.verdict.value if hasattr(best.verdict, "value") else str(best.verdict)),
+                "rating": best.offer.product_rating,
+                "review_count": best.offer.review_count,
+                "seller_name": best.offer.seller_name,
+                "store": best.offer.store_name,
+                "best_store": best.offer.store_name,
+                "url": best.offer.url,
+                "best_store_url": best.offer.url,
                 "stores_count": in_mem.total_offers,
                 "stores": [so.offer.store_name for so in in_mem.all_offers],
+                "all_offers": offers_list,
                 "total_cost": price,
                 "shipping": 0.0,
-                "availability": best.offer.availability.value,
+                "availability": avail_val,
                 "image_url": in_mem.image_url,
-                "specs": in_mem.specs.model_dump(),
+                "category": in_mem.category,
+                "specs": in_mem.specs.model_dump() if hasattr(in_mem.specs, "model_dump") else (in_mem.specs or {}),
             })
             continue
 
-        # Look up in persistent DB catalog
+        # 3. Look up in persistent DB catalog
         prod = db.get_product_by_variant_key(v_key)
         if prod:
-            offers = db.get_offers_by_product(prod["product_id"])
-            best_offer = offers[0] if offers else None
-            price = best_offer["current_price"] if best_offer else (prod["median_90d"] or 0.0)
-            mrp = best_offer["mrp"] if best_offer else None
+            prod_dict = dict(prod)
+            db_offers = db.get_offers_by_product(prod_dict["product_id"])
+            offers_list = []
+            for o in db_offers:
+                o_d = dict(o)
+                offers_list.append({
+                    "store_name": o_d.get("store_name") or "Retailer",
+                    "store_id": o_d.get("store_id") or "store",
+                    "price": o_d.get("current_price"),
+                    "mrp": o_d.get("mrp"),
+                    "url": o_d.get("affiliate_url") or o_d.get("url") or "#",
+                    "availability": o_d.get("availability") or "in_stock",
+                    "seller_name": o_d.get("seller_name"),
+                    "product_rating": o_d.get("seller_rating"),
+                    "review_count": None,
+                })
+
+            best_offer = offers_list[0] if offers_list else None
+            price = best_offer["price"] if best_offer and best_offer["price"] is not None else (prod_dict.get("median_90d") or 0.0)
+            mrp = best_offer.get("mrp") if best_offer else None
+            store_name = best_offer["store_name"] if best_offer else "Store"
+            offer_url = best_offer["url"] if best_offer else "#"
+
             compared_items.append({
                 "variant_key": v_key,
-                "title": prod["canonical_title"],
+                "title": prod_dict["canonical_title"],
                 "price": price,
                 "mrp": mrp,
                 "displayed_discount_pct": round(((mrp - price) / mrp) * 100) if mrp and price and mrp > price else None,
                 "verified_discount_pct": None,
-                "deal_score": prod["deal_score"],
-                "recommendation": prod["recommendation"] or "INSUFFICIENT_DATA",
-                "stores_count": len(offers),
-                "stores": [o["store_name"] for o in offers],
+                "deal_score": prod_dict.get("deal_score"),
+                "recommendation": prod_dict.get("recommendation") or "INSUFFICIENT_DATA",
+                "rating": None,
+                "review_count": None,
+                "seller_name": best_offer.get("seller_name") if best_offer else None,
+                "store": store_name,
+                "best_store": store_name,
+                "url": offer_url,
+                "best_store_url": offer_url,
+                "stores_count": len(offers_list),
+                "stores": [o["store_name"] for o in offers_list],
+                "all_offers": offers_list,
                 "total_cost": price,
                 "shipping": 0.0,
                 "availability": best_offer["availability"] if best_offer else "in_stock",
-                "image_url": prod["image_url"],
+                "image_url": prod_dict.get("image_url"),
+                "category": prod_dict.get("category") or prod_dict.get("primary_category"),
                 "specs": {
-                    "brand": prod["brand"],
-                    "category": prod["category"],
-                    "storage": prod["storage"],
-                    "ram": prod["ram"],
-                    "color": prod["color"],
-                    "gpu": prod["gpu"],
-                    "screen_size": prod["screen_size"],
+                    "brand": prod_dict.get("brand"),
+                    "category": prod_dict.get("category") or prod_dict.get("primary_category"),
+                    "storage": prod_dict.get("storage"),
+                    "ram": prod_dict.get("ram"),
+                    "color": prod_dict.get("color"),
+                    "gpu": prod_dict.get("gpu"),
+                    "screen_size": prod_dict.get("screen_size"),
+                    "cpu": prod_dict.get("cpu"),
                 },
+            })
+            continue
+
+        # 4. Check client payload fallback
+        c_item = client_map.get(v_key) or client_map.get(str(v_key).strip().lower())
+        if c_item:
+            title = c_item.get("title") or c_item.get("product_title") or v_key
+            price = float(c_item.get("price") or c_item.get("current_price") or 0.0)
+            mrp = float(c_item.get("mrp") or (price * 1.25 if price else 0.0))
+            store = c_item.get("store") or c_item.get("store_name") or "Retailer"
+            url = c_item.get("url") or c_item.get("store_url") or c_item.get("affiliate_url") or "#"
+            img = c_item.get("image_url")
+            score = c_item.get("deal_score")
+            rec = c_item.get("recommendation") or "INSUFFICIENT_DATA"
+            rating = float(c_item["rating"]) if c_item.get("rating") is not None else None
+            rev_cnt = int(c_item["review_count"]) if c_item.get("review_count") is not None else None
+            specs = dict(c_item.get("specs") or {})
+
+            # Deterministically backfill key specs from title if absent
+            for sk in ["ram", "storage", "battery", "camera", "display", "refresh_rate", "charging", "weight", "os", "network"]:
+                if sk not in specs or not specs[sk]:
+                    extracted = _extract_spec_from_title(title, sk)
+                    if extracted:
+                        specs[sk] = extracted
+
+            all_offers = c_item.get("all_offers") or [{
+                "store_name": store,
+                "store_id": "store",
+                "price": price,
+                "mrp": mrp,
+                "url": url,
+                "availability": c_item.get("availability") or "in_stock",
+                "seller_name": c_item.get("seller_name"),
+                "product_rating": rating,
+                "review_count": rev_cnt,
+            }]
+
+            compared_items.append({
+                "variant_key": v_key,
+                "title": title,
+                "price": price,
+                "mrp": mrp,
+                "displayed_discount_pct": round(((mrp - price) / mrp) * 100) if mrp and price and mrp > price else None,
+                "verified_discount_pct": c_item.get("verified_discount_pct"),
+                "deal_score": score,
+                "recommendation": rec,
+                "rating": rating,
+                "review_count": rev_cnt,
+                "seller_name": c_item.get("seller_name"),
+                "store": store,
+                "best_store": store,
+                "url": url,
+                "best_store_url": url,
+                "stores_count": len(all_offers),
+                "stores": [o.get("store_name", "Store") for o in all_offers],
+                "all_offers": all_offers,
+                "total_cost": price,
+                "shipping": 0.0,
+                "availability": c_item.get("availability") or "in_stock",
+                "image_url": img,
+                "category": c_item.get("category"),
+                "specs": specs,
             })
 
     if len(compared_items) < 2:

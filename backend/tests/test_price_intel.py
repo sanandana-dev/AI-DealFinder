@@ -7,6 +7,7 @@ Unit tests for Price Intelligence (price_intel.py):
 - Scope fallback (store vs variant_market vs none)
 """
 
+import uuid
 from datetime import datetime, timedelta, timezone
 import pytest
 from app import db
@@ -14,7 +15,7 @@ from app.services.price_intel import compute_price_intel, compute_linear_slope
 
 
 def test_repeated_observations_same_day_count_as_one_observed_day():
-    variant_key = "test_device_1"
+    variant_key = f"test_device_1_{uuid.uuid4().hex[:8]}"
     store_id = "amazon_in"
     today = datetime.now(timezone.utc)
 
@@ -41,7 +42,7 @@ def test_repeated_observations_same_day_count_as_one_observed_day():
 
 
 def test_stores_never_mixed_in_history():
-    variant_key = "test_device_2"
+    variant_key = f"test_device_2_{uuid.uuid4().hex[:8]}"
     today = datetime.now(timezone.utc)
 
     # 4 days of history for amazon_in
@@ -77,7 +78,7 @@ def test_stores_never_mixed_in_history():
 
 
 def test_sufficient_history_statistics_and_trend():
-    variant_key = "test_device_trend"
+    variant_key = f"test_device_trend_{uuid.uuid4().hex[:8]}"
     store_id = "amazon_in"
     today = datetime.now(timezone.utc)
 

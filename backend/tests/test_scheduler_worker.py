@@ -1,7 +1,7 @@
 import pytest
 import os
 from unittest.mock import MagicMock
-from app.config import Settings
+from app.config import Settings, settings
 from app import db
 from app.services import scheduler
 
@@ -55,5 +55,5 @@ async def test_no_overlapping_scan():
 def test_correct_next_run_calculation():
     """Verify next run time is properly updated and visible."""
     status = scheduler.get_scheduler_status()
-    assert status.interval_minutes == 10
-    assert status.interval_seconds == 600
+    assert status.interval_minutes == settings.deal_scan_interval_minutes
+    assert status.interval_seconds == settings.deal_scan_interval_minutes * 60

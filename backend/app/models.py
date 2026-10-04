@@ -465,7 +465,7 @@ class SchedulerStatus(BaseModel):
 
     # Backwards-compatible fields
     enabled: bool = False
-    interval_minutes: int = 10
+    interval_minutes: int = 30
     last_run: Optional[str] = None
     next_run: Optional[str] = None
     last_run_status: str = "never_run"  # "success" | "partial" | "failed" | "never_run"
@@ -476,6 +476,15 @@ class SchedulerStatus(BaseModel):
     deals_found: int = 0
     qualified_deals: int = 0
     telegram_sent: int = 0
+
+    # 3-Tier Observability Fields
+    plan_tier: str = "pro"
+    products_checked: int = 0
+    prices_updated: int = 0
+    new_deals: int = 0
+    failures: int = 0
+    pro_interval_minutes: int = 30
+    free_interval_hours: int = 24
 
 
 class PricePrediction(BaseModel):

@@ -6,13 +6,31 @@ place to see every knob the bot exposes.
 """
 from __future__ import annotations
 
+import os
+from pathlib import Path
 from typing import List, Optional
+
+try:
+    from dotenv import load_dotenv
+    _app_dir = Path(__file__).resolve().parent
+    _backend_dir = _app_dir.parent
+    _root_dir = _backend_dir.parent
+    load_dotenv(_root_dir / ".env")
+    load_dotenv(_backend_dir / ".env")
+    load_dotenv(".env")
+    load_dotenv("../.env")
+except Exception:
+    pass
 
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
 class Settings(BaseSettings):
-    model_config = SettingsConfigDict(env_file=".env", env_file_encoding="utf-8", extra="ignore")
+    model_config = SettingsConfigDict(
+        env_file=(".env", "../.env", str(Path(__file__).resolve().parent.parent / ".env"), str(Path(__file__).resolve().parent.parent.parent / ".env")),
+        env_file_encoding="utf-8",
+        extra="ignore",
+    )
 
     # --- Telegram ---
     telegram_bot_token: str = ""
@@ -44,7 +62,7 @@ class Settings(BaseSettings):
     # --- Automated Scheduler ---
     run_scheduler: bool = True  # Backward-compatible toggle
     scheduler_enabled: Optional[bool] = None  # Explicit override: if set, overrides run_scheduler
-    deal_scan_interval_minutes: int = 10  # interval between automated discovery scans
+    deal_scan_interval_minutes: int = 30  # interval between automated discovery scans (PRO: 30 minutes)
     daily_scan_hour: int = 9
     daily_scan_minute: int = 0
     scheduler_timezone: str = "Asia/Kolkata"
@@ -83,6 +101,12 @@ class Settings(BaseSettings):
     # --- Admin Protection ---
     admin_api_key: str = ""
 
+    # --- Authentication & Testing Bypass ---
+    app_env: str = "development"
+    auth_required: bool = False  # Development/testing bypass: False disables login requirement for immediate testing
+    demo_auth_enabled: bool = False
+    auth_secret: str = ""
+
     # --- Security & Network ---
     cors_allowed_origins: str = "https://isroot.in,https://www.isroot.in,http://localhost:3000,http://127.0.0.1:3000,http://localhost:8000,http://127.0.0.1:8000,http://localhost:8001,http://127.0.0.1:8001,http://localhost:5500,http://127.0.0.1:5500,http://localhost:5501,http://127.0.0.1:5501"
     cors_origins: Optional[str] = None
@@ -105,26 +129,26 @@ class Settings(BaseSettings):
     ai_max_retries_per_provider: int = 1
     ai_provider_cooldown_seconds: float = 60.0
 
-    # 1. Groq (Primary Fast Provider)
+    # 1. Groq (Primary Fast Provider - Verified Active Models)
     groq_api_key: str = ""
-    groq_primary_model: str = "llama-3.3-70b-versatile"
-    groq_fallback_model: str = "llama-3.1-8b-instant"
+    groq_primary_model: str = "meta-llama/llama-4-scout-17b-16e-instruct"
+    groq_fallback_model: str = "qwen/qwen3.6-27b"
 
-    # 2. NVIDIA (Reasoning Provider)
+    # 2. NVIDIA (Reasoning Provider - Verified Active Models)
     nvidia_api_key: str = ""
     nvidia_primary_model: str = "meta/llama-3.3-70b-instruct"
     nvidia_fallback_model: str = "meta/llama-3.1-8b-instruct"
     nvidia_base_url: str = "https://integrate.api.nvidia.com/v1"
 
-    # 3. Gemini (Multimodal / Long Analysis Provider)
+    # 3. Gemini (Multimodal / Long Analysis Provider - Verified Active Models)
     gemini_api_key: str = ""
     gemini_primary_model: str = "gemini-2.5-flash"
     gemini_fallback_model: str = "gemini-1.5-flash"
 
-    # 4. OpenRouter (Fallback / Multi-Model Safety Layer)
+    # 4. OpenRouter (Fallback / Multi-Model Safety Layer - Verified Active Models)
     openrouter_api_key: str = ""
-    openrouter_primary_model: str = "meta-llama/llama-3.3-70b-instruct"
-    openrouter_fallback_models: str = "meta-llama/llama-3.1-8b-instruct,mistralai/mistral-7b-instruct:free,google/gemini-2.0-flash-exp:free"
+    openrouter_primary_model: str = "openrouter/free"
+    openrouter_fallback_models: str = "google/gemma-4-31b-it:free,qwen/qwen3.8-27b:free,nvidia/nemotron-3.5-lightning:free"
     openrouter_base_url: str = "https://openrouter.ai/api/v1"
 
     # 5. OpenCode (Configurable / Isolated Adapter)
@@ -135,18 +159,40 @@ class Settings(BaseSettings):
 
     # Backward-compatible provider fields
     primary_ai_provider: str = "groq"
-    primary_ai_model: str = "llama-3.3-70b-versatile"
+    primary_ai_model: str = "meta-llama/llama-4-scout-17b-16e-instruct"
     fallback_ai_provider_1: str = "nvidia"
     fallback_ai_model_1: str = "meta/llama-3.3-70b-instruct"
     fallback_ai_provider_2: str = "gemini"
     fallback_ai_model_2: str = "gemini-2.5-flash"
     fallback_ai_provider_3: str = "openrouter"
-    fallback_ai_model_3: str = "meta-llama/llama-3.3-70b-instruct"
+    fallback_ai_model_3: str = "openrouter/free"
 
-    # Legacy Provider Credentials
-    openai_api_key: str = ""
+    # Optional Local / Self-Hosted Providers (OpenAI REMOVED)
     anthropic_api_key: str = ""
     ollama_base_url: str = "http://localhost:11434/v1"
+
+    # Gateway Architecture Tunables (Step 5, 6, 7, 8)
+    ai_provider_order: str = "nvidia,groq,openrouter,opencode"
+    ai_global_concurrency: int = 10
+    ai_nvidia_concurrency: int = 5
+    ai_groq_concurrency: int = 5
+    ai_openrouter_concurrency: int = 5
+    ai_opencode_concurrency: int = 3
+    ai_per_user_inflight: int = 2
+    ai_queue_max_wait_seconds: float = 10.0
+    ai_queue_max_depth: int = 20
+    ai_request_deadline_seconds: float = 30.0
+    ai_cache_ttl_seconds: int = 900
+    ai_force_llm_for_all: bool = False
+    ai_max_candidates: int = 10
+    ai_max_history_turns: int = 5
+    ai_max_output_tokens: int = 800
+
+    # Plan Quotas (Tune before production)
+    ai_pro_daily_limit: int = 50
+    ai_ultra_daily_limit: int = 200
+    ai_pro_per_minute: int = 5
+    ai_ultra_per_minute: int = 20
 
 
     @property
@@ -174,6 +220,10 @@ class Settings(BaseSettings):
     @property
     def openrouter_fallback_model_list(self) -> List[str]:
         return [m.strip() for m in self.openrouter_fallback_models.split(",") if m.strip()]
+
+    @property
+    def ai_provider_order_list(self) -> List[str]:
+        return [p.strip().lower() for p in self.ai_provider_order.split(",") if p.strip()]
 
 
 

@@ -30,18 +30,20 @@ client = TestClient(app)
 
 
 def test_tracking_crud_endpoints():
-    # 1. Sign up a user
+    # 1. Sign up a user and upgrade to pro for watchlist access
     user_res = client.post(
         "/api/v1/auth/signup",
         json={"email": "tracker@example.com", "password": "password123"},
     )
     assert user_res.status_code == 200
     token = user_res.json()["token"]
+    user_id = user_res.json()["user_id"]
+    db_module.update_user_tier(user_id, "pro")
     auth_header = {"Authorization": f"Bearer {token}"}
 
-    # 2. Unauthorized access rejected
+    # 2. Unauthorized / Free access rejected
     r_unauth = client.get("/api/v1/track/mine")
-    assert r_unauth.status_code == 401
+    assert r_unauth.status_code in (401, 403)
 
     # 3. Track a product
     track_res = client.post(

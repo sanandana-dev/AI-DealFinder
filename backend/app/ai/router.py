@@ -442,3 +442,111 @@ class AIRouter:
 
 # Global singleton instance
 ai_router = AIRouter()
+
+# ---------------------------------------------------------
+# Step 3: Deterministic Query Router
+# ---------------------------------------------------------
+
+_COMPARISON_REGEX = re.compile(
+    r"\b(compare|comparison|versus|\bvs\b|difference|better than|which is better|which one should i buy)\b",
+    re.IGNORECASE,
+)
+
+_ADVISORY_REGEX = re.compile(
+    r"\b(why|recommend|recommendation|advise|advice|suggest|suggestion|explain|explanation|trade-?off|pros and cons|is it worth|should i buy|review|what do you think|help me choose)\b",
+    re.IGNORECASE,
+)
+
+
+def classify_route(prompt: str) -> str:
+    """
+    Deterministically routes a query to either 'search' (0 LLM calls) or 'llm'.
+    Only logs the route name, NEVER the query content.
+    """
+    if getattr(settings, "ai_force_llm_for_all", False):
+        logger.info("AI routing decision: route=llm (forced)")
+        return "llm"
+
+    cleaned = (prompt or "").strip()
+    if not cleaned:
+        logger.info("AI routing decision: route=search")
+        return "search"
+
+    # Check for comparison requests
+    if _COMPARISON_REGEX.search(cleaned):
+        logger.info("AI routing decision: route=llm")
+        return "llm"
+
+    # Check for advisory, conversational, or trade-off queries
+    if _ADVISORY_REGEX.search(cleaned):
+        logger.info("AI routing decision: route=llm")
+        return "llm"
+
+    # Conversational questions or multi-clause dialogue
+    if "?" in cleaned and len(cleaned.split()) > 7:
+        logger.info("AI routing decision: route=llm")
+        return "llm"
+
+    # Otherwise, it's a plain product / spec / budget query
+    logger.info("AI routing decision: route=search")
+    return "search"
+
+
+async def execute_search_route(prompt: str) -> Dict[str, Any]:
+    """
+    Executes the deterministic search route using DealFinder's search/catalog service.
+    Returns products and a structured templated non-LLM summary with 0 LLM calls.
+    """
+    from ..services.unified_search import unified_search_service
+    from ..query_parser import parse_query
+
+    parsed = parse_query(prompt)
+    clean_query = parsed.clean_query if parsed.clean_query else prompt
+
+    # Run unified search
+    search_resp = await unified_search_service.search_product(clean_query)
+
+    products_data = []
+    for p in search_resp.products[: getattr(settings, "ai_max_candidates", 5)]:
+        products_data.append({
+            "id": getattr(p, "model", "") or getattr(p, "title", "prod"),
+            "title": p.title,
+            "store": p.store,
+            "price": p.price,
+            "mrp": p.mrp,
+            "discount_percent": p.discount_percent,
+            "deal_score": p.deal_score,
+            "availability": p.availability,
+            "url": p.store_url,
+            "image": getattr(p, "image_url", None) or getattr(p, "image", None),
+        })
+
+    # Templated non-LLM summary
+    if not products_data:
+        summary = f"No verified deals currently found in DealFinder's catalog for '{clean_query}'. Try adjusting your search keywords or budget."
+    else:
+        best = products_data[0]
+        score_val = best.get("deal_score") or 0.0
+        summary = (
+            f"Found {len(products_data)} matching verified deals for '{clean_query}'. "
+            f"Top pick: {best['title']} at ₹{best['price']:,.0f} from {best['store']} "
+            f"(Score: {score_val:.0f}/100)."
+        )
+
+    return {
+        "route": "search",
+        "llm_used": False,
+        "summary": summary,
+        "products": products_data,
+        "total_matches": len(products_data),
+    }
+
+
+__all__ = [
+    "AIRouter",
+    "GatewayResult",
+    "ai_router",
+    "repair_and_parse_json",
+    "classify_route",
+    "execute_search_route",
+]
