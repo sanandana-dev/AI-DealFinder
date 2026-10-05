@@ -15,7 +15,7 @@ def _setup_test_env(monkeypatch, request):
     monkeypatch.setattr(settings, "auth_required", True)
 
     test_file = request.node.fspath.basename if hasattr(request.node, "fspath") else ""
-    if test_file in ("test_ask_dealfinder.py", "test_phase4.py"):
+    if test_file in ("test_ask_dealfinder.py", "test_phase4.py", "test_conversational_advisor.py"):
         from app.auth import get_current_user_or_guest
         from app.main import app
         app.dependency_overrides[get_current_user_or_guest] = lambda: {

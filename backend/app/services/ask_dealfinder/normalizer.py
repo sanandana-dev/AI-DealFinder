@@ -56,17 +56,35 @@ def clean_product_title_and_specs(
             specs["Processor"] = cpu_match.group(1).strip()
 
     # RAM
-    if "ram" not in specs and "RAM" not in specs:
+    if "ram" in specs or "RAM" in specs or "ram_gb" in specs or "memory" in specs:
+        ram_val = specs.get("RAM") or specs.get("ram") or specs.get("ram_gb") or specs.get("memory")
+        if ram_val:
+            specs["RAM"] = str(ram_val).replace(" ", "")
+    else:
         ram_match = re.search(r"\b(\d+\s*GB)\s*(?:DDR\d+)?\s*RAM\b", raw, re.IGNORECASE)
         if not ram_match:
             ram_match = re.search(r"\b(\d+\s*GB)\s+RAM\b", raw, re.IGNORECASE)
-        if ram_match:
+        if not ram_match:
+            from ...normalize import normalize_ram
+            ram_clean = normalize_ram(raw)
+            if ram_clean:
+                specs["RAM"] = ram_clean
+        else:
             specs["RAM"] = ram_match.group(1).replace(" ", "")
 
     # Storage
-    if "storage" not in specs and "Storage" not in specs:
-        storage_match = re.search(r"\b(\d+\s*(?:GB|TB))\s*(?:SSD|HDD|ROM|NVMe)\b", raw, re.IGNORECASE)
-        if storage_match:
+    if "storage" in specs or "Storage" in specs or "storage_gb" in specs or "storage_capacity" in specs:
+        storage_val = specs.get("Storage") or specs.get("storage") or specs.get("storage_gb") or specs.get("storage_capacity")
+        if storage_val:
+            specs["Storage"] = str(storage_val).strip()
+    else:
+        storage_match = re.search(r"\b(\d+\s*(?:GB|TB))\s*(?:SSD|HDD|ROM|NVMe|Storage)\b", raw, re.IGNORECASE)
+        if not storage_match:
+            from ...normalize import normalize_storage
+            storage_clean = normalize_storage(raw)
+            if storage_clean:
+                specs["Storage"] = storage_clean
+        else:
             specs["Storage"] = storage_match.group(0).strip()
 
     # Screen / Display

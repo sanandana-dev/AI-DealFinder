@@ -4,7 +4,9 @@ import fs from 'node:fs';
 import path from 'node:path';
 
 // Read the actual app.js source to ensure we test the genuine production code
-const appJsPath = path.resolve('dealfinder/frontend/app.js');
+const appJsPath = fs.existsSync(path.resolve('frontend/app.js'))
+  ? path.resolve('frontend/app.js')
+  : path.resolve('dealfinder/frontend/app.js');
 const appJsCode = fs.readFileSync(appJsPath, 'utf8');
 
 // Build an isolated evaluation sandbox that mimics browser environment

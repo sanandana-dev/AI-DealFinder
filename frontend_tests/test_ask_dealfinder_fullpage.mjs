@@ -3,10 +3,14 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 
-const htmlPath = path.resolve('dealfinder/frontend/index.html');
+const htmlPath = fs.existsSync(path.resolve('frontend/index.html'))
+  ? path.resolve('frontend/index.html')
+  : path.resolve('dealfinder/frontend/index.html');
 const htmlContent = fs.readFileSync(htmlPath, 'utf8');
 
-const appJsPath = path.resolve('dealfinder/frontend/app.js');
+const appJsPath = fs.existsSync(path.resolve('frontend/app.js'))
+  ? path.resolve('frontend/app.js')
+  : path.resolve('dealfinder/frontend/app.js');
 const appJsCode = fs.readFileSync(appJsPath, 'utf8');
 
 test('Ask DealFinder Full-Page Product Experience Test Suite', async (t) => {

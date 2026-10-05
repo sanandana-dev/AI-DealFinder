@@ -171,8 +171,16 @@ class Settings(BaseSettings):
     anthropic_api_key: str = ""
     ollama_base_url: str = "http://localhost:11434/v1"
 
+    # --- Self-Hosted Qwen3-8B GPU Provider ---
+    # Configure via environment variables only; never commit real URLs.
+    # SELF_HOSTED_QWEN_ROLE: "primary" | "fallback" (default: primary)
+    self_hosted_qwen_enabled: bool = True
+    self_hosted_qwen_base_url: str = ""
+    self_hosted_qwen_timeout_seconds: float = 60.0
+    self_hosted_qwen_role: str = "primary"   # "primary" | "fallback"
+
     # Gateway Architecture Tunables (Step 5, 6, 7, 8)
-    ai_provider_order: str = "nvidia,groq,openrouter,opencode"
+    ai_provider_order: str = "self_hosted_qwen,nvidia,groq,openrouter,opencode"
     ai_global_concurrency: int = 10
     ai_nvidia_concurrency: int = 5
     ai_groq_concurrency: int = 5

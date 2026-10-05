@@ -257,8 +257,8 @@ class SearchJobManager:
         logger.info("[SEARCH INTENT search_id=%s category=%s clean='%s']", search_id, primary_cat, clean_search_query)
 
         # 4. Asynchronous incremental execution across adapters with bounded concurrency & deadlines
-        scraper_timeout = per_store_timeout if per_store_timeout is not None else min(getattr(settings, "interactive_scraper_timeout_seconds", 3.5), 4.0)
-        GLOBAL_SEARCH_DEADLINE_SECONDS = 7.0
+        scraper_timeout = per_store_timeout if per_store_timeout is not None else getattr(settings, "interactive_scraper_timeout_seconds", 8.0)
+        GLOBAL_SEARCH_DEADLINE_SECONDS = getattr(settings, "global_search_deadline_seconds", 12.0)
         deadline = time.monotonic() + GLOBAL_SEARCH_DEADLINE_SECONDS
 
         adapter_semaphore = asyncio.Semaphore(6)

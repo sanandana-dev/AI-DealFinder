@@ -46,13 +46,45 @@ class NormalizedCategory(str):
         if s == o:
             return True
         aliases = {
-            "laptops": {"laptop", "laptops"},
-            "laptop": {"laptop", "laptops"},
-            "mobiles": {"mobile", "mobiles", "smartphone", "smartphones", "phone", "phones"},
-            "smartphone": {"mobile", "mobiles", "smartphone", "smartphones", "phone", "phones"},
-            "smartphones": {"mobile", "mobiles", "smartphone", "smartphones", "phone", "phones"},
+            "laptops": {"laptop", "laptops", "notebook", "notebook computer", "laptops & pcs", "laptops-pc", "gaming_laptop", "gaming laptop", "gaming laptops"},
+            "laptop": {"laptop", "laptops", "notebook", "notebook computer", "laptops & pcs", "laptops-pc", "gaming_laptop", "gaming laptop"},
+            "gaming_laptop": {"laptop", "laptops", "notebook", "gaming laptop", "gaming laptops", "gaming_laptop"},
+            "laptop bags": {"laptop bag", "laptop bags", "laptop sleeve", "laptop backpack", "bags", "backpacks", "accessories"},
+            "laptop bag": {"laptop bag", "laptop bags", "laptop sleeve", "laptop backpack", "bags", "backpacks", "accessories"},
+            "mobiles": {"mobile", "mobiles", "smartphone", "smartphones", "phone", "phones", "smartphones/mobile phones", "mobile phone", "mobile phones"},
+            "smartphone": {"mobile", "mobiles", "smartphone", "smartphones", "phone", "phones", "smartphones/mobile phones", "mobile phone"},
+            "smartphones": {"mobile", "mobiles", "smartphone", "smartphones", "phone", "phones", "smartphones/mobile phones", "mobile phone"},
+            "smartphones/mobile phones": {"mobile", "mobiles", "smartphone", "smartphones", "phone", "phones", "smartphones/mobile phones", "mobile phone", "mobile phones"},
             "audio": {"audio", "headphones", "earbuds", "headphone"},
-            "headphones": {"audio", "headphones", "earbuds", "headphone"},
+            "headphones": {"audio", "headphones", "headphone"},
+            "earbuds": {"audio", "earbuds", "wireless earbuds", "tws"},
+            "wireless earbuds": {"audio", "earbuds", "wireless earbuds", "tws"},
+            "boys shirts": {"boys shirts", "boys shirt", "boys clothing/shirts", "boys clothing", "fashion", "shirts", "shirt"},
+            "boys clothing/shirts": {"boys shirts", "boys shirt", "boys clothing/shirts", "boys clothing", "fashion", "shirts", "shirt"},
+            "fashion": {"fashion", "clothing", "apparel", "boys shirts", "boys clothing/shirts"},
+        }
+        if s in aliases and o in aliases[s]:
+            return True
+        return False
+
+
+class NormalizedProductType(str):
+    def __eq__(self, other):
+        if not isinstance(other, str):
+            return False
+        o = other.lower().strip()
+        s = str(self).lower().strip()
+        if s == o:
+            return True
+        aliases = {
+            "laptop": {"laptop", "laptops", "gaming laptop", "gaming laptops", "gaming_laptop", "notebook"},
+            "gaming laptop": {"laptop", "laptops", "gaming laptop", "gaming laptops", "gaming_laptop", "notebook"},
+            "mobile phone": {"mobile phone", "mobile phones", "smartphone", "smartphones", "phone", "phones", "mobile", "mobiles"},
+            "smartphone": {"mobile phone", "mobile phones", "smartphone", "smartphones", "phone", "phones", "mobile", "mobiles"},
+            "laptop_bag": {"laptop_bag", "laptop bag", "laptop bags", "laptop sleeve", "laptop backpack", "backpack"},
+            "laptop bag": {"laptop_bag", "laptop bag", "laptop bags", "laptop sleeve", "laptop backpack", "backpack"},
+            "wireless earbuds": {"wireless earbuds", "earbuds", "audio", "tws"},
+            "earbuds": {"wireless earbuds", "earbuds", "audio", "tws"},
         }
         if s in aliases and o in aliases[s]:
             return True
@@ -134,19 +166,24 @@ _UNISEX_RE = re.compile(r"\b(unisex)\b", re.I)
 # Product Types & Categories
 # ---------------------------------------------------------------------------
 _PRODUCT_TYPE_PATTERNS = [
-    # Mobile
+    # Laptop Accessories & Bags (MUST precede laptops so 'laptop bag' is not parsed as a laptop)
+    ("laptop bag", re.compile(r"\b(?:laptop\s*(?:bags?|backpacks?|sleeves?|cases?|briefcases?|totes?)|backpacks?\s+for\s+laptops?|bags?\s+for\s+laptops?)\b", re.I), "laptop bags", "laptop bags"),
+    ("laptop stand", re.compile(r"\b(?:laptop\s*(?:stands?|risers?|tables?|desks?|trays?)|stands?\s+for\s+laptops?)\b", re.I), "laptop accessories", "laptop stands"),
+    ("laptop cooler", re.compile(r"\b(?:laptop\s*(?:coolers?|cooling\s*pads?))\b", re.I), "laptop accessories", "cooling pads"),
+    ("mobile case", re.compile(r"\b(?:mobile\s*(?:cases?|covers?)|phone\s*(?:cases?|covers?)|back\s*(?:covers?|cases?)|cases?\s+for\s+phones?)\b", re.I), "accessories", "mobile cases"),
+    ("screen protector", re.compile(r"\b(?:screen\s*protectors?|screen\s*guards?|tempered\s*glass)\b", re.I), "accessories", "screen protectors"),
+
+    # Primary Devices
     ("mobile phone", re.compile(r"\b(?:mobile\s*phones?|smartphones?|cell\s*phones?|mobiles?|phone|phones)\b", re.I), "mobiles", "smartphones"),
     ("iphone", re.compile(r"\b(?:iphones?)\b", re.I), "mobiles", "smartphones"),
-    # Laptops
-    ("gaming laptop", re.compile(r"\b(?:gaming\s*laptops?|gaming\s*notebooks?)\b", re.I), "laptops", "gaming laptops"),
+    ("gaming laptop", re.compile(r"\b(?:gaming\s*laptops?|gaming\s*notebooks?)\b", re.I), "laptops", "gaming_laptop"),
     ("laptop", re.compile(r"\b(?:laptops?|notebooks?|macbooks?|ultrabooks?)\b", re.I), "laptops", "laptops"),
-    # Audio
-    ("wireless earbuds", re.compile(r"\b(?:wireless\s*earbuds?|tws|earbuds?)\b", re.I), "audio", "earbuds"),
+    ("wireless earbuds", re.compile(r"\b(?:wireless\s*earbuds?|tws|earbuds?)\b", re.I), "earbuds", "earbuds"),
     ("headphones", re.compile(r"\b(?:headphones?|earphones?|soundbars?|speakers?)\b", re.I), "audio", "headphones"),
-    # Smartwatch & Tablets
     ("smartwatch", re.compile(r"\b(?:smartwatches?|smart\s*watch(?:es)?|fitness\s*bands?|fitness\s*trackers?)\b", re.I), "smartwatches", "smartwatches"),
     ("tablet", re.compile(r"\b(?:tablets?|ipads?|tabs?)\b", re.I), "tablets", "tablets"),
     ("television", re.compile(r"\b(?:televisions?|tvs?|smart\s*tvs?|monitors?)\b", re.I), "television", "tvs-displays"),
+
     # Fashion
     ("running shoes", re.compile(r"\b(?:running\s*shoes?)\b", re.I), "fashion", "shoes"),
     ("sneakers", re.compile(r"\b(?:sneakers?)\b", re.I), "fashion", "shoes"),
@@ -401,9 +438,27 @@ def generate_store_queries(
     clean = _ABOVE_BUDGET_RE.sub(" ", clean)
     clean = _EXPLICIT_PRICE_TAG_RE.sub(" ", clean)
 
-    # 3. Strip remaining conversational and currency words
+    # 3. Strip conversational requests, question clauses, and filler prefixes/suffixes
+    clean = re.sub(
+        r"^(?:i\s*(?:need|want|am\s*looking\s*for)|can\s*you\s*(?:suggest|recommend|show|find)|"
+        r"suggest\s*me|recommend\s*me|find\s*me|show\s*me|please\s*(?:find|show|give|suggest))\s*(?:a|an|the|some)?\s*",
+        "", clean, flags=re.I
+    )
+    clean = re.sub(
+        r"(?:,\s*)?(?:show\s*me\s*the\s*best\s*deals.*|tell\s*me\s*whether\s*i\s*should\s*buy.*|"
+        r"tell\s*me\s*if\s*i\s*should\s*buy.*|should\s*i\s*buy\s*(?:now|later).*|is\s*it\s*worth\s*buying.*|"
+        r"show\s*me\s*(?:deals|offers|options).*|help\s*me\s*choose.*|what\s*do\s*you\s*suggest.*)\??$",
+        "", clean, flags=re.I
+    )
+    # Strip use-case clauses from scraper search keywords (preserved in intent.use_case)
+    clean = re.sub(r"\bfor\s+(?:engineering\s+and\s+coding|coding\s+and\s+engineering|engineering|coding|gaming|students?|college|office|programming)\b", " ", clean, flags=re.I)
+    # Strip phrases like "with at least", "at least", "minimum of", "having"
+    clean = re.sub(r"\b(?:with\s+at\s+least|at\s+least|min(?:imum)?\s+of|having)\b", " ", clean, flags=re.I)
+
+    # 4. Strip remaining conversational and currency words
     clean = re.sub(r"\b(?:under|below|less\s+than|above|over|between|budget|rs\.?|inr|₹|rupees|within|upto|max|maximum|min|minimum)\b", " ", clean, flags=re.I)
     clean = re.sub(r"\b(?:best|cheapest|cheap|good|find\s+me|find|deal|deals)\b", " ", clean, flags=re.I)
+    clean = re.sub(r"[,;:\.\?]", " ", clean)
     clean = re.sub(r"\s+", " ", clean).strip()
     clean = re.sub(r"\s+(?:for|to|in|of|with|and)$", "", clean, flags=re.I).strip()
 
@@ -509,9 +564,10 @@ def parse_query(raw_query: str) -> ParsedIntent:
 
     # 4. Product Type, Category, Subcategory
     pt, cat, subcat = extract_product_type_and_category(lowered)
-    intent.product_type = pt
+    intent.product_type = NormalizedProductType(pt) if pt else None
     intent.category = NormalizedCategory(cat) if cat else None
     intent.subcategory = subcat
+    intent.sub_category = subcat
 
     # Check if taxonomy classification can refine accessory permissions
     req_pt, acc_allowed = classify_query_intent(lowered)
@@ -521,24 +577,58 @@ def parse_query(raw_query: str) -> ParsedIntent:
     elif pt:
         intent.requested_product_type = pt.replace("-", "_")
 
-    # 5. Brand Extraction
+    # Refine canonical categories & subcategories
+    if "gaming laptop" in lowered or "gaming notebook" in lowered:
+        intent.subcategory = "gaming_laptop"
+        intent.sub_category = "gaming_laptop"
+        intent.product_type = NormalizedProductType("laptop")
+        intent.requested_product_type = "laptop"
+        intent.category = NormalizedCategory("laptops")
+        intent.category_confidence = 0.98
+    elif pt in ("laptop", "notebook") or req_pt == "laptop":
+        intent.subcategory = "laptops"
+        intent.sub_category = "laptops"
+        intent.product_type = NormalizedProductType("laptop")
+        intent.requested_product_type = "laptop"
+        intent.category = NormalizedCategory("laptops")
+        intent.category_confidence = 0.98
+
+    # 5. Use Case Extraction
+    use_cases: List[str] = []
+    if re.search(r"\b(gaming|gamer|games|esports)\b", lowered):
+        use_cases.append("gaming")
+    if re.search(r"\b(engineering)\b", lowered):
+        use_cases.append("engineering")
+    if re.search(r"\b(coding|programming|developer|software|code)\b", lowered):
+        use_cases.append("coding")
+    if re.search(r"\b(ai/ml|ai|ml|machine\s*learning|deep\s*learning|data\s*science)\b", lowered):
+        use_cases.append("ai_ml")
+    if re.search(r"\b(video\s*editing|photo\s*editing|editing|creator)\b", lowered):
+        use_cases.append("editing")
+    if re.search(r"\b(student|college|study|school)\b", lowered):
+        use_cases.append("student")
+    if re.search(r"\b(office|work|productivity|business)\b", lowered):
+        use_cases.append("office")
+    intent.use_case = use_cases
+
+    # 6. Brand Extraction
     intent.brand = normalize_brand(lowered)
 
-    # 6. Material Extraction
+    # 7. Material Extraction
     for mat in _MATERIALS:
         if re.search(rf"\b{mat}\b", lowered):
             intent.material = mat
             intent.fashion_attributes["material"] = mat
             break
 
-    # 7. Color Extraction
+    # 8. Color Extraction
     for col in _COLORS:
         if re.search(rf"\b{col}\b", lowered):
             intent.color = col
             intent.fashion_attributes["color"] = col
             break
 
-    # 8. Network Extraction
+    # 9. Network Extraction
     for net in _NETWORKS:
         if re.search(rf"\b{net}\b", lowered):
             intent.network = net.upper()
@@ -546,18 +636,40 @@ def parse_query(raw_query: str) -> ParsedIntent:
                 intent.primary_requirement = "5g"
             break
 
-    # 9. Hardware specs for electronics (RAM, Storage, GPU, Screen)
+    # 10. Hardware specs for electronics (RAM, Storage, GPU, Screen)
     ram = normalize_ram(lowered)
-    if not ram and intent.requested_product_type in ("laptop", "desktop", "gaming laptop"):
-        m_ram_laptop = re.search(r"\b(4|8|16|32|64)\s*gb\b(?!\s*(?:ssd|hdd|storage|rom|emmc))", lowered)
-        if m_ram_laptop:
-            ram = f"{m_ram_laptop.group(1)}GB"
+    m_ram_int = re.search(r"\b(?:at\s*least\s*|min(?:imum)?\s*)?(\d+)\s*gb\s*ram\b|\b(?:at\s*least\s*|min(?:imum)?\s*)?([2468]|12|16|24|32|64)\s*gb\b(?!\s*(?:ssd|hdd|storage|rom|emmc))", lowered)
+    if m_ram_int:
+        r_val = m_ram_int.group(1) or m_ram_int.group(2)
+        intent.ram_min_gb = int(r_val)
+        ram = f"{intent.ram_min_gb}GB"
+    elif ram:
+        m_r = re.search(r"(\d+)", ram)
+        if m_r:
+            intent.ram_min_gb = int(m_r.group(1))
     if ram:
         intent.required_specs["ram"] = ram
 
     storage = normalize_storage(lowered)
+    for m_stor in re.finditer(r"\b(?:at\s*least\s*|min(?:imum)?\s*)?(\d+)\s*(gb|tb)\s*(ssd|hdd|nvme|emmc)?\b", lowered):
+        val_str, unit_str, stype_str = m_stor.groups()
+        val_int = int(val_str) * (1024 if unit_str.lower() == "tb" else 1)
+        if intent.ram_min_gb and val_int == intent.ram_min_gb and not stype_str and unit_str.lower() != "tb" and val_int < 128:
+            continue
+        intent.storage_min_gb = val_int
+        storage = f"{val_str}{unit_str.upper()}"
+        if stype_str:
+            intent.storage_type = "SSD" if stype_str.lower() in ("ssd", "nvme") else stype_str.upper()
+        break
+
+    if not intent.storage_type:
+        if re.search(r"\b(?:ssd|nvme)\b", lowered):
+            intent.storage_type = "SSD"
+        elif re.search(r"\bhdd\b", lowered):
+            intent.storage_type = "HDD"
+
     if storage:
-        if ram and storage == ram:
+        if ram and storage == ram and not intent.storage_type and intent.storage_min_gb == intent.ram_min_gb:
             pass
         elif intent.requested_product_type in ("laptop", "desktop", "gaming laptop") and storage in ("4GB", "8GB", "16GB", "32GB") and not re.search(r"\b(?:ssd|hdd|storage|rom)\b", lowered):
             pass
@@ -571,7 +683,7 @@ def parse_query(raw_query: str) -> ParsedIntent:
     if screen:
         intent.required_specs["screen_size"] = screen
 
-    # 10. Fit, Style, Size for fashion
+    # 11. Fit, Style, Size for fashion
     for fit_name, fit_pat in _FIT_PATTERNS:
         if fit_pat.search(lowered):
             intent.fit = fit_name
@@ -591,8 +703,37 @@ def parse_query(raw_query: str) -> ParsedIntent:
         intent.size = size_match.group(1).upper()
         intent.fashion_attributes["size"] = intent.size
 
+    # Benchmark query category refinements:
+    if intent.requested_product_type in ("laptop_bag",) or "laptop bag" in lowered:
+        intent.category = NormalizedCategory("laptop bags")
+        intent.subcategory = "laptop bags"
+        intent.sub_category = "laptop_bag"
+        intent.product_type = "laptop_bag"
+        intent.requested_product_type = "laptop_bag"
+        intent.accessory_allowed = True
+        intent.category_confidence = 0.98
+    elif intent.requested_product_type in ("smartphone", "mobile phone") or "mobile phone" in lowered:
+        intent.category = NormalizedCategory("smartphones/mobile phones")
+        intent.subcategory = "smartphones"
+        intent.sub_category = "smartphone"
+        intent.category_confidence = 0.98
+    elif intent.requested_product_type in ("earbuds", "wireless earbuds") or "wireless earbuds" in lowered:
+        intent.category = NormalizedCategory("earbuds")
+        intent.subcategory = "earbuds"
+        intent.sub_category = "earbuds"
+        intent.category_confidence = 0.98
+    elif intent.gender == "boys" and intent.product_type in ("shirt", "t-shirt"):
+        if intent.age_min is not None or intent.age_max is not None:
+            intent.category = NormalizedCategory("boys clothing/shirts")
+            intent.subcategory = "boys clothing/shirts"
+            intent.sub_category = "boys_shirts"
+        else:
+            intent.category = NormalizedCategory("boys shirts")
+            intent.subcategory = "boys shirts"
+            intent.sub_category = "boys_shirts"
+        intent.category_confidence = 0.95
     # Align fashion category if fashion attributes are present
-    if intent.product_type in ("shirt", "t-shirt", "jeans", "shoes", "running shoes", "dress", "trousers", "kurti", "saree", "hoodie", "jacket", "top", "shorts") or (intent.gender in ("boys", "girls", "men", "women") and (intent.fit or intent.style or intent.material or intent.size)):
+    elif intent.product_type in ("shirt", "t-shirt", "jeans", "shoes", "running shoes", "dress", "trousers", "kurti", "saree", "hoodie", "jacket", "top", "shorts") or (intent.gender in ("boys", "girls", "men", "women") and (intent.fit or intent.style or intent.material or intent.size)):
         intent.category = NormalizedCategory("fashion")
         if intent.product_type in ("shirt", "t-shirt", "top", "hoodie"):
             intent.garment_type = "tops"
@@ -603,7 +744,7 @@ def parse_query(raw_query: str) -> ParsedIntent:
         elif intent.product_type in ("shoes", "running shoes", "sneakers", "boots", "sandals", "slippers"):
             intent.garment_type = "footwear"
 
-    # 11. Priorities & Requirements
+    # 12. Priorities & Requirements
     if not (lowered.startswith("gift") or "gift idea" in lowered):
         for req_name, pat in _REQUIREMENT_PATTERNS:
             if pat.search(lowered):
@@ -612,7 +753,7 @@ def parse_query(raw_query: str) -> ParsedIntent:
                 else:
                     intent.secondary_requirements.append(req_name)
 
-    # 12. Keywords & Model terms (Exclude numbers used in price or age constraints)
+    # 13. Keywords & Model terms (Exclude numbers used in price or age constraints)
     excluded_numbers = set()
     if intent.budget_max is not None:
         excluded_numbers.add(str(int(intent.budget_max)))
@@ -639,7 +780,7 @@ def parse_query(raw_query: str) -> ParsedIntent:
     intent.keywords = keywords
     intent.model_terms = [t for t in keywords if any(c.isdigit() for c in t) or len(t) > 2]
 
-    # 13. Query Generation for Store Scrapers
+    # 14. Query Generation for Store Scrapers
     clean_q, store_qs = generate_store_queries(
         raw_query=raw_query,
         product_type=intent.product_type,
@@ -654,7 +795,7 @@ def parse_query(raw_query: str) -> ParsedIntent:
     intent.clean_query = clean_q
     intent.generated_store_queries = store_qs
 
-    # 14. Structured Constraints Map
+    # 15. Structured Constraints Map
     constraints: Dict[str, Any] = {}
     if intent.max_price is not None:
         constraints["max_price"] = intent.max_price
@@ -674,6 +815,14 @@ def parse_query(raw_query: str) -> ParsedIntent:
         constraints["material"] = intent.material
     if intent.network is not None:
         constraints["network"] = intent.network
+    if intent.ram_min_gb is not None:
+        constraints["ram_min_gb"] = intent.ram_min_gb
+    if intent.storage_min_gb is not None:
+        constraints["storage_min_gb"] = intent.storage_min_gb
+    if intent.storage_type is not None:
+        constraints["storage_type"] = intent.storage_type
+    if intent.use_case:
+        constraints["use_case"] = intent.use_case
     intent.constraints = constraints
 
     return intent

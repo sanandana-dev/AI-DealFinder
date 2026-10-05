@@ -15,6 +15,7 @@ import json
 import logging
 from datetime import datetime, timedelta, timezone
 from typing import List, Optional
+import re
 
 logger = logging.getLogger("dealfinder.orchestrator")
 
@@ -119,6 +120,12 @@ async def run_search(
 
     search_term = intent.clean_query or (intent.generated_store_queries[0] if intent.generated_store_queries else query)
 
+    # When budget ceiling is specified, ensure store scrapers query within budget
+    if intent.max_price and intent.max_price > 0:
+        lowered_st = search_term.lower()
+        if not re.search(r"\b(under|below|less\s+than|upto|\d{4,6})\b", lowered_st):
+            search_term = f"{search_term} under {int(intent.max_price)}"
+
     cache_key = getattr(intent, "canonical_cache_key", lambda: _cache_key(query))()
     if use_cache:
         cached = db.cache_get(cache_key, CACHE_TTL)
@@ -135,30 +142,51 @@ async def run_search(
     import time
     from .services import circuit_breaker
 
+    STORE_NAMES = {
+        "amazon_in": "Amazon",
+        "flipkart": "Flipkart",
+        "myntra": "Myntra",
+        "ajio": "Ajio",
+        "meesho": "Meesho",
+        "tatacliq": "Tata CLiQ",
+        "snapdeal": "Snapdeal",
+        "croma": "Croma",
+        "reliance_digital": "Reliance Digital",
+        "desidime_feed": "DesiDime",
+        "duckduckgo": "Web search",
+    }
+
     sem = asyncio.Semaphore(6)
 
     async def _safe_adapter_search(a: BaseStoreAdapter) -> ScrapeResult:
         async with sem:
             t0 = time.perf_counter()
             scraper_timeout = min(
-                getattr(settings, "adapter_search_timeout_seconds", 12.0),
-                getattr(settings, "interactive_scraper_timeout_seconds", 12.0),
+                getattr(settings, "adapter_search_timeout_seconds", 8.0),
+                getattr(settings, "interactive_scraper_timeout_seconds", 8.0),
             )
+            store_display = STORE_NAMES.get(a.store_id, a.store_name)
             try:
                 res = await asyncio.wait_for(a.search(search_term), timeout=scraper_timeout)
                 elapsed = (time.perf_counter() - t0) * 1000.0
                 circuit_breaker.record_adapter_result(a.store_id, status_or_success=res.status.value, latency_ms=elapsed)
+                print(f"[PERF] {store_display}: {int(elapsed)} ms", flush=True)
+                logger.info("[PERF] %s: %d ms", store_display, int(elapsed))
                 return res
             except asyncio.TimeoutError:
                 elapsed = (time.perf_counter() - t0) * 1000.0
                 circuit_breaker.record_adapter_result(a.store_id, status_or_success="timeout", latency_ms=elapsed)
-                logger.warning("[SCRAPER] %s timed out after %.1fs for query '%s' (search_term='%s') — isolated", a.store_name, scraper_timeout, query, search_term)
+                print(f"[SEARCH] {store_display} timeout — continuing", flush=True)
+                print(f"[PERF] {store_display}: {int(elapsed)} ms", flush=True)
+                logger.warning("[SEARCH] %s timeout — continuing", store_display)
+                logger.warning("[SCRAPER] %s timed out after %.1fs for query '%s' — isolated", a.store_name, scraper_timeout, query)
                 return ScrapeResult(store_id=a.store_id, store_name=a.store_name, status=StoreStatus.TIMEOUT, offers=[])
             except asyncio.CancelledError:
                 raise
             except Exception as exc:
                 elapsed = (time.perf_counter() - t0) * 1000.0
                 circuit_breaker.record_adapter_result(a.store_id, status_or_success="network_error", latency_ms=elapsed)
+                print(f"[PERF] {store_display}: {int(elapsed)} ms", flush=True)
                 logger.warning("[SCRAPER] %s failed for query '%s': %s — isolated", a.store_name, query, exc)
                 return ScrapeResult(store_id=a.store_id, store_name=a.store_name, status=StoreStatus.NETWORK_ERROR, offers=[])
 
@@ -566,9 +594,29 @@ def _apply_intent_filters(offers: List[NormalizedOffer], intent: ParsedIntent) -
 
         lowered_title = o.source_title.lower()
 
-        # Hard eligibility gate: Product type & accessories
+        # Hard eligibility gate: Product type & accessories & Canonical Category
+        from .taxonomy import is_accessory, DEVICE_PRODUCT_TYPES, _LAPTOP_NEGATIVE_RE, _PHONE_NEGATIVE_RE, classify_product_type
+
+        # Canonical category guard for laptops:
+        if intent.category in ("laptops", "laptop") or intent.requested_product_type == "laptop":
+            if not intent.accessory_allowed:
+                # 1. Negative category check on title (bags, sleeves, stands, mice, etc.)
+                if _LAPTOP_NEGATIVE_RE.search(lowered_title):
+                    continue
+                # 2. Price sanity check (no genuine laptop in India under Rs. 10,000)
+                if o.final_price < 10000.0:
+                    continue
+                # 3. Canonical product_type verification
+                offer_pt = getattr(o.specs, "product_type", None)
+                if not offer_pt:
+                    offer_pt = classify_product_type(o.source_title, price=o.final_price)
+                if offer_pt != "laptop":
+                    continue
+
         if intent.requested_product_type:
             offer_pt = getattr(o.specs, "product_type", None)
+            if not offer_pt:
+                offer_pt = classify_product_type(o.source_title, price=o.final_price)
             if offer_pt:
                 # If query requested a device and accessories are NOT explicitly allowed
                 if intent.requested_product_type in DEVICE_PRODUCT_TYPES and not intent.accessory_allowed:

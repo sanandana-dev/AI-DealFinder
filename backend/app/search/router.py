@@ -61,8 +61,13 @@ class SearchRouter:
         # Merge extracted budget into parameters if not explicitly overridden by client
         if max_price is None and pq.max_price is not None:
             max_price = pq.max_price
+        elif max_price is not None:
+            pq.max_price = max_price
+
         if min_price is None and pq.min_price is not None:
             min_price = pq.min_price
+        elif min_price is not None:
+            pq.min_price = min_price
 
         # 2. Classify Query Intent and Extract Entities
         intent: QueryIntent = classify_intent(
@@ -155,7 +160,7 @@ class SearchRouter:
                     f"[SearchRouter] Staged search: Launching Stage 1 stores ({[a.store_id for a in tier_1_adapters]})"
                 )
                 try:
-                    resp = await run_search(query, tier_1_adapters, use_cache=False, intent=pq)
+                    resp = await run_search(clean_search_query or query, tier_1_adapters, use_cache=False, intent=pq)
                 except asyncio.CancelledError:
                     raise
 
@@ -169,7 +174,7 @@ class SearchRouter:
                         f"[SearchRouter] Stage 1 produced {len(resp.results)} results for '{query}'. Continuing to Stage 2 stores ({[a.store_id for a in tier_2_adapters]})."
                     )
                     try:
-                        resp_tier_2 = await run_search(query, tier_2_adapters, use_cache=False, intent=pq)
+                        resp_tier_2 = await run_search(clean_search_query or query, tier_2_adapters, use_cache=False, intent=pq)
                     except asyncio.CancelledError:
                         raise
 
@@ -191,8 +196,9 @@ class SearchRouter:
                     resp.source_errors.extend(resp_tier_2.source_errors)
                     resp.warnings.extend(resp_tier_2.warnings)
             else:
+                # Execute all targeted store adapters concurrently in parallel
                 try:
-                    resp = await run_search(query, targeted_adapters, use_cache=False, intent=pq)
+                    resp = await run_search(clean_search_query or query, targeted_adapters, use_cache=False, intent=pq)
                 except asyncio.CancelledError:
                     raise
 

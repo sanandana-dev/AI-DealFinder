@@ -49,10 +49,13 @@ def is_product_eligible(product: NormalizedProduct, reqs: ShoppingRequirements) 
 
         # If user explicitly asked for a laptop
         elif reqs.product_type == "laptop":
-            if product.product_type not in ("laptop", "general"):
+            if product.product_type != "laptop":
                 return False, f"Expected laptop, got {product.product_type}"
             if product.price < 10000.0:
                 return False, f"Price ₹{product.price} too low to be a genuine laptop"
+            from ...taxonomy import _LAPTOP_NEGATIVE_RE
+            if _LAPTOP_NEGATIVE_RE.search(product.name):
+                return False, f"Negative category match: {product.name} is an accessory/bag, not a laptop"
 
         # If user explicitly asked for a tablet
         elif reqs.product_type == "tablet":
@@ -63,8 +66,8 @@ def is_product_eligible(product: NormalizedProduct, reqs: ShoppingRequirements) 
 
     # 3. Case: User explicitly requested an accessory (accessory_allowed is True)
     else:
-        # If user wanted a case, do not recommend whole phones or laptops
-        if reqs.product_type in ("mobile_case", "screen_protector", "camera_lens_protector", "charger", "cable"):
+        # If user wanted an accessory or bag, do not recommend whole phones or laptops
+        if reqs.product_type in ("laptop_bag", "mobile_case", "screen_protector", "camera_lens_protector", "charger", "cable", "laptop_stand", "laptop_cooler"):
             if not product.is_accessory and product.product_type in ("smartphone", "laptop", "tablet", "tv"):
                 return False, f"Expected accessory {reqs.product_type}, got device {product.product_type}"
 
@@ -120,14 +123,15 @@ def _matches_spec(spec_type: str, required_value: str, product: NormalizedProduc
     return 0.5
 
 
-def compute_feature_scores(product: NormalizedProduct) -> Dict[str, float]:
+def compute_feature_scores(product: NormalizedProduct) -> Dict[str, Any]:
     """
     Computes grounded feature ratings (1.0 to 10.0) from verified product data.
+    If a feature is not verified in source data, reports 'Not verified'.
     """
     text = (f"{product.name} {' '.join(str(v) for v in product.specifications.values())}").lower()
 
     # Camera Score (1.0 to 10.0)
-    camera_score = 7.0
+    camera_score: Optional[float] = None
     mp_match = re.search(r"\b(\d{2,3})\s*mp\b", text)
     if mp_match:
         mp = int(mp_match.group(1))
@@ -139,22 +143,28 @@ def compute_feature_scores(product: NormalizedProduct) -> Dict[str, float]:
             camera_score = 8.6
         elif mp >= 48:
             camera_score = 8.2
-    if re.search(r"\b(ois|sony\s*sensor|zeiss|hasselblad|periscope)\b", text):
-        camera_score = min(10.0, camera_score + 0.6)
-    if re.search(r"\b(triple\s*camera|quad\s*camera)\b", text):
-        camera_score = min(10.0, camera_score + 0.3)
+        elif mp >= 32:
+            camera_score = 7.8
+        else:
+            camera_score = 7.0
+        if re.search(r"\b(ois|sony\s*sensor|zeiss|hasselblad|periscope)\b", text):
+            camera_score = min(10.0, camera_score + 0.6)
+        if re.search(r"\b(triple\s*camera|quad\s*camera)\b", text):
+            camera_score = min(10.0, camera_score + 0.3)
+    elif product.product_type == "smartphone" and "camera" in text:
+        camera_score = 7.5
 
     # Performance Score (1.0 to 10.0)
-    perf_score = 7.0
+    perf_score: Optional[float] = None
     if re.search(r"\b(rtx\s*40\d0|snapdragon\s*8|dimensity\s*9\d00|apple\s*m\d|core\s*i[79]|ryzen\s*[79])\b", text):
         perf_score = 9.4
-    elif re.search(r"\b(rtx\s*30\d0|snapdragon\s*7|dimensity\s*8\d00|core\s*i5|ryzen\s*5)\b", text):
+    elif re.search(r"\b(rtx\s*30\d0|snapdragon\s*7|dimensity\s*8\d00|core\s*i5|ryzen\s*5|helio\s*g9\d)\b", text):
         perf_score = 8.6
-    elif re.search(r"\b(16\s*gb|12\s*gb)\b", text):
-        perf_score = min(10.0, perf_score + 0.5)
+    elif re.search(r"\b(dimensity\s*7\d00|dimensity\s*6\d00|snapdragon\s*6|core\s*i3|ryzen\s*3|helio\s*g8\d)\b", text):
+        perf_score = 7.6
 
     # Battery Score (1.0 to 10.0)
-    batt_score = 7.5
+    batt_score: Optional[float] = None
     mah_match = re.search(r"\b(\d{4})\s*mah\b", text)
     if mah_match:
         mah = int(mah_match.group(1))
@@ -164,7 +174,9 @@ def compute_feature_scores(product: NormalizedProduct) -> Dict[str, float]:
             batt_score = 8.8
         elif mah >= 4500:
             batt_score = 8.0
-    if re.search(r"\b(\d{2,3})w\s*(?:fast\s*)?charging\b", text):
+        else:
+            batt_score = 7.2
+    if re.search(r"\b(\d{2,3})w\s*(?:fast\s*)?charging\b", text) and batt_score:
         batt_score = min(10.0, batt_score + 0.5)
 
     # Value Score (1.0 to 10.0)
@@ -174,12 +186,385 @@ def compute_feature_scores(product: NormalizedProduct) -> Dict[str, float]:
     elif product.deal_score and product.deal_score >= 80:
         val_score = 8.8
 
+    res: Dict[str, Any] = {}
+    res["camera"] = round(camera_score, 1) if camera_score is not None else "Not verified"
+    res["performance"] = round(perf_score, 1) if perf_score is not None else "Not verified"
+    res["battery"] = round(batt_score, 1) if batt_score is not None else "Not verified"
+    res["value"] = round(val_score, 1)
+    return res
+
+
+def compute_use_case_scores(product: NormalizedProduct) -> Dict[str, float]:
+    """
+    Computes grounded fit ratings (1.0 to 10.0) across distinct shopping use cases.
+    Separates general specification match from specialized use-case suitability
+    (e.g. 16GB RAM + 512GB SSD does NOT automatically mean 'good gaming laptop').
+    """
+    text = (f"{product.name} {product.brand or ''} {' '.join(str(v) for v in product.specifications.values())}").lower()
+    p_type = product.product_type or "general"
+
+    # Discrete / Dedicated GPU detection
+    has_dedicated_gpu = bool(re.search(r"\b(rtx\s*\d{4}|gtx\s*\d{4}|radeon\s*rx\s*\d{4}|arc\s*a\d|dedicated\s*(?:gpu|graphics)|discrete\s*gpu|nvidia\s*geforce)\b", text))
+    has_high_ram = bool(re.search(r"\b(16\s*gb|24\s*gb|32\s*gb|64\s*gb)\b", text))
+    has_standard_ram = bool(re.search(r"\b8\s*gb\b", text))
+
+    # 1. Gaming Fit
+    if p_type == "laptop":
+        if has_dedicated_gpu:
+            if re.search(r"\b(rtx\s*40[6789]0|rtx\s*30[78]0)\b", text):
+                gaming_fit = 9.5
+            elif re.search(r"\b(rtx\s*4050|rtx\s*3060)\b", text):
+                gaming_fit = 9.0
+            elif re.search(r"\b(rtx\s*3050|rtx\s*2050|gtx\s*1650)\b", text):
+                gaming_fit = 8.0
+            else:
+                gaming_fit = 7.5
+        elif "gaming" in text:
+            gaming_fit = 6.0
+        else:
+            # Integrated graphics (Intel Iris Xe, Intel UHD, AMD Radeon 610M/680M)
+            gaming_fit = 4.0
+    elif p_type == "smartphone":
+        if re.search(r"\b(snapdragon\s*8|dimensity\s*9\d00|apple\s*a1[78])\b", text):
+            gaming_fit = 9.5
+        elif re.search(r"\b(snapdragon\s*7|dimensity\s*8\d00)\b", text):
+            gaming_fit = 8.5
+        else:
+            gaming_fit = 6.5
+    else:
+        gaming_fit = 5.0
+
+    # 2. Coding / Development Fit
+    if p_type == "laptop":
+        if has_high_ram:
+            coding_fit = 9.2
+        elif has_standard_ram:
+            coding_fit = 7.5
+        else:
+            coding_fit = 6.0
+        if re.search(r"\b(core\s*i[79]|ryzen\s*[79]|apple\s*m\d)\b", text):
+            coding_fit = min(10.0, coding_fit + 0.5)
+    else:
+        coding_fit = 6.0
+
+    # 3. College / Engineering Fit
+    if p_type == "laptop":
+        # Solid coding + everyday reliability + battery
+        college_fit = 9.0 if has_high_ram else 8.0
+    else:
+        college_fit = 7.5
+
+    # 4. Video Editing / Content Creation Fit
+    if p_type == "laptop":
+        if has_dedicated_gpu and has_high_ram:
+            video_edit_fit = 8.8
+        elif has_dedicated_gpu:
+            video_edit_fit = 7.5
+        elif has_high_ram:
+            video_edit_fit = 5.5
+        else:
+            video_edit_fit = 4.0
+    elif p_type == "smartphone":
+        video_edit_fit = 8.5 if re.search(r"\b(4k|8k|ois|prores|cinematic)\b", text) else 6.5
+    else:
+        video_edit_fit = 5.0
+
+    # 5. Camera & Battery (normalized 1.0 to 10.0)
+    feat = compute_feature_scores(product)
+    camera_val = feat.get("camera")
+    camera_fit = camera_val if isinstance(camera_val, (int, float)) else 5.0
+    battery_val = feat.get("battery")
+    battery_fit = battery_val if isinstance(battery_val, (int, float)) else 6.0
+
     return {
-        "camera": round(camera_score, 1),
-        "performance": round(perf_score, 1),
-        "battery": round(batt_score, 1),
-        "value": round(val_score, 1),
+        "gaming": round(gaming_fit, 1),
+        "coding": round(coding_fit, 1),
+        "college": round(college_fit, 1),
+        "video_editing": round(video_edit_fit, 1),
+        "camera": round(camera_fit, 1),
+        "battery": round(battery_fit, 1),
     }
+
+
+def compute_budget_utilization(product: NormalizedProduct, reqs: ShoppingRequirements) -> Dict[str, Any]:
+    """Computes transparent budget utilization and financial trade-off headroom."""
+    b_max = reqs.budget_max
+    price = product.price
+
+    if not b_max or b_max <= 0:
+        return {
+            "budget_max": None,
+            "product_price": price,
+            "unused_budget": None,
+            "utilization_pct": None,
+            "budget_analysis": f"Priced at ₹{price:,.0f} with no hard ceiling specified.",
+        }
+
+    unused = max(0.0, b_max - price)
+    utilization_pct = (price / b_max) * 100.0
+
+    if price < b_max:
+        analysis = (
+            f"Current price of ₹{price:,.0f} stays ₹{unused:,.0f} below your ₹{b_max:,.0f} budget. "
+            f"If saving money is a priority, this offers strong value. "
+            f"If demanding tasks like gaming are important, you have ₹{unused:,.0f} in remaining headroom to step up to higher hardware tiers."
+        )
+    elif price == b_max:
+        analysis = f"Precisely utilizes 100% of your ₹{b_max:,.0f} budget at ₹{price:,.0f}."
+    else:
+        diff = price - b_max
+        analysis = f"Exceeds your ₹{b_max:,.0f} budget by ₹{diff:,.0f}."
+
+    return {
+        "budget_max": b_max,
+        "product_price": price,
+        "unused_budget": unused,
+        "utilization_pct": round(utilization_pct, 1),
+        "budget_analysis": analysis,
+    }
+
+
+def generate_trade_offs(
+    product: NormalizedProduct,
+    reqs: ShoppingRequirements,
+) -> Tuple[List[str], List[str], str]:
+    """Generates fact-grounded 'What You Get' and 'What You Sacrifice' lists without hallucination."""
+    text = (f"{product.name} {' '.join(str(v) for v in product.specifications.values())}").lower()
+    use_scores = compute_use_case_scores(product)
+
+    what_you_get: List[str] = []
+    what_you_sacrifice: List[str] = []
+
+    # 1. Budget compliance
+    if reqs.budget_max:
+        if product.price <= reqs.budget_max:
+            unused = reqs.budget_max - product.price
+            if unused > 0:
+                what_you_get.append(f"Within budget (₹{product.price:,.0f} vs ₹{reqs.budget_max:,.0f}, leaving ₹{unused:,.0f} unused)")
+            else:
+                what_you_get.append(f"Exact match for ₹{reqs.budget_max:,.0f} budget")
+        else:
+            what_you_sacrifice.append(f"Exceeds budget ceiling by ₹{product.price - reqs.budget_max:,.0f}")
+
+    # 2. Specs - Grounded in verified product specifications
+    ram_val = (
+        product.specifications.get("RAM")
+        or product.specifications.get("ram")
+        or product.specifications.get("ram_gb")
+        or product.specifications.get("memory")
+    )
+    if not ram_val:
+        from ...normalize import normalize_ram
+        ram_clean = normalize_ram(text)
+        if ram_clean:
+            ram_val = ram_clean
+    if ram_val:
+        what_you_get.append(f"{ram_val} RAM")
+
+    storage_val = (
+        product.specifications.get("Storage")
+        or product.specifications.get("storage")
+        or product.specifications.get("storage_gb")
+        or product.specifications.get("storage_capacity")
+    )
+    if not storage_val:
+        from ...normalize import normalize_storage
+        storage_clean = normalize_storage(text)
+        if storage_clean:
+            storage_val = storage_clean
+    if storage_val:
+        what_you_get.append(f"{storage_val} storage")
+
+    # 3. Use-case Strengths & Sacrifices (strictly matching user's requested use cases)
+    if "coding" in reqs.use_case and use_scores.get("coding", 0) >= 8.5:
+        what_you_get.append("Solid coding and programming performance")
+    if ("college" in reqs.use_case or "student" in reqs.use_case) and use_scores.get("college", 0) >= 8.5:
+        what_you_get.append("Well-suited for college and engineering coursework")
+    if "camera" in reqs.use_case or reqs.primary_requirement == "camera":
+        cam_score = use_scores.get("camera", 0)
+        if cam_score >= 8.5:
+            what_you_get.append("High-quality camera setup for clear photos and portraits")
+        elif cam_score >= 7.0:
+            what_you_get.append("Capable everyday camera performance")
+        else:
+            what_you_sacrifice.append("Camera performance is basic in low-light conditions")
+    if "battery" in reqs.use_case or reqs.primary_requirement == "battery":
+        batt_score = use_scores.get("battery", 0)
+        if batt_score >= 8.5:
+            what_you_get.append("Long-lasting battery life for all-day usage")
+        elif batt_score < 7.0:
+            what_you_sacrifice.append("Average battery longevity under intensive load")
+
+    # Check Gaming compromise
+    has_gaming_interest = any(u in ("gaming", "games", "gamer") for u in reqs.use_case) or reqs.primary_requirement == "gaming"
+    has_dedicated_gpu = bool(re.search(r"\b(rtx|gtx|radeon\s*rx|discrete\s*gpu|dedicated\s*(?:gpu|graphics))\b", text))
+
+    if product.product_type == "laptop":
+        if not has_dedicated_gpu:
+            if has_gaming_interest:
+                what_you_sacrifice.append("Gaming performance (integrated graphics cannot run demanding modern 3D games smoothly)")
+            what_you_sacrifice.append("Heavy video editing and 3D rendering performance")
+        else:
+            what_you_get.append("Dedicated GPU for gaming and 3D rendering")
+        if not re.search(r"\b(144hz|120hz|165hz|oled)\b", text):
+            what_you_sacrifice.append("Display refresh rate / panel color gamut: Not verified from available product data")
+    elif product.product_type == "smartphone":
+        if "camera" in reqs.use_case:
+            cam_val = (product.feature_scores or {}).get("camera")
+            if cam_val == "Not verified" or cam_val is None:
+                what_you_sacrifice.append("Camera sensor details: Not fully verified from retailer listing")
+        if has_gaming_interest:
+            if use_scores.get("gaming", 0) < 7.0:
+                what_you_sacrifice.append("Gaming performance (entry-level chipset; demanding 3D games may require lower settings)")
+
+    # Main Compromise
+    if product.product_type == "smartphone":
+        if has_gaming_interest and use_scores.get("gaming", 0) < 7.0:
+            main_compromise = "Entry-level gaming chipset for modern 3D games"
+        elif "camera" in reqs.use_case and (product.feature_scores or {}).get("camera") == "Not verified":
+            main_compromise = "Camera sensor specifications not fully verified"
+        elif reqs.budget_max and product.price > reqs.budget_max:
+            main_compromise = f"Price is ₹{product.price - reqs.budget_max:,.0f} over target budget"
+        else:
+            main_compromise = "Standard display and build quality in this price segment"
+    elif not has_dedicated_gpu and has_gaming_interest:
+        main_compromise = "Lack of a dedicated graphics card for modern 3D gaming"
+    elif reqs.budget_max and product.price > reqs.budget_max:
+        main_compromise = f"Price is ₹{product.price - reqs.budget_max:,.0f} over target budget"
+    elif use_scores.get("video_editing", 0) < 6.0:
+        main_compromise = "Modest graphics performance for heavy 3D rendering and video editing"
+    else:
+        main_compromise = "Standard display and build in this price segment"
+
+    return what_you_get, what_you_sacrifice, main_compromise
+
+
+def generate_personalized_decision(
+    product: NormalizedProduct,
+    reqs: ShoppingRequirements,
+    alternatives: List[NormalizedProduct],
+) -> Dict[str, Any]:
+    """Generates an honest, multi-signal buying decision with transparent reasoning."""
+    use_scores = compute_use_case_scores(product)
+    has_gaming_goal = "gaming" in reqs.use_case or reqs.primary_requirement == "gaming"
+    gaming_score = use_scores.get("gaming", 5.0)
+    over_budget = bool(reqs.budget_max and product.price > reqs.budget_max)
+
+    reasons: List[str] = []
+    best_for: List[str] = []
+
+    if "college" in reqs.use_case and use_scores.get("college", 0) >= 8.0:
+        best_for.append("College & Student Tasks")
+    if "coding" in reqs.use_case and use_scores.get("coding", 0) >= 8.5:
+        best_for.append("Coding & Development")
+    if ("gaming" in reqs.use_case or gaming_score >= 8.5) and gaming_score >= 8.0:
+        best_for.append("Gaming")
+    if "camera" in reqs.use_case and use_scores.get("camera", 0) >= 7.0:
+        best_for.append("Camera & Photography")
+    if "battery" in reqs.use_case and use_scores.get("battery", 0) >= 8.0:
+        best_for.append("All-day Battery")
+    if not best_for:
+        if "camera" in reqs.use_case:
+            best_for.append("Everyday Camera")
+        if "gaming" in reqs.use_case:
+            best_for.append("Casual Gaming")
+        if not best_for:
+            best_for.append("Everyday Multitasking")
+
+    what_you_get, what_you_sacrifice, main_comp = generate_trade_offs(product, reqs)
+
+    # Decision Matrix
+    if over_budget:
+        decision = "CONSIDER_WAITING"
+        confidence = 75
+        reasons.append(f"Price exceeds target budget of ₹{reqs.budget_max:,.0f} by ₹{product.price - reqs.budget_max:,.0f}.")
+        reasons.append("Consider waiting for seasonal discounts or exploring lower-tier models.")
+        reasons.append(f"Alternative listings exist starting at ₹{alternatives[0].price:,.0f}." if alternatives else "Broaden filter bounds.")
+        verdict = f"Priced above your ₹{reqs.budget_max:,.0f} ceiling. We recommend waiting for a sale."
+    elif has_gaming_goal and gaming_score < 6.0:
+        # User explicitly wanted gaming, but product has modest gaming capability
+        decision = "CONSIDER_ALTERNATIVE"
+        confidence = 88
+        device_label = (product.product_type or "device").replace("_", " ")
+        if "college" in reqs.use_case or "coding" in reqs.use_case:
+            reasons.append(f"Satisfies college and coding needs within budget, but is NOT a dedicated gaming {device_label}.")
+            verdict = f"Good value for coding and coursework, but I recommend considering an alternative because gaming is one of your main requirements."
+        elif "camera" in reqs.use_case:
+            reasons.append(f"Satisfies camera and daily tasks within budget, but has modest gaming performance.")
+            verdict = f"Capable camera and daily performance, but gaming is a compromise on this model."
+        else:
+            reasons.append(f"Satisfies everyday tasks within budget, but has modest gaming performance.")
+            verdict = f"Decent everyday value, but I recommend considering an alternative with stronger performance for gaming."
+        reasons.append(f"Leaves unused budget that could be invested toward a model with higher performance.")
+        reasons.append("Demanding 3D titles will require lowering graphics settings.")
+    elif (product.deal_score or 75) >= 75 and (product.requirement_match_score or 80) >= 80:
+        decision = "BUY_NOW"
+        confidence = min(95, int(product.deal_score or 88))
+        reasons.append(f"Strong requirement match ({product.requirement_match_score or 85:.0f}/100) within your budget.")
+        reasons.append(f"Verified deal from {product.store} at ₹{product.price:,.0f}.")
+        reasons.append(f"Fulfills core criteria for {', '.join(best_for[:2])}.")
+        verdict = f"Recommended to buy now at ₹{product.price:,.0f} with verified retailer stock."
+    else:
+        decision = "CONSIDER_ALTERNATIVE"
+        confidence = 78
+        reasons.append(f"Fair match at ₹{product.price:,.0f}, but alternative configurations offer better balanced specifications.")
+        reasons.append(f"Compare against top alternative before finalizing.")
+        reasons.append("Check retailer return policies and warranty terms.")
+        verdict = "A decent choice, but examine the highlighted alternatives before purchasing."
+
+    return {
+        "decision": decision,
+        "confidence": confidence,
+        "reasons": reasons,
+        "best_for": best_for,
+        "main_compromise": main_comp,
+        "verdict_text": verdict,
+    }
+
+
+def generate_why_recommended(
+    product: NormalizedProduct,
+    reqs: ShoppingRequirements,
+    budget_util: Dict[str, Any],
+    decision: Dict[str, Any],
+) -> str:
+    """Generates the prominent 🧠 WHY I RECOMMENDED THIS narrative dynamically."""
+    name = product.name
+    price_str = f"₹{product.price:,.0f}"
+    b_max = reqs.budget_max
+    unused = budget_util.get("unused_budget")
+    use_scores = compute_use_case_scores(product)
+    has_gaming = "gaming" in reqs.use_case or reqs.primary_requirement == "gaming"
+
+    parts = []
+    # 1. Reference actual user requirements
+    goals_list = [g.capitalize() for g in reqs.use_case] if reqs.use_case else ["your requested tasks"]
+    goals_str = " and ".join(goals_list) if len(goals_list) <= 2 else ", ".join(goals_list)
+
+    if b_max:
+        parts.append(f"You told me you need a {product.product_type or 'device'} for {goals_str} with a maximum budget of ₹{b_max:,.0f}.")
+    else:
+        parts.append(f"You told me you need a {product.product_type or 'device'} for {goals_str}.")
+
+    # 2. Reference core satisfied specs and price
+    specs_highlights = []
+    for k in ("RAM", "Storage", "Processor"):
+        if product.specifications and product.specifications.get(k):
+            specs_highlights.append(f"{k}: {product.specifications[k]}")
+    specs_str = f" with {', '.join(specs_highlights)}" if specs_highlights else ""
+
+    user_goals = ", ".join(g.lower() for g in reqs.use_case) if reqs.use_case else (reqs.primary_requirement or "requested")
+    parts.append(f"I recommended this {product.brand or ''} model because it satisfies your {user_goals} requirements{specs_str} and costs {price_str}.")
+
+    # 3. Budget utilization reasoning
+    if b_max and unused and unused > 0:
+        parts.append(f"That leaves ₹{unused:,.0f} of your ₹{b_max:,.0f} budget unused.")
+        if has_gaming and use_scores.get("gaming", 0) < 6.0:
+            parts.append(f"However, gaming is the main compromise. If gaming is a major priority, I recommend using more of your available ₹{b_max:,.0f} budget for a model with dedicated graphics performance.")
+        else:
+            parts.append("This provides strong financial value while preserving your budget.")
+
+    return " ".join(parts)
 
 
 def score_product_multidimensional(
@@ -405,12 +790,22 @@ def filter_and_rank_products(
         if eligible:
             eligible_products.append(p)
 
-    # Graceful recovery: If filters were overly strict (e.g. mock test data with no category tags),
-    # only promote products that are NOT accessories when accessory_allowed is False
+    # Graceful recovery: If zero products passed strict eligibility, ONLY allow relaxed matching
+    # for the SAME product type (e.g. genuine laptops that exceeded budget or had lower RAM).
+    # NEVER promote accessories, bags, or unrelated items when device was requested!
     if not eligible_products:
+        target_pt = reqs.product_type
         for p in products:
-            if not reqs.accessory_allowed and p.is_accessory:
-                continue
+            if not reqs.accessory_allowed:
+                if p.is_accessory:
+                    continue
+                if target_pt in ("laptop", "smartphone", "tablet", "tv", "smartwatch", "earbuds", "headphones"):
+                    if p.product_type != target_pt:
+                        continue
+                    if target_pt == "laptop":
+                        from ...taxonomy import _LAPTOP_NEGATIVE_RE
+                        if _LAPTOP_NEGATIVE_RE.search(p.name) or p.price < 10000.0:
+                            continue
             eligible_products.append(p)
 
     # ---------------------------------------------------------------------------
@@ -424,6 +819,11 @@ def filter_and_rank_products(
         p.value_score = val_score
         p.final_score = final_score
         p.feature_scores = compute_feature_scores(p)
+        p.use_case_scores = compute_use_case_scores(p)
+        p.budget_utilization = compute_budget_utilization(p, reqs)
+        w_get, w_sac, _ = generate_trade_offs(p, reqs)
+        p.what_you_get = w_get
+        p.what_you_sacrifice = w_sac
         scored_items.append((final_score, p))
 
     # Sort descending by final score
@@ -436,13 +836,49 @@ def filter_and_rank_products(
     alternatives: List[NormalizedProduct] = []
 
     for score, prod in scored_items:
+        text_p = f"{prod.name} {' '.join(str(v) for v in prod.specifications.values())}".lower()
+
+        # Hard violation check for budget
         is_over_budget = (
             reqs.budget_max is not None
             and reqs.budget_max > 0
-            and prod.price > reqs.budget_max * 1.12
+            and prod.price > reqs.budget_max
         )
 
-        if not is_over_budget and score >= 35.0:
+        # Hard violation check for RAM (when minimum required RAM is specified, e.g. 16GB)
+        violates_ram = False
+        target_ram = reqs.ram_min_gb
+        if not target_ram and reqs.required_specs and "ram" in reqs.required_specs:
+            m_r = re.search(r"(\d+)\s*gb", str(reqs.required_specs["ram"]).lower())
+            if m_r:
+                target_ram = int(m_r.group(1))
+
+        if target_ram and target_ram > 8 and prod.product_type == "laptop":
+            found_rams = [int(x) for x in re.findall(r"\b(\d+)\s*gb\s*(?:ram|lpddr|ddr|memory)\b", text_p)]
+            if not found_rams:
+                for m_ram in re.finditer(r"\b(\d+)\s*gb\b", text_p):
+                    sub_after = text_p[m_ram.end():m_ram.end()+15]
+                    if not re.search(r"^\s*(?:ssd|hdd|storage|rom|emmc|nvme|card)\b", sub_after):
+                        val = int(m_ram.group(1))
+                        if val in (4, 8, 12, 16, 24, 32, 64):
+                            found_rams.append(val)
+            if found_rams and max(found_rams) < target_ram:
+                violates_ram = True
+
+        # Hard violation check for Storage (when minimum required SSD/storage is specified, e.g. 512GB)
+        violates_storage = False
+        target_storage = reqs.storage_min_gb
+        if not target_storage and reqs.required_specs and "storage" in reqs.required_specs:
+            m_s = re.search(r"(\d+)\s*(?:gb|tb)", str(reqs.required_specs["storage"]).lower())
+            if m_s:
+                target_storage = int(m_s.group(1))
+
+        if target_storage and target_storage > 256 and prod.product_type == "laptop":
+            found_storages = [int(x) for x in re.findall(r"\b(\d+)\s*(?:gb|tb)\s*(?:ssd|hdd|storage|rom|nvme|emmc)\b", text_p)]
+            if found_storages and max(found_storages) < target_storage:
+                violates_storage = True
+
+        if not is_over_budget and not violates_ram and not violates_storage and score >= 35.0:
             if len(primary) < max_candidates:
                 primary.append(prod)
             elif len(alternatives) < 4:
@@ -464,16 +900,11 @@ def filter_and_rank_products(
         p_name = best.name
         primary_req_str = reqs.primary_requirement or "budget & specifications"
 
-        # Why Selected
-        best.why_selected = (
-            f"Selected because it is a verified {best.product_type or 'device'} under your "
-            f"₹{reqs.budget_max:,.0f} budget with a {primary_req_str.capitalize()} score of "
-            f"{best.feature_scores.get(primary_req_str, 8.8)}/10, providing the highest requirement "
-            f"match ({best.requirement_match_score:.0f}/100) among live retailer listings."
-            if reqs.budget_max else
-            f"Selected because it provides the highest requirement match ({best.requirement_match_score:.0f}/100) "
-            f"for your {primary_req_str} needs at ₹{best.price:,.0f} from {best.store}."
-        )
+        # Personalized decision calculation
+        decision_dict = generate_personalized_decision(best, reqs, alternatives)
+
+        # Why Selected (Grounded dynamic why recommended)
+        best.why_selected = generate_why_recommended(best, reqs, best.budget_utilization or {}, decision_dict)
 
         # Why Not The Cheapest
         cheaper_candidates = [p for p in primary[1:] if p.price < best.price]
@@ -485,5 +916,16 @@ def filter_and_rank_products(
                 f"but this ₹{best.price:,.0f} model better satisfies your {primary_req_str} "
                 f"priority with superior verified specifications and a higher requirement match."
             )
+
+        # Enhance alternatives with trade-off rationale against best match
+        best_gaming = best.use_case_scores.get("gaming", 5.0) if best.use_case_scores else 5.0
+        for alt in alternatives:
+            alt_gaming = alt.use_case_scores.get("gaming", 5.0) if alt.use_case_scores else 5.0
+            if alt_gaming > best_gaming and reqs.budget_max and alt.price <= reqs.budget_max:
+                diff_price = alt.price - best.price
+                if diff_price > 0:
+                    alt.why_selected = f"Stronger Gaming Alternative: Uses ₹{diff_price:,.0f} more of your budget for dedicated graphics (Gaming Fit: {alt_gaming}/10 vs {best_gaming}/10)."
+                else:
+                    alt.why_selected = f"Stronger Gaming Alternative: Matches or beats the top recommendation on gaming performance ({alt_gaming}/10)."
 
     return primary, alternatives

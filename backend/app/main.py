@@ -345,6 +345,8 @@ from .services.ask_dealfinder import ask_dealfinder as _ask_service, AskDealFind
 
 @app.post("/api/v1/ask", response_model=AskDealFinderResponse)
 @app.post("/api/ask", response_model=AskDealFinderResponse)
+@app.post("/api/v1/ask-dealfinder", response_model=AskDealFinderResponse)
+@app.post("/api/ask-dealfinder", response_model=AskDealFinderResponse)
 async def ask_endpoint(
     req: AskDealFinderRequest,
     current_user: dict = Depends(require_feature("ai_assistant")),
@@ -354,21 +356,25 @@ async def ask_endpoint(
     Searches live stores via existing scrapers, normalizes and filters items,
     and returns verified deals accompanied by AI trade-off analysis.
     """
-    query = (req.query or "").strip()
+    query = req.get_query()
     if len(query) < 2:
         raise HTTPException(status_code=400, detail="Query must be at least 2 characters long")
-    return await _ask_service(query=query, session_id=req.session_id)
+    return await _ask_service(query=query, session_id=req.get_session_id())
 
 
 @app.get("/api/v1/ask", response_model=AskDealFinderResponse)
 @app.get("/api/ask", response_model=AskDealFinderResponse)
+@app.get("/api/v1/ask-dealfinder", response_model=AskDealFinderResponse)
+@app.get("/api/ask-dealfinder", response_model=AskDealFinderResponse)
 async def ask_endpoint_get(
     q: str = Query(..., min_length=2, description="Natural language shopping query"),
     session_id: Optional[str] = Query(None, description="Optional conversation session ID"),
+    conversation_id: Optional[str] = Query(None, description="Optional conversation ID alias"),
     current_user: dict = Depends(require_feature("ai_assistant")),
 ):
     """GET convenience interface for Ask DealFinder."""
-    return await _ask_service(query=q.strip(), session_id=session_id)
+    effective_session_id = session_id or conversation_id
+    return await _ask_service(query=q.strip(), session_id=effective_session_id)
 
 
 @app.get("/api/v1/check", response_model=SearchResponse)
@@ -1269,6 +1275,59 @@ async def trigger_scan():
 @app.get("/api/v1/health")
 def health():
     return {"status": "ok", "live_scrapers": True}
+
+
+@app.get("/api/v1/health/ai-providers")
+async def ai_provider_health():
+    """
+    Returns health status of AI providers, including the self-hosted Qwen3-8B.
+    Uses a short cached probe – does NOT continuously poll the GPU server.
+    Timeout per probe is 8 seconds to avoid blocking the health endpoint.
+    """
+    import asyncio as _asyncio
+    from .ai.providers.self_hosted_qwen_provider import check_qwen_health
+    from .ai.health import circuit_registry
+
+    # Run Qwen health check with a conservative timeout
+    try:
+        qwen_status = await _asyncio.wait_for(
+            check_qwen_health(timeout_seconds=8.0),
+            timeout=10.0,
+        )
+    except _asyncio.TimeoutError:
+        qwen_status = {
+            "provider": "self_hosted_qwen",
+            "status": "unavailable",
+            "detail": "Health probe timed out at the backend level.",
+            "latency_ms": 0,
+        }
+    except Exception as exc:
+        qwen_status = {
+            "provider": "self_hosted_qwen",
+            "status": "unavailable",
+            "detail": f"Health probe error: {type(exc).__name__}",
+            "latency_ms": 0,
+        }
+
+    # Cloud provider circuit-breaker states (no network calls needed)
+    circuit_states = circuit_registry.get_all_status()
+
+    return {
+        "status": "ok",
+        "primary_provider": {
+            "name": "self_hosted_qwen",
+            "role": "PRIMARY",
+            **qwen_status,
+        },
+        "fallback_providers": {
+            "nvidia": {"role": "FALLBACK", "status": circuit_states.get("nvidia", "available")},
+            "groq": {"role": "FALLBACK", "status": circuit_states.get("groq", "available")},
+            "openrouter": {"role": "FALLBACK", "status": circuit_states.get("openrouter", "available")},
+            "opencode": {"role": "FALLBACK", "status": circuit_states.get("opencode", "available")},
+        },
+        "self_hosted_qwen": qwen_status,
+        "cloud_provider_circuits": circuit_states,
+    }
 
 
 _frontend_dir = Path(__file__).resolve().parent.parent.parent / "frontend"

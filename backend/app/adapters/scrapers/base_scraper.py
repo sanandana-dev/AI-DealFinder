@@ -232,7 +232,7 @@ async def fetch_html(
     if timeout is not None:
         effective_timeout = timeout
     elif mode == "interactive":
-        effective_timeout = min(getattr(settings, "interactive_scraper_timeout_seconds", 3.5), 4.0)
+        effective_timeout = getattr(settings, "interactive_scraper_timeout_seconds", 8.0)
     else:
         effective_timeout = settings.scrape_timeout_seconds
 

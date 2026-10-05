@@ -315,73 +315,34 @@ def parse_shopping_query_rule_based(raw_query: str) -> ParsedShoppingIntent:
 
 async def _parse_with_llm(raw_query: str) -> Optional[ParsedShoppingIntent]:
     """
-    Optional LLM-assisted query extractor branch.
-    Uses verified ultra-fast Groq or OpenRouter free models for query understanding (zero OpenAI).
+    LLM-assisted query extractor branch.
+    Uses SelfHostedQwen (PRIMARY) -> NVIDIA -> Groq -> OpenRouter -> OpenCode fallback chain.
     """
-    if os.environ.get("AI_INTENT_EXTRACTION_ENABLED", "true").lower() not in ("true", "1", "yes"):
-        return None
-
-    groq_key = os.environ.get("GROQ_API_KEY", "").strip()
-    openrouter_key = os.environ.get("OPENROUTER_API_KEY", "").strip()
-    gemini_key = os.environ.get("GEMINI_API_KEY", "").strip()
-
-    if not (groq_key or openrouter_key or gemini_key):
+    if os.environ.get("AI_INTENT_EXTRACTION_ENABLED", "false").lower() not in ("true", "1", "yes"):
         return None
 
     try:
-        import httpx
-        system_prompt = (
-            "You are an e-commerce query parser. Given a user shopping query, return a JSON object with:\n"
-            "clean_query: sanitized product search keywords for store scrapers without conversational budget words\n"
-            "category: detected category name (e.g. 'Laptops & PCs', 'Mobiles', 'Audio')\n"
-            "budget_max: float or null\n"
-            "budget_min: float or null\n"
-            "key_specs: object of technical requirements (e.g. {'gpu': 'RTX 4060'})\n"
-            "primary_use_case: string or null ('gaming', 'coding', 'student', etc.)"
-        )
-        endpoint = None
-        headers = {}
-        model_name = ""
+        from ..ai.qwen_intent import extract_intent_with_fallback_chain
+        intent = await extract_intent_with_fallback_chain(raw_query)
+        if intent:
+            clean_words = []
+            if intent.get("preferred_brands"):
+                clean_words.extend(intent["preferred_brands"])
+            if intent.get("subcategory"):
+                clean_words.append(intent["subcategory"])
+            elif intent.get("category"):
+                clean_words.append(intent["category"])
 
-        if groq_key:
-            endpoint = "https://api.groq.com/openai/v1/chat/completions"
-            headers = {"Authorization": f"Bearer {groq_key}"}
-            model_name = "meta-llama/llama-4-scout-17b-16e-instruct"
-        elif openrouter_key:
-            endpoint = "https://openrouter.ai/api/v1/chat/completions"
-            headers = {"Authorization": f"Bearer {openrouter_key}", "HTTP-Referer": "https://dealfinder.local"}
-            model_name = "openrouter/free"
-        elif gemini_key:
-            endpoint = "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions"
-            headers = {"Authorization": f"Bearer {gemini_key}"}
-            model_name = "gemini-2.5-flash"
-
-        if endpoint:
-            async with httpx.AsyncClient(timeout=2.0) as client:
-                res = await client.post(
-                    endpoint,
-                    headers=headers,
-                    json={
-                        "model": model_name,
-                        "messages": [
-                            {"role": "system", "content": system_prompt},
-                            {"role": "user", "content": raw_query},
-                        ],
-                        "response_format": {"type": "json_object"},
-                        "temperature": 0.0,
-                    },
-                )
-                if res.status_code == 200:
-                    data = res.json()["choices"][0]["message"]["content"]
-                    parsed = json.loads(data)
-                    return ParsedShoppingIntent(
-                        clean_query=parsed.get("clean_query") or raw_query,
-                        category=parsed.get("category"),
-                        budget_max=parsed.get("budget_max"),
-                        budget_min=parsed.get("budget_min"),
-                        key_specs=parsed.get("key_specs") or {},
-                        primary_use_case=parsed.get("primary_use_case"),
-                    )
+            clean_str = " ".join([w for w in clean_words if w]).strip() or raw_query
+            key_specs_str = {k: str(v) for k, v in (intent.get("required_specs") or {}).items()}
+            return ParsedShoppingIntent(
+                clean_query=clean_str,
+                category=intent.get("category"),
+                budget_max=intent.get("budget_max"),
+                budget_min=intent.get("budget_min"),
+                key_specs=key_specs_str,
+                primary_use_case=intent.get("use_cases")[0] if intent.get("use_cases") else None,
+            )
     except Exception as e:
         logger.debug("[IntentParser] LLM extraction fallback to rule-based: %s", e)
 

@@ -14,6 +14,7 @@ from .nvidia_provider import NvidiaProvider
 from .ollama_provider import OllamaProvider
 from .opencode_provider import OpenCodeProvider
 from .openrouter_provider import OpenRouterProvider
+from .self_hosted_qwen_provider import SelfHostedQwenProvider
 
 
 def create_provider(
@@ -90,6 +91,11 @@ def create_provider(
             api_key=api_key or "mock-key",
             timeout_seconds=timeout_seconds,
         )
+    elif norm_name in ("self_hosted_qwen", "qwen", "qwen3"):
+        return SelfHostedQwenProvider(
+            base_url=base_url,
+            timeout_seconds=timeout_seconds,
+        )
     else:
         return MockAIProvider(
             model_name=model_name or f"unknown-{norm_name}",
@@ -108,4 +114,5 @@ __all__ = [
     "AnthropicProvider",
     "OllamaProvider",
     "MockAIProvider",
+    "SelfHostedQwenProvider",
 ]

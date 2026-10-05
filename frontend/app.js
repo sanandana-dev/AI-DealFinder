@@ -787,41 +787,23 @@ async function executeAskDealFinder(query, isFollowUp = false) {
 
   try {
     let res;
-    let usingNewEndpoint = false;
-
-    // --- Try the new authenticated /ai/assistant endpoint first ---
-    // It enforces plan validation on the backend (DB-authoritative, never client-trusts headers).
+    // --- Execute through dedicated Ask DealFinder shopping endpoint ---
+    const legacyPayload = {
+      query: query,
+      message: query,
+      session_id: AppState.askSessionId || undefined,
+      conversation_id: AppState.askSessionId || undefined,
+    };
+    const reqHeaders = { "Content-Type": "application/json" };
     if (AppState.authToken) {
-      const aiPayload = {
-        query: query,
-        conversation_history: isFollowUp && AppState.aiConversationHistory ? AppState.aiConversationHistory : undefined,
-      };
-      try {
-        res = await fetchWithTimeout(`${API_BASE}/ai/assistant`, {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify(aiPayload),
-        }, 35000);
-        usingNewEndpoint = true;
-      } catch (_newEndpointErr) {
-        // New endpoint unavailable (providers not configured, etc.) — fall back to legacy
-        res = null;
-      }
+      reqHeaders["Authorization"] = `Bearer ${AppState.authToken}`;
     }
 
-    // --- Fall back to legacy /ask endpoint ---
-    if (!res || (usingNewEndpoint && !res.ok && res.status === 404)) {
-      const legacyPayload = { query: query };
-      if (isFollowUp && AppState.askSessionId) {
-        legacyPayload.session_id = AppState.askSessionId;
-      }
-      res = await fetchWithTimeout(`${API_BASE}/ask`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(legacyPayload),
-      }, 35000);
-      usingNewEndpoint = false;
-    }
+    res = await fetchWithTimeout(`${API_BASE}/ask`, {
+      method: "POST",
+      headers: reqHeaders,
+      body: JSON.stringify(legacyPayload),
+    }, 35000);
 
     clearInterval(AppState.askStepperTimer);
     AppState.askStepperTimer = null;
@@ -911,62 +893,19 @@ async function executeAskDealFinder(query, isFollowUp = false) {
       throw new Error(`Ask DealFinder failed: HTTP ${res.status}`);
     }
 
-    const rawData = await res.json();
-    // Normalize new /ai/assistant endpoint response into legacy format understood by existing renderers
-    let data;
-    if (usingNewEndpoint && rawData.route !== undefined) {
-      // New endpoint shape: { route, llm_used, summary, comparison_notes, products, total_matches, cache_hit, provider_used }
-      // Products from grounding engine shape: { id, title, store, price, mrp, discount_percent, url, image, deal_score }
-      const groundedProducts = (rawData.products || []).map(p => ({
-        name: p.title,
-        brand: "",
-        price: p.price,
-        original_price: p.mrp,
-        discount_percent: p.discount_percent,
-        store: p.store,
-        url: p.url,
-        image_url: p.image,
-        deal_score: p.deal_score,
-        availability: p.availability || "in_stock",
-        scraped_at: "Just now",
-        variant_key: p.url || p.id,
-      }));
-      // Update conversation history for follow-ups
-      if (!AppState.aiConversationHistory) AppState.aiConversationHistory = [];
-      AppState.aiConversationHistory.push({ role: "user", content: query });
-      if (rawData.summary) AppState.aiConversationHistory.push({ role: "assistant", content: rawData.summary });
-      // Keep history bounded to last 8 turns
-      if (AppState.aiConversationHistory.length > 8) {
-        AppState.aiConversationHistory = AppState.aiConversationHistory.slice(-8);
-      }
+    const data = await res.json();
+    AppState.askSessionId = data.conversation_id || data.session_id;
 
-      data = {
-        summary: rawData.summary || "",
-        ai_status: rawData.llm_used ? "available" : "search",
-        provider_used: rawData.provider_used || (rawData.route === "search" ? "DealFinder Search" : null),
-        model_used: null,
-        products: groundedProducts,
-        total_filtered: rawData.total_matches || groundedProducts.length,
-        best_match: groundedProducts[0] ? { name: groundedProducts[0].name, ...groundedProducts[0] } : null,
-        requirements: null,
-        recommendation: null,
-        buy_now: rawData.comparison_notes ? [rawData.comparison_notes] : [],
-        consider_waiting: [],
-        deal_analysis: groundedProducts[0] ? {
-          current_price: groundedProducts[0].price,
-          historical_price: groundedProducts[0].original_price,
-          discount_percent: groundedProducts[0].discount_percent,
-          deal_score: groundedProducts[0].deal_score,
-          explanation: rawData.summary,
-        } : null,
-        ai_message: rawData.cache_hit ? "Served from cache (no LLM tokens consumed)" : null,
-        cache_hit: rawData.cache_hit,
-        alternatives: [],
-      };
-    } else {
-      data = rawData;
+    const isTurnFollowUp = isFollowUp && (data.is_follow_up !== false);
+    if (!isTurnFollowUp || !AppState.askConversationTurns) {
+      AppState.askConversationTurns = [];
     }
-    AppState.askSessionId = data.session_id;
+    AppState.askConversationTurns.push({
+      turnNumber: AppState.askConversationTurns.length + 1,
+      userQuery: query,
+      data: data,
+      isFollowUp: isTurnFollowUp,
+    });
 
     if (loadingContainer) loadingContainer.style.display = "none";
     if (resultsContainer) resultsContainer.style.display = "block";
@@ -974,10 +913,22 @@ async function executeAskDealFinder(query, isFollowUp = false) {
     // 1. Update Header Badges
     if (badgeCount) badgeCount.textContent = `${data.total_filtered || data.products.length} deals matched`;
     if (badgeProvider) {
-      badgeProvider.textContent = data.provider_used ? `AI: ${data.provider_used}` : "AI Analysis";
+      if (data.ai_status === "unavailable") {
+        badgeProvider.textContent = "Verified Facts (Deterministic Analysis)";
+        badgeProvider.className = "ask-meta-pill";
+        badgeProvider.style.background = "#f3f4f6";
+        badgeProvider.style.color = "#374151";
+      } else {
+        badgeProvider.textContent = data.provider_used ? `AI: ${data.provider_used}` : "AI Analysis";
+        badgeProvider.className = "ask-meta-pill pill-purple";
+      }
     }
     if (providerPill) {
-      providerPill.textContent = data.provider_used ? `${data.provider_used} (${data.model_used || 'ready'})` : "AI Synthesis";
+      if (data.ai_status === "unavailable") {
+        providerPill.textContent = "Deterministic Analysis (Verified Facts)";
+      } else {
+        providerPill.textContent = data.provider_used ? `${data.provider_used} (${data.model_used || 'ready'})` : "AI Synthesis";
+      }
     }
 
     // 2. Render Requirements Pills
@@ -1049,19 +1000,100 @@ async function executeAskDealFinder(query, isFollowUp = false) {
 
     if (aiSection) aiSection.style.display = "block";
 
-    // Summary
-    const summaryText = data.summary || (data.ai_analysis && data.ai_analysis.summary) || "";
+    // Summary / Direct Answer
+    const summaryText = data.answer || data.summary || (data.ai_analysis && data.ai_analysis.summary) || "";
     if (aiSummaryEl) {
-      if (data.ai_message && data.ai_status === "unavailable") {
+      if (data.ai_status === "unavailable") {
         aiSummaryEl.innerHTML = `
-          <div style="margin-bottom: 8px; font-size: 13px; color: #b45309; font-weight: 600;">
-            ℹ️ ${escapeHTML(data.ai_message)}
+          <div style="margin-bottom: 8px; font-size: 12px; color: #4b5563; font-weight: 600; display: inline-flex; align-items: center; gap: 6px; background: #f3f4f6; padding: 4px 10px; border-radius: 6px;">
+            <span>📋</span> Deterministic Analysis (Verified Store Facts)
           </div>
-          <div>${escapeHTML(summaryText)}</div>
+          <div style="margin-top: 6px;">${escapeHTML(summaryText)}</div>
         `;
       } else {
         aiSummaryEl.textContent = summaryText;
       }
+    }
+
+    // 🧠 WHY I RECOMMENDED THIS Section
+    const whyRecBox = document.getElementById("ask-why-recommended-box");
+    const whyRecText = document.getElementById("ask-why-recommended-text");
+    if (whyRecBox && whyRecText) {
+      if (data.why_recommended) {
+        whyRecBox.style.display = "block";
+        whyRecText.textContent = data.why_recommended;
+      } else {
+        whyRecBox.style.display = "none";
+      }
+    }
+
+    // ✅ WHAT YOU GET / ⚠️ WHAT YOU SACRIFICE Section
+    const tradeoffsBox = document.getElementById("ask-tradeoffs-container");
+    const getListEl = document.getElementById("ask-what-you-get-list");
+    const sacListEl = document.getElementById("ask-what-you-sacrifice-list");
+    if (tradeoffsBox && getListEl && sacListEl) {
+      const gets = data.what_you_get || [];
+      const sacs = data.what_you_sacrifice || [];
+      if (gets.length > 0 || sacs.length > 0) {
+        tradeoffsBox.style.display = "block";
+        getListEl.innerHTML = gets.length > 0 ? gets.map(g => `<li>${escapeHTML(g)}</li>`).join("") : "<li>Verified against store specifications.</li>";
+        sacListEl.innerHTML = sacs.length > 0 ? sacs.map(s => `<li>${escapeHTML(s)}</li>`).join("") : "<li>No major compromises identified within target specifications.</li>";
+      } else {
+        tradeoffsBox.style.display = "none";
+      }
+    }
+
+    // 💰 BUDGET CHECK Section
+    const budgetBox = document.getElementById("ask-budget-check-box");
+    const budgetText = document.getElementById("ask-budget-check-text");
+    if (budgetBox && budgetText) {
+      if (data.budget_utilization && data.budget_utilization.budget_analysis) {
+        budgetBox.style.display = "block";
+        budgetText.textContent = data.budget_utilization.budget_analysis;
+      } else {
+        budgetBox.style.display = "none";
+      }
+    }
+
+    // 🎯 DEALFINDER'S PERSONALIZED RECOMMENDATION Section
+    const pdBox = document.getElementById("ask-personalized-decision-box");
+    const pdBadge = document.getElementById("ask-decision-badge");
+    const pdWhy = document.getElementById("ask-decision-why");
+    const pdMeta = document.getElementById("ask-decision-meta");
+    const pd = data.personalized_decision;
+    if (pdBox && pd) {
+      pdBox.style.display = "block";
+      const dec = (pd.decision || "BUY_NOW").toUpperCase();
+      const conf = pd.confidence || 85;
+      if (pdBadge) {
+        pdBadge.textContent = `${dec.replace(/_/g, ' ')} (${conf}% Confidence)`;
+        if (dec === "BUY_NOW") {
+          pdBadge.className = "ask-meta-pill pill-green";
+        } else if (dec === "CONSIDER_WAITING" || dec === "WAIT") {
+          pdBadge.className = "ask-meta-pill";
+          pdBadge.style.background = "#fffbeb";
+          pdBadge.style.color = "#b45309";
+          pdBadge.style.border = "1px solid #fde68a";
+        } else {
+          pdBadge.className = "ask-meta-pill pill-purple";
+        }
+      }
+      if (pdWhy) {
+        const reasonsHtml = (pd.reasons || []).map(r => `<div style="margin-top: 4px;">• ${escapeHTML(r)}</div>`).join("");
+        pdWhy.innerHTML = `<strong>Verdict:</strong> ${escapeHTML(pd.verdict_text || '')} ${reasonsHtml}`;
+      }
+      if (pdMeta) {
+        const metaParts = [];
+        if (pd.best_for && pd.best_for.length > 0) {
+          metaParts.push(`<span><strong>Best For:</strong> ${escapeHTML(pd.best_for.join(", "))}</span>`);
+        }
+        if (pd.main_compromise) {
+          metaParts.push(`<span><strong>Main Compromise:</strong> ${escapeHTML(pd.main_compromise)}</span>`);
+        }
+        pdMeta.innerHTML = metaParts.join("");
+      }
+    } else if (pdBox) {
+      pdBox.style.display = "none";
     }
 
     // Top Recommendation / Best Match
@@ -1090,7 +1122,7 @@ async function executeAskDealFinder(query, isFollowUp = false) {
         bestMatchSpecsEl.innerHTML = specBadges.join("");
       }
 
-      // Multi-factor Ranking Scores (Requirement Match, Deal Quality, Overall Value)
+      // Multi-factor Ranking Scores
       const scoresEl = document.getElementById("ask-best-match-scores");
       if (scoresEl && typeof bm === "object") {
         const reqScore = bm.requirement_match_score || 92;
@@ -1103,13 +1135,14 @@ async function executeAskDealFinder(query, isFollowUp = false) {
         `;
       }
 
-      // Feature-level matching ratings (Camera, Performance, Battery, Value)
+      // Feature-level matching ratings
       const featuresEl = document.getElementById("ask-best-match-features");
       if (featuresEl && typeof bm === "object" && bm.feature_scores && Object.keys(bm.feature_scores).length > 0) {
         const featPills = [];
         for (const [feat, val] of Object.entries(bm.feature_scores)) {
           const featName = feat.charAt(0).toUpperCase() + feat.slice(1);
-          featPills.push(`<span class="ask-req-pill" style="font-size: 11px; padding: 3px 8px; background: rgba(0,0,0,0.02);">${featName}: <strong>${val}/10</strong></span>`);
+          const valDisplay = typeof val === "number" ? `${val}/10` : escapeHTML(String(val));
+          featPills.push(`<span class="ask-req-pill" style="font-size: 11px; padding: 3px 8px; background: rgba(0,0,0,0.02);">${featName}: <strong>${valDisplay}</strong></span>`);
         }
         featuresEl.innerHTML = featPills.join("");
       }
@@ -1139,18 +1172,15 @@ async function executeAskDealFinder(query, isFollowUp = false) {
       if (dec === "BUY_NOW") {
         recPillEl.className = "ask-meta-pill pill-green";
         recPillEl.textContent = `⚡ BUY NOW (${conf}% Confidence)`;
-      } else if (dec === "CONSIDER_WAITING") {
+      } else if (dec === "CONSIDER_WAITING" || dec === "WAIT") {
         recPillEl.className = "ask-meta-pill";
         recPillEl.style.background = "#fffbeb";
         recPillEl.style.color = "#b45309";
         recPillEl.style.border = "1px solid #fde68a";
         recPillEl.textContent = `⏳ CONSIDER WAITING (${conf}% Confidence)`;
       } else {
-        recPillEl.className = "ask-meta-pill";
-        recPillEl.style.background = "#f1f5f9";
-        recPillEl.style.color = "#475569";
-        recPillEl.style.border = "1px solid #cbd5e1";
-        recPillEl.textContent = `ℹ️ INSUFFICIENT DATA (${conf}% Confidence)`;
+        recPillEl.className = "ask-meta-pill pill-purple";
+        recPillEl.textContent = `🔄 CONSIDER ALTERNATIVE (${conf}% Confidence)`;
       }
     }
 
@@ -1175,7 +1205,7 @@ async function executeAskDealFinder(query, isFollowUp = false) {
         waitListEl.innerHTML = `<li>${escapeHTML(waitData.reason)}</li>`;
       } else if (Array.isArray(waitData) && waitData.length > 0) {
         waitListEl.innerHTML = waitData.map(item => `<li>${escapeHTML(item)}</li>`).join("");
-      } else if (rec && (rec.decision === "CONSIDER_WAITING" || rec.decision === "INSUFFICIENT_DATA")) {
+      } else if (rec && (rec.decision === "CONSIDER_WAITING" || rec.decision === "INSUFFICIENT_DATA" || rec.decision === "WAIT")) {
         waitListEl.innerHTML = `<li>${escapeHTML(rec.reason || "Prices may drop during upcoming sales.")}</li>`;
       } else {
         waitListEl.innerHTML = `<li>No adverse price markups or stock warnings flagged for the top recommendation.</li>`;
@@ -1262,6 +1292,57 @@ async function executeAskDealFinder(query, isFollowUp = false) {
         `).join("");
       } else {
         alternativesSection.style.display = "none";
+      }
+    }
+
+    // 6. Render Multi-Turn Conversation History Thread
+    const convWrap = document.getElementById("ask-conversation-history-wrap");
+    const convThread = document.getElementById("ask-conversation-thread");
+    if (convWrap && convThread && AppState.askConversationTurns) {
+      convWrap.style.display = "block";
+      convThread.innerHTML = AppState.askConversationTurns.map(turn => `
+        <div class="ask-turn-card ask-turn-user">
+          <div class="ask-turn-header">
+            <div class="ask-turn-sender">
+              <div class="ask-turn-avatar">👤</div>
+              <span>You</span>
+            </div>
+            <span style="font-size: 11px; color: #64748b; font-weight: 600;">Turn #${turn.turnNumber}</span>
+          </div>
+          <div class="ask-turn-query-text">${escapeHTML(turn.userQuery)}</div>
+        </div>
+        <div class="ask-turn-card ask-turn-ai">
+          <div class="ask-turn-header">
+            <div class="ask-turn-sender">
+              <div class="ask-turn-avatar">🧠</div>
+              <span>DealFinder AI Shopping Advisor</span>
+            </div>
+            <span class="ask-meta-pill pill-purple" style="font-size: 11px;">Verified Guidance</span>
+          </div>
+          <div class="ask-turn-answer-text">${escapeHTML(turn.data.answer || turn.data.summary).replace(/\*\*(.*?)\*\*/g, '<strong>$1</strong>')}</div>
+          ${turn.data.why_recommended && turn.isFollowUp ? `
+            <div style="margin-top: 12px; padding: 10px 14px; background: #f0fdf4; border: 1px solid #86efac; border-radius: 8px; font-size: 12.5px; color: #166534; line-height: 1.5;">
+              <strong>🧠 Rationale:</strong> ${escapeHTML(turn.data.why_recommended)}
+            </div>
+          ` : ''}
+          ${turn.data.products && turn.data.products.length > 0 && turn.isFollowUp ? `
+            <div class="ask-turn-mini-products">
+              ${turn.data.products.slice(0, 3).map(p => `
+                <div class="ask-turn-mini-card">
+                  <div class="ask-turn-mini-title">${escapeHTML(p.name)}</div>
+                  <div style="display: flex; justify-content: space-between; align-items: center;">
+                    <span class="ask-turn-mini-price">₹${Number(p.price).toLocaleString('en-IN')}</span>
+                    <span class="ask-turn-mini-tag">${escapeHTML(p.store || 'Verified')}</span>
+                  </div>
+                </div>
+              `).join("")}
+            </div>
+          ` : ''}
+        </div>
+      `).join("");
+
+      if (isFollowUp) {
+        convThread.lastElementChild?.scrollIntoView({ behavior: "smooth", block: "nearest" });
       }
     }
 

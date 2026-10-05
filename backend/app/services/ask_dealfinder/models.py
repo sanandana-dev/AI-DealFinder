@@ -18,6 +18,8 @@ class ShoppingRequirements(BaseModel):
     intent: str = "purchase"
     product_type: str = "general"
     category: Optional[str] = None
+    sub_category: Optional[str] = None
+    category_confidence: float = 1.0
     gender: Optional[str] = None
     fit: Optional[str] = None
     style: Optional[str] = None
@@ -28,12 +30,50 @@ class ShoppingRequirements(BaseModel):
     primary_requirement: Optional[str] = None
     requirements: Dict[str, Any] = Field(default_factory=dict)
     required_specs: Dict[str, str] = Field(default_factory=dict)
+    ram_min_gb: Optional[int] = None
+    storage_min_gb: Optional[int] = None
+    storage_type: Optional[str] = None
     use_case: List[str] = Field(default_factory=list)
     preferences: List[str] = Field(default_factory=list)
     brand_preferences: List[str] = Field(default_factory=list)
+    priority_weights: Dict[str, str] = Field(default_factory=dict)  # e.g. {"gaming": "high", "coding": "medium"}
+    priority_order: List[str] = Field(default_factory=list)
+    removed_constraints: List[str] = Field(default_factory=list)
     accessory_allowed: bool = False
     excluded_product_types: List[str] = Field(default_factory=list)
     clean_search_query: str = ""
+
+
+class ConversationState(BaseModel):
+    """Structured, persistent conversation state for multi-turn shopping context."""
+    conversation_id: str
+    turn_number: int = 1
+    current_intent: str = "purchase"
+    category: Optional[str] = None
+    subcategory: Optional[str] = None
+    budget_min: Optional[float] = None
+    budget_max: Optional[float] = None
+    currency: str = "INR"
+    required_specs: Dict[str, Any] = Field(default_factory=dict)
+    use_cases: List[str] = Field(default_factory=list)
+    preferred_brands: List[str] = Field(default_factory=list)
+    excluded_brands: List[str] = Field(default_factory=list)
+    priority_order: List[str] = Field(default_factory=list)
+    explicit_requirements: List[str] = Field(default_factory=list)
+    current_products: List[Dict[str, Any]] = Field(default_factory=list)
+    current_product_ids: List[str] = Field(default_factory=list)
+    current_recommendation: Optional[Dict[str, Any]] = None
+    current_recommendation_id: Optional[str] = None
+    current_product_index_map: Dict[str, str] = Field(default_factory=dict)
+    product_index_map: Dict[str, str] = Field(default_factory=dict)
+    previous_query: Optional[str] = None
+    current_query: str = ""
+    filters: Dict[str, Any] = Field(default_factory=dict)
+    active_filters: Dict[str, Any] = Field(default_factory=dict)
+    sort: Optional[str] = None
+    active_sort: Optional[str] = None
+    previous_answer: Optional[str] = None
+    conversation_history: List[Dict[str, Any]] = Field(default_factory=list)
 
 
 class NormalizedProduct(BaseModel):
@@ -54,7 +94,7 @@ class NormalizedProduct(BaseModel):
     review_count: Optional[int] = None
     availability: Optional[str] = None
     specifications: Dict[str, Any] = Field(default_factory=dict)
-    source: str
+    source: str = "search"
     scraped_at: str = Field(default_factory=utcnow_iso)
     deal_score: Optional[float] = None
     variant_key: Optional[str] = None
@@ -62,9 +102,14 @@ class NormalizedProduct(BaseModel):
     deal_quality_score: Optional[float] = None
     value_score: Optional[float] = None
     final_score: Optional[float] = None
-    feature_scores: Dict[str, float] = Field(default_factory=dict)
+    feature_scores: Dict[str, Any] = Field(default_factory=dict)
+    use_case_scores: Dict[str, float] = Field(default_factory=dict)
     why_selected: Optional[str] = None
     why_not_cheapest: Optional[str] = None
+    what_you_get: List[str] = Field(default_factory=list)
+    what_you_sacrifice: List[str] = Field(default_factory=list)
+    budget_utilization: Optional[Dict[str, Any]] = None
+    display_index: Optional[int] = None
 
 
 class AIAnalysisResult(BaseModel):
@@ -82,11 +127,23 @@ class AIAnalysisResult(BaseModel):
     warnings: List[str] = Field(default_factory=list)
     products: List[Dict[str, Any]] = Field(default_factory=list)
     reasoning: str = ""
+    why_recommended: str = ""
+    what_you_get: List[str] = Field(default_factory=list)
+    what_you_sacrifice: List[str] = Field(default_factory=list)
+    personalized_decision: Optional[Dict[str, Any]] = None
 
 
 class AskDealFinderRequest(BaseModel):
-    query: str
+    query: Optional[str] = None
+    message: Optional[str] = None
     session_id: Optional[str] = None
+    conversation_id: Optional[str] = None
+
+    def get_query(self) -> str:
+        return (self.query or self.message or "").strip()
+
+    def get_session_id(self) -> Optional[str]:
+        return self.session_id or self.conversation_id
 
 
 class AskDealFinderResponse(BaseModel):
@@ -94,14 +151,23 @@ class AskDealFinderResponse(BaseModel):
 
     success: bool = True
     session_id: str
+    conversation_id: str = ""
     query: str
     summary: str = ""
+    answer: str = ""
     requirements: ShoppingRequirements
     total_found: int = 0
     total_filtered: int = 0
     products: List[NormalizedProduct] = Field(default_factory=list)
+    display_products: List[Dict[str, Any]] = Field(default_factory=list)
     best_match: Optional[Dict[str, Any]] = None
     recommendation: Optional[Dict[str, Any]] = None
+    personalized_decision: Optional[Dict[str, Any]] = None
+    why_recommended: str = ""
+    what_you_get: List[str] = Field(default_factory=list)
+    what_you_sacrifice: List[str] = Field(default_factory=list)
+    budget_utilization: Optional[Dict[str, Any]] = None
+    intent_update: Optional[Dict[str, Any]] = None
     buy_now: Optional[Dict[str, Any]] = None
     consider_waiting: Optional[Dict[str, Any]] = None
     alternatives: List[Dict[str, Any]] = Field(default_factory=list)
@@ -117,3 +183,10 @@ class AskDealFinderResponse(BaseModel):
     search_duration_ms: int = 0
     ai_latency_ms: int = 0
     warnings: List[str] = Field(default_factory=list)
+    conversation_state: Optional[ConversationState] = None
+
+    def model_post_init(self, __context: Any) -> None:
+        if not self.conversation_id:
+            self.conversation_id = self.session_id
+        if not self.answer:
+            self.answer = self.summary

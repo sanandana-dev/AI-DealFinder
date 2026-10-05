@@ -46,9 +46,10 @@ _QUERY_POWER_BANK_RE = re.compile(r"\b(power\s*bank|portable\s*charger)\b", re.I
 _QUERY_HOLDER_RE = re.compile(r"\b(holder|mount|stand|car\s*mount|phone\s*stand)\b", re.I)
 
 
-def extract_requirements(query: str) -> ShoppingRequirements:
+def extract_requirements(query: str, intent_dict: Optional[Dict[str, Any]] = None) -> ShoppingRequirements:
     """
     Extracts structured requirements from natural language shopping queries.
+    Integrates AI intent dictionary when available from Qwen / AI Fallback pipeline.
     """
     raw_query = (query or "").strip()
     parsed_base = parse_shopping_query_rule_based(raw_query)
@@ -63,12 +64,26 @@ def extract_requirements(query: str) -> ShoppingRequirements:
             brand_prefs.append(b)
 
     # 2. Detect Product Type & Accessory Intent
-    # Step A: Check if the user EXPLICITLY requested an accessory
+    # Step A: Check if the user EXPLICITLY requested an accessory or bag
     product_type = "general"
+    sub_category = parsed_intent.sub_category or parsed_intent.subcategory
     accessory_allowed = False
     excluded_product_types: List[str] = []
 
-    if _QUERY_LENS_PROT_RE.search(lowered):
+    _QUERY_LAPTOP_BAG_RE = re.compile(r"\b(?:laptop\s*(?:bags?|backpacks?|sleeves?|cases?|briefcases?|totes?)|backpacks?\s+for\s+laptops?|bags?\s+for\s+laptops?)\b", re.I)
+    _QUERY_LAPTOP_STAND_RE = re.compile(r"\b(?:laptop\s*(?:stands?|risers?|tables?|desks?|trays?)|stands?\s+for\s+laptops?)\b", re.I)
+    _QUERY_LAPTOP_COOLER_RE = re.compile(r"\b(?:laptop\s*(?:coolers?|cooling\s*pads?))\b", re.I)
+
+    if _QUERY_LAPTOP_BAG_RE.search(lowered):
+        product_type = "laptop_bag"
+        accessory_allowed = True
+    elif _QUERY_LAPTOP_STAND_RE.search(lowered):
+        product_type = "laptop_stand"
+        accessory_allowed = True
+    elif _QUERY_LAPTOP_COOLER_RE.search(lowered):
+        product_type = "laptop_cooler"
+        accessory_allowed = True
+    elif _QUERY_LENS_PROT_RE.search(lowered):
         product_type = "camera_lens_protector"
         accessory_allowed = True
     elif _QUERY_SCREEN_PROT_RE.search(lowered):
@@ -102,16 +117,27 @@ def extract_requirements(query: str) -> ShoppingRequirements:
             "power_bank",
             "phone_holder",
             "replacement_part",
+            "laptop_bag",
+            "laptop_stand",
+            "laptop_cooler",
+            "laptop_accessory",
+            "peripheral",
+            "bag",
             "other_accessory",
         ]
+        from ...taxonomy import _LAPTOP_NEGATIVE_RE
         if re.search(r"\b(mobile|phone|smartphone|iphone|galaxy|android|nord|redmi|realme|iqoo|poco|motorola|oneplus)\b", lowered):
             product_type = "smartphone"
             accessory_allowed = False
             excluded_product_types = all_accessories
-        elif re.search(r"\b(laptop|notebook|ultrabook|macbook|pc|desktop)\b", lowered):
+        elif re.search(r"\b(laptop|notebook|ultrabook|macbook|pc|desktop)\b", lowered) and not _LAPTOP_NEGATIVE_RE.search(lowered):
             product_type = "laptop"
             accessory_allowed = False
             excluded_product_types = all_accessories
+            if "gaming laptop" in lowered or "gaming notebook" in lowered:
+                sub_category = "gaming_laptop"
+            else:
+                sub_category = "laptops"
         elif re.search(r"\b(tablet|ipad|tab)\b", lowered):
             product_type = "tablet"
             accessory_allowed = False
@@ -138,38 +164,60 @@ def extract_requirements(query: str) -> ShoppingRequirements:
             excluded_product_types = all_accessories
 
     # 3. Detect Primary Requirement & Use Cases
-    use_cases = []
-    if parsed_base.primary_use_case:
-        use_cases.append(parsed_base.primary_use_case)
+    # Search all use case patterns in text order of appearance
+    use_case_patterns = [
+        ("camera", re.compile(r"\b(camera|photo|photography|portrait|(?:video(?![\s_-]*editing))|clarity|megapixels?|mp|sensor)\b", re.I)),
+        ("gaming", re.compile(r"\b(gaming|gamer|games|esports)\b", re.I)),
+        ("battery", re.compile(r"\b(battery|battery\s*life|long\s*lasting|mah|backup)\b", re.I)),
+        ("coding", re.compile(r"\b(coding|programming|developer|software|development)\b", re.I)),
+        ("college", re.compile(r"\b(student|college|study|school|engineering)\b", re.I)),
+        ("video_editing", re.compile(r"\b(video\s*editing|photo\s*editing|editing|creator|rendering)\b", re.I)),
+        ("performance", re.compile(r"\b(speed|performance|fast|multitasking)\b", re.I)),
+        ("travel", re.compile(r"\b(travel|portable|lightweight|slim)\b", re.I)),
+        ("office", re.compile(r"\b(office|work|business|productivity)\b", re.I)),
+    ]
 
-    for uc_name, uc_re in _ADDITIONAL_USE_CASES:
-        if uc_re.search(lowered) and uc_name not in use_cases:
-            use_cases.append(uc_name)
+    found_spans = []
+    for uc_name, pat in use_case_patterns:
+        m = pat.search(lowered)
+        if m:
+            found_spans.append((m.start(), uc_name))
+
+    found_spans.sort(key=lambda x: x[0])
+    use_cases = [uc for _, uc in found_spans]
 
     primary_requirement: Optional[str] = None
     requirements_dict: Dict[str, Any] = {}
 
-    if re.search(r"\b(camera|photo|photography|portrait|video|clarity|megapixels?|mp|sensor)\b", lowered):
-        primary_requirement = "camera"
-        requirements_dict["camera"] = {"priority": "critical"}
-    elif re.search(r"\b(gaming|gamer|games|esports)\b", lowered):
-        primary_requirement = "gaming"
-        requirements_dict["gaming"] = {"priority": "critical"}
-    elif re.search(r"\b(battery|battery\s*life|long\s*lasting|mah|backup)\b", lowered):
-        primary_requirement = "battery"
-        requirements_dict["battery"] = {"priority": "critical"}
-    elif re.search(r"\b(coding|programming|developer|software)\b", lowered):
-        primary_requirement = "coding"
-        requirements_dict["coding"] = {"priority": "critical"}
-    elif re.search(r"\b(speed|performance|fast|processor|ram)\b", lowered):
-        primary_requirement = "performance"
-        requirements_dict["performance"] = {"priority": "critical"}
-    elif re.search(r"\b(cheap|budget|affordable|low\s*price|lowest\s*price)\b", lowered):
-        primary_requirement = "budget"
-        requirements_dict["budget"] = {"priority": "critical"}
-    elif use_cases:
+    prio_match = re.search(
+        r"\b(gaming|gamer|video\s*editing|coding|programming|camera|battery|performance|speed|budget)\s*(?:is\s*(?:my\s*)?(?:highest|top|#1|main|primary)\s*priority)\b",
+        lowered,
+    )
+    if prio_match:
+        matched_prio = prio_match.group(1).lower().strip()
+        if "gaming" in matched_prio or "gamer" in matched_prio:
+            primary_requirement = "gaming"
+        elif "video" in matched_prio:
+            primary_requirement = "video_editing"
+        elif "coding" in matched_prio or "programming" in matched_prio:
+            primary_requirement = "coding"
+        elif "camera" in matched_prio:
+            primary_requirement = "camera"
+        elif "battery" in matched_prio:
+            primary_requirement = "battery"
+        elif "budget" in matched_prio:
+            primary_requirement = "budget"
+        else:
+            primary_requirement = "performance"
+        requirements_dict[primary_requirement] = {"priority": "critical"}
+    elif len(use_cases) == 1:
         primary_requirement = use_cases[0]
         requirements_dict[primary_requirement] = {"priority": "high"}
+    elif len(use_cases) > 1:
+        # Multiple goals without explicit priority (e.g. "camera and gaming")
+        # Give equal high priority without inventing an artificial ranking
+        for uc in use_cases:
+            requirements_dict[uc] = {"priority": "high"}
 
     if re.search(r"\b5g\b", lowered):
         requirements_dict["network"] = {"value": "5G", "priority": "high"}
@@ -223,9 +271,11 @@ def extract_requirements(query: str) -> ShoppingRequirements:
     brand_prefix = brand_prefs[0] if brand_prefs else ""
 
     if product_type == "smartphone":
-        if brand_prefix:
+        if brand_prefix and brand_prefix.lower() not in (parsed_base.clean_query or "").lower():
             clean_terms.append(brand_prefix)
-        if primary_requirement == "camera":
+        if parsed_base.clean_query and any(w in parsed_base.clean_query.lower() for w in ("iphone", "pixel", "galaxy", "nord", "redmi", "realme", "poco", "iqoo", "motorola", "oneplus", "s23", "s24", "15", "16")):
+            clean_terms.append(parsed_base.clean_query)
+        elif primary_requirement == "camera":
             clean_terms.append("camera phone smartphone")
         elif primary_requirement == "gaming":
             clean_terms.append("gaming phone smartphone")
@@ -236,6 +286,8 @@ def extract_requirements(query: str) -> ShoppingRequirements:
     elif product_type == "laptop":
         if brand_prefix:
             clean_terms.append(brand_prefix)
+        if "gpu" in required_specs and required_specs["gpu"] != "dedicated":
+            clean_terms.append(required_specs["gpu"])
         if "gaming" in use_cases or primary_requirement == "gaming":
             clean_terms.append("gaming laptop")
         else:
@@ -274,15 +326,26 @@ def extract_requirements(query: str) -> ShoppingRequirements:
         elif category_str:
             clean_terms.append(category_str)
 
-    # Append key hardware specifications if helpful
-    if "gpu" in required_specs and required_specs["gpu"] != "dedicated":
-        clean_terms.append(required_specs["gpu"])
-    if "ram" in required_specs and required_specs["ram"] not in " ".join(clean_terms):
-        clean_terms.append(required_specs["ram"])
+    # Append key hardware specifications if helpful for targeted non-device queries
+    if product_type not in ("laptop", "smartphone"):
+        if "gpu" in required_specs and required_specs["gpu"] != "dedicated":
+            clean_terms.append(required_specs["gpu"])
+        if "ram" in required_specs and required_specs["ram"] not in " ".join(clean_terms):
+            clean_terms.append(required_specs["ram"])
+
+    # Determine effective budget ceiling for retail search queries
+    b_max = parsed_base.budget_max or parsed_intent.max_price
+    if intent_dict and isinstance(intent_dict, dict) and intent_dict.get("budget_max") is not None:
+        b_max = intent_dict["budget_max"]
+
+    if b_max and b_max > 0:
+        budget_keyword = f"under {int(b_max)}"
+        if not any(budget_keyword in t for t in clean_terms):
+            clean_terms.append(budget_keyword)
 
     clean_query = " ".join(clean_terms).strip() or parsed_base.clean_query or raw_query
 
-    # Remove repeated tokens
+    # Remove repeated tokens while preserving order
     tokens = []
     seen = set()
     for tok in clean_query.split():
@@ -290,12 +353,74 @@ def extract_requirements(query: str) -> ShoppingRequirements:
         if norm_tok not in seen:
             seen.add(norm_tok)
             tokens.append(tok)
+
+    # Merge structured intent values if provided by Qwen / AI fallback chain
+    intent_priority_order = []
+    if intent_dict and isinstance(intent_dict, dict):
+        if intent_dict.get("preferred_brands"):
+            for pb in intent_dict["preferred_brands"]:
+                if pb not in brand_prefs:
+                    brand_prefs.append(pb)
+        if intent_dict.get("budget_max") is not None:
+            parsed_base.budget_max = intent_dict["budget_max"]
+        if intent_dict.get("budget_min") is not None:
+            parsed_base.budget_min = intent_dict["budget_min"]
+        if intent_dict.get("category"):
+            if intent_dict["category"].lower() in ("clothing", "apparel", "fashion"):
+                category_str = "Fashion"
+            else:
+                category_str = intent_dict["category"]
+            if not accessory_allowed:
+                product_type = intent_dict["category"]
+        if intent_dict.get("subcategory"):
+            sub_category = intent_dict["subcategory"]
+        if intent_dict.get("required_specs"):
+            q_specs = intent_dict["required_specs"]
+            if "ram_min_gb" in q_specs:
+                required_specs["ram"] = f"{q_specs['ram_min_gb']}GB"
+                parsed_intent.ram_min_gb = q_specs["ram_min_gb"]
+            if "storage_min_gb" in q_specs:
+                st = q_specs.get("storage_type", "SSD")
+                required_specs["storage"] = f"{q_specs['storage_min_gb']}GB {st}"
+                parsed_intent.storage_min_gb = q_specs["storage_min_gb"]
+                parsed_intent.storage_type = st
+            if "cpu" in q_specs:
+                required_specs["cpu"] = str(q_specs["cpu"])
+            if "gpu" in q_specs:
+                required_specs["gpu"] = str(q_specs["gpu"])
+        if intent_dict.get("use_cases"):
+            for uc in intent_dict["use_cases"]:
+                if uc not in use_cases:
+                    use_cases.append(uc)
+        if intent_dict.get("priority_order"):
+            intent_priority_order = intent_dict["priority_order"]
+            if intent_priority_order and isinstance(intent_priority_order, list):
+                prio_first = str(intent_priority_order[0]).lower().strip()
+                if "gaming" in prio_first:
+                    primary_requirement = "gaming"
+                elif "video" in prio_first:
+                    primary_requirement = "video_editing"
+                elif "coding" in prio_first:
+                    primary_requirement = "coding"
+                elif prio_first in ("camera", "battery", "performance", "budget"):
+                    primary_requirement = prio_first
+        if intent_dict.get("explicit_requirements"):
+            preferences.extend(intent_dict["explicit_requirements"])
+
     clean_query = " ".join(tokens)
+
+    final_use_cases = list(use_cases)
+    if parsed_intent.use_case:
+        for uc in parsed_intent.use_case:
+            if uc not in final_use_cases:
+                final_use_cases.append(uc)
 
     return ShoppingRequirements(
         intent="purchase",
         product_type=product_type,
         category=category_str,
+        sub_category=sub_category,
+        category_confidence=parsed_intent.category_confidence,
         gender=parsed_intent.gender,
         fit=parsed_intent.fit,
         style=parsed_intent.style,
@@ -306,10 +431,14 @@ def extract_requirements(query: str) -> ShoppingRequirements:
         primary_requirement=primary_requirement,
         requirements=requirements_dict,
         required_specs=required_specs,
-        use_case=use_cases,
+        ram_min_gb=parsed_intent.ram_min_gb,
+        storage_min_gb=parsed_intent.storage_min_gb,
+        storage_type=parsed_intent.storage_type,
+        use_case=final_use_cases,
+        priority_order=intent_priority_order,
         preferences=preferences,
         brand_preferences=brand_prefs,
         accessory_allowed=accessory_allowed,
         excluded_product_types=excluded_product_types,
-        clean_search_query=clean_query,
+        clean_search_query=clean_query or parsed_intent.clean_query or raw_query,
     )

@@ -907,6 +907,7 @@
           <div id="ask-ai-summary" class="ask-ai-summary-text"></div>
 
           <!-- Best Match Callout Box -->
+          <!-- Best Match Callout Box -->
           <div id="ask-best-match-box" class="ask-best-match-banner">
             <div class="best-match-icon">🏆</div>
             <div style="flex: 1; min-width: 0;">
@@ -924,6 +925,52 @@
               <p id="ask-best-match-why" style="font-size: 13px; color: var(--text-secondary); margin-top: 10px; margin-bottom: 0; line-height: 1.5;"></p>
               <div id="ask-best-match-why-not-cheapest" style="display: none; margin-top: 8px; padding: 8px 12px; background: rgba(59, 130, 246, 0.08); border-left: 3px solid #3b82f6; border-radius: 4px; font-size: 12px; color: var(--text-primary); line-height: 1.4;"></div>
             </div>
+          </div>
+
+          <!-- 🧠 WHY I RECOMMENDED THIS Section -->
+          <div id="ask-why-recommended-box" style="display: none; margin-bottom: 20px; padding: 16px 20px; background: #f0fdf4; border: 1.5px solid #86efac; border-radius: 12px;">
+            <div style="font-weight: 800; font-size: 13px; text-transform: uppercase; letter-spacing: 0.5px; color: #166534; display: flex; align-items: center; gap: 8px;">
+              <span>🧠</span> Why I Recommended This
+            </div>
+            <p id="ask-why-recommended-text" style="font-size: 13.5px; color: #1e293b; margin: 8px 0 0 0; line-height: 1.6;"></p>
+          </div>
+
+          <!-- ✅ WHAT YOU GET / ⚠️ WHAT YOU SACRIFICE Section -->
+          <div id="ask-tradeoffs-container" style="display: none; margin-bottom: 20px;">
+            <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: 14px;">
+              <div class="guidance-card guidance-buy" style="border-radius: 12px;">
+                <div class="guidance-card-header" style="color: #16a34a; font-weight: 800; display: flex; align-items: center; gap: 6px;">
+                  <span>✅</span> What You Get
+                </div>
+                <ul id="ask-what-you-get-list" class="guidance-list" style="margin-top: 8px;"></ul>
+              </div>
+              <div class="guidance-card guidance-wait" style="border-radius: 12px;">
+                <div class="guidance-card-header" style="color: #dc2626; font-weight: 800; display: flex; align-items: center; gap: 6px;">
+                  <span>⚠️</span> What You Sacrifice
+                </div>
+                <ul id="ask-what-you-sacrifice-list" class="guidance-list" style="margin-top: 8px;"></ul>
+              </div>
+            </div>
+          </div>
+
+          <!-- 💰 BUDGET CHECK Section -->
+          <div id="ask-budget-check-box" style="display: none; margin-bottom: 20px; padding: 14px 18px; background: #eff6ff; border: 1.5px solid #93c5fd; border-radius: 12px;">
+            <div style="font-weight: 800; font-size: 13px; text-transform: uppercase; letter-spacing: 0.5px; color: #1e40af; display: flex; align-items: center; gap: 8px;">
+              <span>💰</span> Budget Check & Financial Headroom
+            </div>
+            <p id="ask-budget-check-text" style="font-size: 13px; color: #1e293b; margin: 6px 0 0 0; line-height: 1.5;"></p>
+          </div>
+
+          <!-- 🎯 DEALFINDER'S PERSONALIZED RECOMMENDATION Section -->
+          <div id="ask-personalized-decision-box" style="display: none; margin-bottom: 24px; padding: 18px 22px; background: #ffffff; border: 2px solid #6366f1; border-radius: 14px; box-shadow: 0 4px 16px rgba(99, 102, 241, 0.08);">
+            <div style="display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px;">
+              <div style="font-size: 14px; font-weight: 800; color: #1e1b4b; display: flex; align-items: center; gap: 8px;">
+                <span>🎯</span> DealFinder's Personalized Recommendation
+              </div>
+              <span id="ask-decision-badge" class="ask-meta-pill pill-purple" style="font-weight: 800; font-size: 12px; padding: 4px 12px;">BUY NOW (85% Confidence)</span>
+            </div>
+            <div id="ask-decision-why" style="margin-top: 12px; font-size: 13.5px; color: #334155; line-height: 1.6;"></div>
+            <div id="ask-decision-meta" style="margin-top: 10px; font-size: 12px; display: flex; gap: 16px; flex-wrap: wrap; color: #64748b; border-top: 1px solid #f1f5f9; padding-top: 10px;"></div>
           </div>
 
           <!-- Buy Now vs Wait Guideline Cards -->
@@ -1005,6 +1052,18 @@
           </div>
         </div>
 
+        <!-- Conversation History Thread Container -->
+        <div id="ask-conversation-history-wrap" style="display: none; margin-top: 40px;">
+          <div class="section-header" style="margin-bottom: 16px;">
+            <h3 class="section-title" style="font-size: 16px; display: flex; align-items: center; gap: 8px;">
+              <span>💬</span> Complete Shopping Conversation
+            </h3>
+          </div>
+          <div id="ask-conversation-thread" class="ask-conversation-thread" style="display: flex; flex-direction: column; gap: 16px;">
+            <!-- Appended turns -->
+          </div>
+        </div>
+
         <!-- Conversation Follow-Up Bar -->
         <div class="ask-followup-wrap">
           <div class="ask-followup-card">
@@ -1016,7 +1075,7 @@
                 type="text" 
                 id="ask-followup-input" 
                 class="ask-followup-input" 
-                placeholder="Ask e.g. 'Which one has the best battery life?' or 'Are any of these good for video editing?'..." 
+                placeholder="Ask e.g. 'Is there a better one for gaming?', 'What about HP?', 'Compare the first and second one'..." 
                 autocomplete="off"
               />
               <button type="submit" id="ask-followup-btn" class="ask-followup-btn">Ask</button>

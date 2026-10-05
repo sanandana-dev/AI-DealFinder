@@ -22,6 +22,7 @@ from ..base import (
     ProviderBadRequest,
     ProviderAuthError,
 )
+from .self_hosted_qwen_provider import SelfHostedQwenProvider
 
 logger = logging.getLogger("dealfinder.ai.providers.openai_compat")
 
@@ -250,6 +251,13 @@ def get_configured_providers() -> List[AIProvider]:
             default_model=getattr(settings, "opencode_primary_model", "opencode-default"),
             timeout_seconds=getattr(settings, "ai_opencode_timeout_seconds", getattr(settings, "ai_timeout_seconds", 12.0)),
             concurrency_limit=getattr(settings, "ai_opencode_concurrency", 3),
+        ),
+        # Self-hosted Qwen3-8B – custom /v1/chat API, NOT OpenAI-compatible.
+        # Enabled only when SELF_HOSTED_QWEN_ENABLED=true and BASE_URL is set.
+        "self_hosted_qwen": lambda: SelfHostedQwenProvider(
+            base_url=str(getattr(settings, "self_hosted_qwen_base_url", "") or "").strip() or None,
+            timeout_seconds=float(getattr(settings, "self_hosted_qwen_timeout_seconds", 60)),
+            enabled=bool(getattr(settings, "self_hosted_qwen_enabled", False)),
         ),
     }
 

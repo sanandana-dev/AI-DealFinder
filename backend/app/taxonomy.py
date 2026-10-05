@@ -24,7 +24,7 @@ class ProductType(str, Enum):
     CAMERA = "camera"
     GAMING_CONSOLE = "gaming_console"
 
-    # Accessories
+    # Accessories & Peripherals
     MOBILE_CASE = "mobile_case"
     MOBILE_COVER = "mobile_cover"
     SCREEN_PROTECTOR = "screen_protector"
@@ -34,6 +34,12 @@ class ProductType(str, Enum):
     POWER_BANK = "power_bank"
     PHONE_HOLDER = "phone_holder"
     REPLACEMENT_PART = "replacement_part"
+    LAPTOP_BAG = "laptop_bag"
+    LAPTOP_STAND = "laptop_stand"
+    LAPTOP_COOLER = "laptop_cooler"
+    LAPTOP_ACCESSORY = "laptop_accessory"
+    PERIPHERAL = "peripheral"
+    BAG = "bag"
     OTHER_ACCESSORY = "other_accessory"
 
     # Fashion
@@ -77,6 +83,12 @@ ACCESSORY_PRODUCT_TYPES: Set[str] = {
     ProductType.POWER_BANK.value,
     ProductType.PHONE_HOLDER.value,
     ProductType.REPLACEMENT_PART.value,
+    ProductType.LAPTOP_BAG.value,
+    ProductType.LAPTOP_STAND.value,
+    ProductType.LAPTOP_COOLER.value,
+    ProductType.LAPTOP_ACCESSORY.value,
+    ProductType.PERIPHERAL.value,
+    ProductType.BAG.value,
     ProductType.OTHER_ACCESSORY.value,
 }
 
@@ -102,7 +114,39 @@ def is_accessory(product_type: Optional[str]) -> bool:
     """Check if a product_type belongs to the accessory category."""
     if not product_type:
         return False
-    return product_type in ACCESSORY_PRODUCT_TYPES or "accessory" in product_type or "protector" in product_type or "case" in product_type or "cover" in product_type
+    pt = str(product_type).lower().strip()
+    if pt in ACCESSORY_PRODUCT_TYPES:
+        return True
+    return any(
+        w in pt
+        for w in (
+            "accessory", "protector", "case", "cover", "bag", "stand",
+            "cooler", "peripheral", "sleeve", "charger", "cable", "skin",
+            "backpack", "table", "mount", "strap"
+        )
+    )
+
+
+# ── Negative Category Protection Patterns ─────────────────────────────────────
+# Patterns that explicitly indicate an item is NOT a genuine device, even if the device name is present
+_LAPTOP_NEGATIVE_RE = re.compile(
+    r"\b(bag|bags|backpack|backpacks|sleeve|sleeves|briefcase|briefcases|tote|totes|"
+    r"case|cases|cover|covers|pouch|pouches|skin|skins|decal|decals|sticker|stickers|"
+    r"stand|stands|riser|risers|table|tables|desk|desks|tray|trays|dock|docks|docking\s*station|"
+    r"cooler|coolers|cooling\s*pad|cooling\s*mat|fan|fans|cleaning|cleaner|dust\s*plug|"
+    r"charger|chargers|adapter|adapters|cable|cables|cord|cords|power\s*supply|"
+    r"mouse|mice|keyboard|keyboards|keypad|mouse\s*pad|mousepad|"
+    r"screen\s*protector|tempered\s*glass|guard|guards|shield|privacy\s*filter)\b",
+    re.I,
+)
+
+_PHONE_NEGATIVE_RE = re.compile(
+    r"\b(case|cases|cover|covers|guard|guards|protector|protectors|tempered\s*glass|"
+    r"skin|skins|cable|cables|charger|chargers|adapter|adapters|holder|holders|"
+    r"stand|stands|mount|mounts|ring|pouch|pouches|strap|straps|lens\s*protector|"
+    r"screen\s*protector|back\s*cover|flip\s*cover|bumper)\b",
+    re.I,
+)
 
 
 # ── Accessory Patterns ────────────────────────────────────────────────────────
@@ -254,13 +298,14 @@ def classify_product_type(title: str, price: Optional[float] = None) -> Optional
     """
     Infer product_type from an offer's title and price.
     Follows conservative philosophy: returns None when uncertain, never guesses.
+    Enforces strict Negative Category Protection: accessories/bags/stands for a device
+    are NEVER classified as the device itself.
     """
     if not title:
         return None
     t = title.strip().lower()
 
     # 1. High-confidence accessory detection first
-    # (An offer titled 'OnePlus Nord Camera Lens Guard' has 'OnePlus Nord' but is an accessory)
     if _CAMERA_LENS_PROTECTOR_RE.search(t):
         return ProductType.CAMERA_LENS_PROTECTOR.value
     if _SCREEN_PROTECTOR_RE.search(t):
@@ -277,19 +322,54 @@ def classify_product_type(title: str, price: Optional[float] = None) -> Optional
         return ProductType.PHONE_HOLDER.value
     if _REPLACEMENT_PART_RE.search(t):
         return ProductType.REPLACEMENT_PART.value
+
+    # Negative Category Protection for Laptops:
+    # A bag, backpack, sleeve, stand, table, cooler, skin, mouse, or charger with 'laptop' in title is an ACCESSORY.
+    if _LAPTOP_NEGATIVE_RE.search(t):
+        if re.search(r"\b(bag|bags|backpack|backpacks|sleeve|sleeves|briefcase|briefcases|tote|totes|carry\s*case)\b", t, re.I):
+            return ProductType.LAPTOP_BAG.value
+        if re.search(r"\b(stand|stands|riser|risers|table|tables|desk|desks|tray|trays)\b", t, re.I):
+            return ProductType.LAPTOP_STAND.value
+        if re.search(r"\b(cooler|coolers|cooling\s*pad|cooling\s*mat|fan)\b", t, re.I):
+            return ProductType.LAPTOP_COOLER.value
+        if re.search(r"\b(skin|skins|decal|decals|keyboard\s*cover|dock|docking\s*station)\b", t, re.I):
+            return ProductType.LAPTOP_ACCESSORY.value
+        if re.search(r"\b(mouse|mice|keyboard|keyboards|keypad|mouse\s*pad|mousepad)\b", t, re.I):
+            return ProductType.PERIPHERAL.value
+        return ProductType.OTHER_ACCESSORY.value
+
+    # Negative Category Protection for Phones:
+    if _PHONE_NEGATIVE_RE.search(t):
+        if any(c in t for c in ("case", "cover", "pouch")):
+            return ProductType.MOBILE_CASE.value
+        if any(c in t for c in ("glass", "protector", "guard")):
+            return ProductType.SCREEN_PROTECTOR.value
+        return ProductType.OTHER_ACCESSORY.value
+
+    # General Bags:
+    if re.search(r"\b(backpack|backpacks|handbag|handbags|luggage|suitcase|duffle|rucksack)\b", t, re.I):
+        return ProductType.BAG.value
+
     if _OTHER_ACCESSORY_RE.search(t):
         return ProductType.OTHER_ACCESSORY.value
 
     # Accessory price heuristic for ambiguous accessory terms
     if price is not None and price < 1000:
-        if any(w in t for w in ("guard", "protector", "cover", "case", "ring", "film", "strap", "cable", "skin", "adapter")):
+        if any(w in t for w in ("guard", "protector", "cover", "case", "ring", "film", "strap", "cable", "skin", "adapter", "stand")):
             return ProductType.OTHER_ACCESSORY.value
 
     # 2. Canonical device classification
     if _LAPTOP_RE.search(t):
+        # A genuine laptop in India doesn't sell new for under Rs. 5000
+        if price is not None and price < 5000:
+            return ProductType.OTHER_ACCESSORY.value
         return ProductType.LAPTOP.value
+
     if _TABLET_RE.search(t):
+        if price is not None and price < 2500:
+            return ProductType.OTHER_ACCESSORY.value
         return ProductType.TABLET.value
+
     if _SMARTWATCH_RE.search(t):
         return ProductType.SMARTWATCH.value
     if _EARBUDS_RE.search(t):
@@ -306,11 +386,7 @@ def classify_product_type(title: str, price: Optional[float] = None) -> Optional
         return ProductType.CAMERA.value
 
     if _SMARTPHONE_RE.search(t):
-        has_accessory_term = any(w in t for w in ("case", "cover", "guard", "protector", "glass", "cable", "ring", "strap", "film", "skin", "adapter", "holder"))
-        has_bundled_case = any(b in t for b in ("with case", "includes case", "including case", "free case", "case in box", "cover in box", "with cover"))
-        if has_accessory_term and not has_bundled_case:
-            if any(c in t for c in ("case", "cover")):
-                return ProductType.MOBILE_CASE.value
+        if price is not None and price < 1500:
             return ProductType.OTHER_ACCESSORY.value
         return ProductType.SMARTPHONE.value
 
@@ -344,7 +420,6 @@ def classify_product_type(title: str, price: Optional[float] = None) -> Optional
     if _SHIRT_RE.search(t):
         return ProductType.SHIRT.value
 
-    # Return None rather than guessing
     return None
 
 
@@ -358,7 +433,13 @@ def classify_query_intent(query: str) -> Tuple[Optional[str], bool]:
         return None, False
     q = query.strip().lower()
 
-    # 1. Did the user explicitly ask for an accessory?
+    # 1. Did the user explicitly ask for an accessory or bag?
+    if re.search(r"\b(?:laptop\s*(?:bags?|backpacks?|sleeves?|cases?|briefcases?|totes?)|backpacks?\s+for\s+laptops?|bags?\s+for\s+laptops?)\b", q):
+        return ProductType.LAPTOP_BAG.value, True
+    if re.search(r"\b(?:laptop\s*(?:stands?|risers?|tables?|desks?|trays?)|stands?\s+for\s+laptops?)\b", q):
+        return ProductType.LAPTOP_STAND.value, True
+    if re.search(r"\b(?:laptop\s*(?:coolers?|cooling\s*pads?))\b", q):
+        return ProductType.LAPTOP_COOLER.value, True
     if _CAMERA_LENS_PROTECTOR_RE.search(q) or ("camera" in q and any(w in q for w in ("protector", "guard", "ring", "shield", "glass"))):
         return ProductType.CAMERA_LENS_PROTECTOR.value, True
     if _SCREEN_PROTECTOR_RE.search(q) or any(w in q for w in ("tempered glass", "screen protector", "screen guard")):
@@ -421,5 +502,5 @@ def classify_query_intent(query: str) -> Tuple[Optional[str], bool]:
         return ProductType.SHOES.value, False
     if _SHIRT_RE.search(q):
         return ProductType.SHIRT.value, False
-
     return None, False
+

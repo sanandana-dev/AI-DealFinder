@@ -44,21 +44,43 @@ async def retrieve_grounding_candidates(query: str, max_candidates: Optional[int
     parsed = parse_query(query)
     clean_query = parsed.clean_query if parsed.clean_query else query
 
+    from ..taxonomy import _LAPTOP_NEGATIVE_RE, classify_product_type
+
+    def is_candidate_valid(title: str, price: float) -> bool:
+        lowered = (title or "").lower()
+        if parsed.category in ("laptops", "laptop") or parsed.requested_product_type == "laptop":
+            if not parsed.accessory_allowed:
+                if _LAPTOP_NEGATIVE_RE.search(lowered):
+                    return False
+                if price < 10000.0:
+                    return False
+                pt = classify_product_type(title, price=price)
+                if pt != "laptop":
+                    return False
+        elif parsed.requested_product_type == "laptop_bag":
+            pt = classify_product_type(title, price=price)
+            if pt != "laptop_bag":
+                return False
+        return True
+
     # 1. Search unified service
     search_resp = await unified_search_service.search_product(clean_query)
-    products = search_resp.products[:limit]
+    products = search_resp.products
 
     candidates: List[Dict[str, Any]] = []
 
-    # 2. If unified search has products, format them
+    # 2. If unified search has products, format only valid candidates
     for idx, p in enumerate(products):
+        price = float(p.price) if p.price is not None else 0.0
+        if not is_candidate_valid(p.title, price):
+            continue
         candidate_id = getattr(p, "model", None) or f"cand_{idx + 1}"
         candidates.append({
             "id": str(candidate_id),
             "title": p.title,
             "store": p.store,
-            "price": float(p.price) if p.price is not None else 0.0,
-            "mrp": float(p.mrp) if p.mrp is not None else float(p.price or 0.0),
+            "price": price,
+            "mrp": float(p.mrp) if p.mrp is not None else price,
             "discount_percent": float(p.discount_percent) if p.discount_percent is not None else 0.0,
             "availability": str(p.availability),
             "rating": getattr(p, "rating", None),
@@ -66,27 +88,41 @@ async def retrieve_grounding_candidates(query: str, max_candidates: Optional[int
             "url": getattr(p, "store_url", ""),
             "image": getattr(p, "image_url", None) or getattr(p, "image", None),
         })
+        if len(candidates) >= limit:
+            break
 
-    # 3. If unified search was empty, check database deals as fallback
-    if not candidates:
+    # 3. If unified search was empty or insufficient, check database deals as fallback
+    if len(candidates) < limit:
         try:
-            deals_resp = db.get_deals_paginated(limit=limit, search=clean_query)
-            db_deals = deals_resp.get("deals", [])
+            cat_filter = "laptops" if (parsed.category in ("laptops", "laptop") or parsed.requested_product_type == "laptop") else (str(parsed.category) if parsed.category else None)
+            db_deals = db.get_deals_paginated(
+                page=1,
+                per_page=limit * 4,
+                primary_category=cat_filter,
+                sort_by="deal_score_desc",
+            )
             for idx, d in enumerate(db_deals):
-                c_id = str(d.get("id") or f"deal_{idx + 1}")
+                d_dict = dict(d) if hasattr(d, "keys") else {}
+                title = d_dict.get("product_title", "")
+                price = float(d_dict.get("current_price") or 0.0)
+                if not is_candidate_valid(title, price):
+                    continue
+                c_id = str(d_dict.get("id") or f"deal_{idx + 1}")
                 candidates.append({
                     "id": c_id,
-                    "title": d.get("title", "Product"),
-                    "store": d.get("store", "Store"),
-                    "price": float(d.get("price") or 0.0),
-                    "mrp": float(d.get("mrp") or d.get("price") or 0.0),
-                    "discount_percent": float(d.get("discount_percent") or 0.0),
-                    "availability": d.get("availability", "in_stock"),
-                    "rating": d.get("rating"),
-                    "deal_score": float(d.get("deal_score") or 0.0),
-                    "url": d.get("url", ""),
-                    "image": d.get("image_url"),
+                    "title": title,
+                    "store": d_dict.get("store", "Store"),
+                    "price": price,
+                    "mrp": float(d_dict.get("mrp") or price),
+                    "discount_percent": float(d_dict.get("verified_discount_pct") or d_dict.get("displayed_discount_pct") or 0.0),
+                    "availability": d_dict.get("availability", "in_stock"),
+                    "rating": d_dict.get("rating"),
+                    "deal_score": float(d_dict.get("deal_score") or 0.0),
+                    "url": d_dict.get("url", ""),
+                    "image": d_dict.get("image_url"),
                 })
+                if len(candidates) >= limit:
+                    break
         except Exception as exc:
             logger.warning("[Grounding] DB deals lookup fallback failed: %s", exc)
 

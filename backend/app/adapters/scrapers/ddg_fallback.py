@@ -33,9 +33,14 @@ logger = logging.getLogger("dealfinder.ddg_fallback")
 
 try:
     from duckduckgo_search import DDGS
+    # Normalize primp impersonates for compatibility with primp >= 2.0
+    if hasattr(DDGS, "_impersonates"):
+        DDGS._impersonates = ("chrome", "safari", "firefox", "edge")
 except (ImportError, ModuleNotFoundError):
     try:
         from ddgs import DDGS  # type: ignore
+        if hasattr(DDGS, "_impersonates"):
+            DDGS._impersonates = ("chrome", "safari", "firefox", "edge")
     except (ImportError, ModuleNotFoundError):
         DDGS = None  # type: ignore
 
@@ -66,9 +71,12 @@ def _run_ddg_search(query: str, max_results: int) -> List[dict]:
         return []
 
     results = []
-    # Targeted query: prefer known shopping sites to avoid noise
-    targeted = f'"{query}" site:amazon.in OR site:flipkart.com'
+    # Targeted query: prefer known shopping sites to avoid noise (no exact quotes)
+    clean_q_words = " ".join(query.split()[:8])
+    targeted = f"{clean_q_words} (site:amazon.in OR site:flipkart.com)"
     try:
+        if hasattr(DDGS, "_impersonates"):
+            DDGS._impersonates = ("chrome", "safari", "firefox", "edge")
         with DDGS() as ddgs:
             results = list(ddgs.text(targeted, max_results=max_results, region="in-en"))
     except Exception as exc:
@@ -77,8 +85,10 @@ def _run_ddg_search(query: str, max_results: int) -> List[dict]:
     # If targeted search returns nothing, broaden to general India shopping query
     if not results:
         try:
+            if hasattr(DDGS, "_impersonates"):
+                DDGS._impersonates = ("chrome", "safari", "firefox", "edge")
             with DDGS() as ddgs:
-                results = list(ddgs.text(f"{query} price buy India", max_results=max_results, region="in-en"))
+                results = list(ddgs.text(f"{clean_q_words} buy online India", max_results=max_results, region="in-en"))
         except Exception as exc:
             logger.warning("[DDG] General search failed for query '%s': %s", query, exc)
     return results

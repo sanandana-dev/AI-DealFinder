@@ -145,6 +145,26 @@ def classify_product_type(
     text = f"{title} {brand or ''} {category or ''}".strip().lower()
 
     # 1. High-priority check for ACCESSORIES (guards against accessory misclassification)
+    from ...taxonomy import _LAPTOP_NEGATIVE_RE, _PHONE_NEGATIVE_RE
+
+    if _LAPTOP_NEGATIVE_RE.search(text):
+        if re.search(r"\b(bag|bags|backpack|backpacks|sleeve|sleeves|briefcase|briefcases|tote|totes|carry\s*case)\b", text, re.I):
+            return "laptop_bag", True
+        if re.search(r"\b(stand|stands|riser|risers|table|tables|desk|desks|tray|trays)\b", text, re.I):
+            return "laptop_stand", True
+        if re.search(r"\b(cooler|coolers|cooling\s*pad|cooling\s*mat|fan)\b", text, re.I):
+            return "laptop_cooler", True
+        if re.search(r"\b(mouse|mice|keyboard|keyboards|keypad|mouse\s*pad|mousepad)\b", text, re.I):
+            return "peripheral", True
+        return "other_accessory", True
+
+    if _PHONE_NEGATIVE_RE.search(text):
+        if any(c in text for c in ("case", "cover", "pouch")):
+            return "mobile_case", True
+        if any(c in text for c in ("glass", "protector", "guard")):
+            return "screen_protector", True
+        return "other_accessory", True
+
     if _CAMERA_LENS_PROTECTOR_RE.search(text):
         return "camera_lens_protector", True
 
@@ -176,11 +196,13 @@ def classify_product_type(
     # In Indian e-commerce, listings with price < ₹1,000 having words like "protector", "guard",
     # "cover", "case", "ring", "strap", "adapter" are almost always accessories
     if price is not None and price < 1000:
-        if any(w in text for w in ("guard", "protector", "cover", "case", "ring", "film", "strap", "cable", "skin")):
+        if any(w in text for w in ("guard", "protector", "cover", "case", "ring", "film", "strap", "cable", "skin", "stand", "table")):
             return "other_accessory", True
 
     # 3. Canonical Device Classification
     if _LAPTOP_RE.search(text):
+        if price is not None and price < 5000:
+            return "other_accessory", True
         return "laptop", False
 
     if _TABLET_RE.search(text):

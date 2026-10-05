@@ -278,7 +278,9 @@ class ParsedIntent(BaseModel):
     normalized_query: Optional[str] = None
     category: Optional[str] = None
     subcategory: Optional[str] = None
+    sub_category: Optional[str] = None
     product_type: Optional[str] = None
+    category_confidence: float = 1.0
     brand: Optional[str] = None
     model_terms: List[str] = Field(default_factory=list)
     gender: Optional[str] = None
@@ -299,6 +301,11 @@ class ParsedIntent(BaseModel):
     generated_store_queries: List[str] = Field(default_factory=list)
 
     required_specs: Dict[str, str] = Field(default_factory=dict)  # storage/ram/gpu/screen
+    ram_min_gb: Optional[int] = None
+    storage_min_gb: Optional[int] = None
+    storage_type: Optional[str] = None
+    use_case: List[str] = Field(default_factory=list)
+
     requested_product_type: Optional[str] = None
     accessory_allowed: bool = False
     primary_requirement: Optional[str] = None
