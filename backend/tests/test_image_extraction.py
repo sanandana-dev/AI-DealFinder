@@ -12,6 +12,7 @@ from app.services.image_extractor import (
 )
 from fastapi.testclient import TestClient
 from app.main import app
+from app.config import settings
 
 
 def test_validate_image_url():
@@ -19,6 +20,8 @@ def test_validate_image_url():
     assert validate_image_url("https://m.media-amazon.com/images/I/71y08xoW4WL._AC_UY218_.jpg")
     assert validate_image_url("https://rukminim2.flixcart.com/image/300/300/xif0q/mobile/h/u/i/-original-imahgfmyczqxhtm2.jpeg")
     assert validate_image_url("https://g.sdlcdn.com/imgs/l/c/i/PRINTDESIRES-Trimmer-for-women-Multicolor-SDL183122448-1-d2dde.jpg?w=220&h=258")
+    assert validate_image_url("https://rukminim2.flixcart.com/image/Google-Pixel-9-pro.jpg")
+    assert validate_image_url("https://g.sdlcdn.com/imgs/Fitness-Tracking-Band.jpg")
 
     # Rejected URLs
     assert not validate_image_url(None)
@@ -109,9 +112,14 @@ def test_db_image_stats_and_helpers():
     assert isinstance(stats["stores"], list)
 
 
-def test_admin_image_stats_api():
+def test_admin_image_stats_api(monkeypatch):
+    # Deliberate change for S0.2: require_admin requires configured key and X-Admin-Key header
+    monkeypatch.setattr(settings, "admin_api_key", "test-admin-secret-key")
     client = TestClient(app)
-    response = client.get("/api/v1/admin/image-stats")
+    response = client.get(
+        "/api/v1/admin/image-stats",
+        headers={"X-Admin-Key": "test-admin-secret-key"},
+    )
     assert response.status_code == 200
     data = response.json()
     assert "total_deals" in data

@@ -12,6 +12,7 @@ import json
 import logging
 import sqlite3
 import threading
+import time
 import uuid
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -155,6 +156,25 @@ CREATE TABLE IF NOT EXISTS scheduler_runs (
     deals_found INTEGER DEFAULT 0,
     qualified_deals INTEGER DEFAULT 0,
     telegram_sent INTEGER DEFAULT 0
+);
+
+-- Persistent worker heartbeat/state shared between the dedicated scheduler
+-- worker process and the API process. Single-row (id = 1): the latest alive
+-- worker wins, so a crashed/restarted worker cannot leave stale rows behind.
+CREATE TABLE IF NOT EXISTS scheduler_worker_state (
+    id INTEGER PRIMARY KEY CHECK (id = 1),
+    worker_id TEXT NOT NULL,
+    pid INTEGER,
+    status TEXT NOT NULL DEFAULT 'RUNNING',
+    started_at TEXT,
+    last_heartbeat_at TEXT,
+    last_scan_started_at TEXT,
+    last_scan_completed_at TEXT,
+    last_scan_status TEXT,
+    next_scan_at TEXT,
+    interval_minutes INTEGER,
+    timezone TEXT,
+    updated_at TEXT
 );
 
 -- Persistent product catalog (survives restarts, not just search_cache)
@@ -346,17 +366,105 @@ CREATE TABLE IF NOT EXISTS scheduler_locks (
     expires_at TEXT NOT NULL
 );
 
+-- =====================================================================
+-- ULTRA BUYER INTELLIGENCE ENGINE (ULTRA tier only)
+-- =====================================================================
+
+-- Engine 6: Personal Buyer Profile (one row per authenticated user)
+CREATE TABLE IF NOT EXISTS ultra_buyer_profiles (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id TEXT NOT NULL UNIQUE REFERENCES users(user_id),
+    preferred_categories TEXT NOT NULL DEFAULT '[]',
+    preferred_brands TEXT NOT NULL DEFAULT '[]',
+    rejected_brands TEXT NOT NULL DEFAULT '[]',
+    budget_sensitivity TEXT NOT NULL DEFAULT 'medium',
+    performance_priority TEXT NOT NULL DEFAULT 'balanced',
+    explicit_spec_preferences TEXT NOT NULL DEFAULT '{}',
+    personalization_enabled INTEGER NOT NULL DEFAULT 1,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_ultra_profiles_user ON ultra_buyer_profiles(user_id);
+
+-- Engine 2 / Engine 7: verified purchase costs for a catalog offer
+CREATE TABLE IF NOT EXISTS offer_costs (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    offer_id TEXT NOT NULL UNIQUE REFERENCES offers(offer_id),
+    listed_price REAL,
+    delivery_fee REAL,
+    platform_fee REAL,
+    mandatory_fees TEXT,
+    verified_coupons TEXT,
+    verified_bank_offers TEXT,
+    cashback_amount REAL,
+    cashback_type TEXT,
+    last_verified_at TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_offer_costs_offer ON offer_costs(offer_id);
+
+-- Engine 3: verified warranty / return / seller policy for a catalog offer
+CREATE TABLE IF NOT EXISTS offer_policies (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    offer_id TEXT NOT NULL UNIQUE REFERENCES offers(offer_id),
+    warranty_months INTEGER,
+    warranty_coverage TEXT,
+    warranty_verified INTEGER NOT NULL DEFAULT 0,
+    return_window_days INTEGER,
+    replacement_allowed INTEGER,
+    refund_allowed INTEGER,
+    policy_verified INTEGER NOT NULL DEFAULT 0,
+    seller_name TEXT,
+    seller_rating REAL,
+    fulfillment_type TEXT,
+    last_verified_at TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_offer_policies_offer ON offer_policies(offer_id);
+
+-- Engine 5: Ultra cart optimization state (links to authenticated user)
+CREATE TABLE IF NOT EXISTS ultra_carts (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id TEXT NOT NULL REFERENCES users(user_id),
+    target_budget REAL,
+    status TEXT NOT NULL DEFAULT 'active',
+    strategy TEXT,
+    total_upfront_payable REAL,
+    potential_effective_cost REAL,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_ultra_carts_user ON ultra_carts(user_id);
+
+CREATE TABLE IF NOT EXISTS ultra_cart_items (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    cart_id INTEGER NOT NULL REFERENCES ultra_carts(id) ON DELETE CASCADE,
+    source_product_id TEXT,
+    product_id TEXT NOT NULL,
+    offer_id TEXT REFERENCES offers(offer_id),
+    quantity INTEGER NOT NULL DEFAULT 1,
+    min_spec_requirements TEXT,
+    line_upfront_payable REAL,
+    line_effective_cost REAL,
+    created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_ultra_cart_items_cart ON ultra_cart_items(cart_id);
+CREATE INDEX IF NOT EXISTS idx_ultra_cart_items_product ON ultra_cart_items(product_id);
+
 """
 
 
 
 def get_conn() -> sqlite3.Connection:
-    conn = sqlite3.connect(DB_PATH, timeout=10.0, check_same_thread=False)
+    conn = sqlite3.connect(str(DB_PATH), timeout=30.0, check_same_thread=False)
     conn.row_factory = sqlite3.Row
-    conn.execute("PRAGMA journal_mode = WAL;")
-    conn.execute("PRAGMA busy_timeout = 5000;")
+    conn.execute("PRAGMA busy_timeout = 30000;")
+    conn.execute("PRAGMA synchronous = NORMAL;")
     conn.execute("PRAGMA foreign_keys = ON;")
     return conn
+
+
+def _is_lock_error(exc: Exception) -> bool:
+    msg = str(exc).lower()
+    return isinstance(exc, sqlite3.OperationalError) and ("locked" in msg or "busy" in msg)
 
 
 def purge_mock_urls() -> int:
@@ -393,11 +501,63 @@ def purge_mock_urls() -> int:
     return deleted
 
 
-def init_db() -> None:
+def _init_db_once() -> None:
     with _lock:
         conn = get_conn()
         try:
-            # Check/add columns to price_history before executing schema
+            # executescript() implicitly commits any pending transaction, and
+            # SCHEMA starts with PRAGMA journal_mode = WAL which cannot run
+            # inside a transaction -- so apply the schema first, then take the
+            # write lock once for the entire migration section below. Lock/busy
+            # errors bubble up to init_db()'s retry loop.
+            conn.executescript(SCHEMA)
+
+            conn.execute("BEGIN IMMEDIATE")
+
+            # Rebuild ultra_cart_items without the products FK: a shopping-cart
+            # line may reference an arbitrary user-supplied product id.
+            cart_item_fks = conn.execute(
+                "PRAGMA foreign_key_list(ultra_cart_items)"
+            ).fetchall()
+            if any(r["table"] == "products" for r in cart_item_fks):
+                conn.execute("ALTER TABLE ultra_cart_items RENAME TO ultra_cart_items_legacy")
+                conn.execute(
+                    """
+                    CREATE TABLE ultra_cart_items (
+                        id INTEGER PRIMARY KEY AUTOINCREMENT,
+                        cart_id INTEGER NOT NULL REFERENCES ultra_carts(id) ON DELETE CASCADE,
+                        source_product_id TEXT,
+                        product_id TEXT NOT NULL,
+                        offer_id TEXT REFERENCES offers(offer_id),
+                        quantity INTEGER NOT NULL DEFAULT 1,
+                        min_spec_requirements TEXT,
+                        line_upfront_payable REAL,
+                        line_effective_cost REAL,
+                        created_at TEXT NOT NULL
+                    )
+                    """
+                )
+                conn.execute(
+                    """
+                    INSERT INTO ultra_cart_items
+                        (id, cart_id, source_product_id, product_id, offer_id,
+                         quantity, min_spec_requirements, line_upfront_payable,
+                         line_effective_cost, created_at)
+                    SELECT id, cart_id, source_product_id, product_id, offer_id,
+                           quantity, min_spec_requirements, line_upfront_payable,
+                           line_effective_cost, created_at
+                    FROM ultra_cart_items_legacy
+                    """
+                )
+                conn.execute("DROP TABLE ultra_cart_items_legacy")
+            conn.execute(
+                "CREATE INDEX IF NOT EXISTS idx_ultra_cart_items_cart ON ultra_cart_items(cart_id)"
+            )
+            conn.execute(
+                "CREATE INDEX IF NOT EXISTS idx_ultra_cart_items_product ON ultra_cart_items(product_id)"
+            )
+
+            # Check/add columns to price_history (legacy databases)
             cur_hist = conn.execute("PRAGMA table_info(price_history)")
             existing_hist_cols = {row["name"] for row in cur_hist.fetchall()}
             if existing_hist_cols:
@@ -406,7 +566,7 @@ def init_db() -> None:
                 if "timestamp" not in existing_hist_cols:
                     conn.execute("ALTER TABLE price_history ADD COLUMN timestamp TEXT")
 
-            # Check/add columns to price_alerts before executing schema
+            # Check/add columns to price_alerts (legacy databases)
             cur_alerts = conn.execute("PRAGMA table_info(price_alerts)")
             existing_alert_cols = {row["name"] for row in cur_alerts.fetchall()}
             if existing_alert_cols:
@@ -414,8 +574,6 @@ def init_db() -> None:
                     conn.execute("ALTER TABLE price_alerts ADD COLUMN session_id TEXT NOT NULL DEFAULT 'default'")
                 if "last_alerted_at" not in existing_alert_cols:
                     conn.execute("ALTER TABLE price_alerts ADD COLUMN last_alerted_at TEXT")
-
-            conn.executescript(SCHEMA)
 
             # Check/add tier column to users if migrating
             cur_users = conn.execute("PRAGMA table_info(users)")
@@ -672,10 +830,45 @@ def init_db() -> None:
 
             conn.commit()
 
+        except Exception:
+            try:
+                conn.rollback()
+            except Exception:
+                pass
+            raise
         finally:
             conn.close()
-    # Auto-purge stale mock/test URLs on every startup
-    purge_mock_urls()
+    # Auto-purge stale mock/test URLs on every startup (never aborts startup).
+    try:
+        purge_mock_urls()
+    except Exception as exc:
+        logger.warning("[DB] purge_mock_urls skipped at startup: %s", exc)
+
+
+def init_db() -> None:
+    """Create/migrate schema with retries on transient SQLite lock contention.
+
+    Safe to call repeatedly and concurrently: each attempt either commits the
+    full migration or rolls back, and only "locked"/"busy" OperationalErrors
+    are retried (5 attempts, 1.5s sleep).
+    """
+    last_exc: Optional[Exception] = None
+    for attempt in range(1, 6):
+        try:
+            _init_db_once()
+            return
+        except Exception as exc:
+            if not _is_lock_error(exc) or attempt == 5:
+                raise
+            last_exc = exc
+            logger.warning(
+                "[DB] init_db blocked by write lock (attempt %d/5); retrying in 1.5s: %s",
+                attempt,
+                exc,
+            )
+            time.sleep(1.5)
+    if last_exc is not None:
+        raise last_exc
 
 
 def get_scheduler_day(ts: str | datetime) -> str:
@@ -811,9 +1004,33 @@ def record_price_observation(
         conn = get_conn()
         try:
             if isinstance(observed_at, str):
+                obs_dt = datetime.fromisoformat(observed_at)
                 iso_ts = observed_at
             else:
+                obs_dt = observed_at
                 iso_ts = observed_at.isoformat()
+
+            # Deduplication: skip if latest row for (variant_key, store_id) has same price within obs_dedup_minutes
+            cur = conn.cursor()
+            cur.execute(
+                "SELECT price, observed_at FROM price_history WHERE variant_key = ? AND store_id = ? ORDER BY observed_at DESC LIMIT 1",
+                (variant_key, store_id),
+            )
+            latest = cur.fetchone()
+            if latest:
+                last_price = latest[0]
+                last_obs_str = latest[1]
+                if abs(last_price - price) < 0.01:
+                    try:
+                        from .config import settings
+                        last_dt = datetime.fromisoformat(last_obs_str)
+                        diff_sec = abs((obs_dt.replace(tzinfo=None) - last_dt.replace(tzinfo=None)).total_seconds())
+                        dedup_minutes = getattr(settings, "obs_dedup_minutes", 30)
+                        if diff_sec <= dedup_minutes * 60:
+                            return
+                    except Exception as e:
+                        logger.warning("Price deduplication check failed: %s", e)
+
             conn.execute(
                 """
                 INSERT INTO price_history (
@@ -1046,7 +1263,7 @@ def get_history(variant_key: str) -> List[sqlite3.Row]:
             conn.close()
 
 
-def cache_get(query_key: str, ttl: timedelta) -> Optional[str]:
+def cache_get_with_time(query_key: str, ttl: timedelta) -> tuple[Optional[str], Optional[datetime]]:
     with _lock:
         conn = get_conn()
         try:
@@ -1057,11 +1274,16 @@ def cache_get(query_key: str, ttl: timedelta) -> Optional[str]:
         finally:
             conn.close()
     if not row:
-        return None
+        return None, None
     cached_at = datetime.fromisoformat(row["cached_at"])
     if datetime.now(timezone.utc) - cached_at > ttl:
-        return None
-    return row["response_json"]
+        return None, None
+    return row["response_json"], cached_at
+
+
+def cache_get(query_key: str, ttl: timedelta) -> Optional[str]:
+    data, _ = cache_get_with_time(query_key, ttl)
+    return data
 
 
 def cache_get_stale(query_key: str) -> Optional[str]:
@@ -1390,6 +1612,112 @@ def get_latest_scheduler_run() -> Optional[sqlite3.Row]:
                 "SELECT * FROM scheduler_runs ORDER BY id DESC LIMIT 1"
             )
             return cur.fetchone()
+        finally:
+            conn.close()
+
+
+def touch_worker_heartbeat(
+    worker_id: str,
+    pid: int,
+    status: str,
+    started_at: Optional[str],
+    next_scan_at: Optional[str],
+    interval_minutes: int,
+    timezone: Optional[str],
+    last_heartbeat_at: Optional[str] = None,
+) -> None:
+    """Persist a worker heartbeat in the single worker-state row (id = 1).
+
+    `started_at` is only written on insert so a restart never resets the
+    original worker start time; `last_scan_*` columns are intentionally left
+    untouched here and are owned by the deal scan job instead.
+    """
+    from datetime import timezone as _dt_timezone
+    now_iso = datetime.now(_dt_timezone.utc).isoformat()
+    heartbeat_iso = last_heartbeat_at or now_iso
+    started_at = started_at or heartbeat_iso
+    with _lock:
+        conn = get_conn()
+        try:
+            conn.execute(
+                """
+                INSERT INTO scheduler_worker_state (
+                    id, worker_id, pid, status, started_at, last_heartbeat_at,
+                    next_scan_at, interval_minutes, timezone, updated_at
+                ) VALUES (1, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(id) DO UPDATE SET
+                    worker_id = excluded.worker_id,
+                    pid = excluded.pid,
+                    status = excluded.status,
+                    last_heartbeat_at = excluded.last_heartbeat_at,
+                    next_scan_at = excluded.next_scan_at,
+                    interval_minutes = excluded.interval_minutes,
+                    timezone = excluded.timezone,
+                    updated_at = excluded.updated_at
+                """,
+                (worker_id, pid, status, started_at, heartbeat_iso, next_scan_at, interval_minutes, timezone, now_iso),
+            )
+            conn.commit()
+        finally:
+            conn.close()
+
+
+def mark_worker_scanning(scan_started_at: str) -> None:
+    """Record that a scan cycle is starting on the worker state row.
+
+    Does NOT write `last_heartbeat_at`, so a scan triggered without an
+    actively-heartbeating worker (e.g. API-triggered scan) must not make the
+    API report an online worker.
+    """
+    now_iso = datetime.now(timezone.utc).isoformat()
+    with _lock:
+        conn = get_conn()
+        try:
+            cur = conn.execute(
+                "UPDATE scheduler_worker_state SET status = 'SCANNING', last_scan_started_at = ?, updated_at = ? WHERE id = 1",
+                (scan_started_at, now_iso),
+            )
+            if cur.rowcount == 0:
+                conn.execute(
+                    "INSERT INTO scheduler_worker_state (id, worker_id, status, started_at, last_scan_started_at, updated_at) VALUES (1, ?, 'SCANNING', ?, ?, ?)",
+                    ("scanner", scan_started_at, scan_started_at, now_iso),
+                )
+            conn.commit()
+        finally:
+            conn.close()
+
+
+def mark_worker_scan_complete(scan_completed_at: str, scan_status: str, next_scan_at: Optional[str]) -> None:
+    """Record that a scan cycle finished on the worker state row."""
+    now_iso = datetime.now(timezone.utc).isoformat()
+    with _lock:
+        conn = get_conn()
+        try:
+            cur = conn.execute(
+                "UPDATE scheduler_worker_state SET status = 'RUNNING', last_scan_completed_at = ?, last_scan_status = ?, next_scan_at = COALESCE(?, next_scan_at), updated_at = ? WHERE id = 1",
+                (scan_completed_at, scan_status, next_scan_at, now_iso),
+            )
+            if cur.rowcount == 0:
+                conn.execute(
+                    "INSERT INTO scheduler_worker_state (id, worker_id, status, last_scan_completed_at, last_scan_status, next_scan_at, updated_at) VALUES (1, ?, 'RUNNING', ?, ?, ?, ?)",
+                    ("scanner", scan_completed_at, scan_status, next_scan_at, now_iso),
+                )
+            conn.commit()
+        finally:
+            conn.close()
+
+
+def get_worker_state() -> Optional[dict]:
+    """Return the current worker state row (or None if no worker ever ran)."""
+    with _lock:
+        conn = get_conn()
+        try:
+            cur = conn.execute("SELECT * FROM scheduler_worker_state WHERE id = 1")
+            row = cur.fetchone()
+            return dict(row) if row else None
+        except sqlite3.OperationalError:
+            # Table not yet created (process never ran init_db). Treat as "no worker".
+            return None
         finally:
             conn.close()
 
@@ -2533,6 +2861,32 @@ def update_user_tier(user_id: str, tier: str) -> bool:
         conn = get_conn()
         try:
             cur = conn.execute("UPDATE users SET tier = ? WHERE user_id = ?", (clean_tier, user_id))
+            conn.commit()
+            return cur.rowcount > 0
+        finally:
+            conn.close()
+
+
+def delete_user(user_id: str) -> bool:
+    """Remove a user and all owned ULTRA/cart state (test/cleanup helper)."""
+    with _lock:
+        conn = get_conn()
+        try:
+            cart_ids = [
+                r["id"] for r in conn.execute(
+                    "SELECT id FROM ultra_carts WHERE user_id = ?", (user_id,)
+                )
+            ]
+            for cid in cart_ids:
+                conn.execute("DELETE FROM ultra_cart_items WHERE cart_id = ?", (cid,))
+            conn.execute("DELETE FROM ultra_carts WHERE user_id = ?", (user_id,))
+            conn.execute(
+                "DELETE FROM user_sessions WHERE user_id = ?", (user_id,)
+            )
+            conn.execute(
+                "DELETE FROM ultra_buyer_profiles WHERE user_id = ?", (user_id,)
+            )
+            cur = conn.execute("DELETE FROM users WHERE user_id = ?", (user_id,))
             conn.commit()
             return cur.rowcount > 0
         finally:

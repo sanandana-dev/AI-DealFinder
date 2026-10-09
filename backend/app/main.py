@@ -3,7 +3,9 @@ from __future__ import annotations
 import asyncio
 from datetime import datetime, timedelta, timezone
 import logging
-from typing import Dict, List, Optional
+import sqlite3
+import time
+from typing import Any, Dict, List, Optional
 import re
 
 from pathlib import Path
@@ -36,7 +38,16 @@ app = FastAPI(
 
 @app.on_event("startup")
 async def _startup():
-    db.init_db()
+    try:
+        db.init_db()
+    except sqlite3.OperationalError as exc:
+        msg = str(exc).lower()
+        if "locked" in msg or "busy" in msg:
+            logger.error(
+                "Database is locked. Stop other DealFinder processes "
+                "(Telegram bot, old uvicorn) and retry."
+            )
+        raise
     if not settings.admin_api_key:
         logger.warning(
             "[SECURITY] settings.admin_api_key is unset. Admin endpoints (/api/v1/admin/*) "
@@ -101,14 +112,31 @@ def check_search_rate_limit(request: Request):
         _search_request_timestamps[client_ip] = timestamps
 
 
-def require_admin_key(
+import hmac
+
+
+def require_admin(
     x_admin_key: Optional[str] = Header(None, alias="X-Admin-Key"),
 ):
     if not settings.admin_api_key:
-        return True
-    if not x_admin_key or x_admin_key != settings.admin_api_key:
-        raise HTTPException(status_code=403, detail="Forbidden: Invalid or missing admin API key")
+        raise HTTPException(
+            status_code=503,
+            detail="Admin disabled: ADMIN_API_KEY is not configured",
+        )
+    if not x_admin_key:
+        raise HTTPException(
+            status_code=401,
+            detail="Unauthorized: Missing X-Admin-Key header",
+        )
+    if not hmac.compare_digest(x_admin_key, settings.admin_api_key):
+        raise HTTPException(
+            status_code=403,
+            detail="Forbidden: Invalid admin key",
+        )
     return True
+
+
+require_admin_key = require_admin
 
 
 app.add_middleware(
@@ -138,6 +166,12 @@ from .ai.api import ai_api_router, admin_ai_router
 from .ai.gateway import GatewayServiceUnavailable
 app.include_router(ai_api_router)
 app.include_router(admin_ai_router)
+
+# ULTRA Buyer Intelligence Engine pipeline (gated endpoints + 403 contract)
+from .ultra.gating import register_ultra_handlers
+from .ultra.router import router as ultra_router
+register_ultra_handlers(app)
+app.include_router(ultra_router)
 
 
 @app.exception_handler(GatewayServiceUnavailable)
@@ -341,7 +375,58 @@ async def search(
 # ---------------------------------------------------------------------------
 # Ask DealFinder — Natural-Language AI Shopping Assistant
 # ---------------------------------------------------------------------------
-from .services.ask_dealfinder import ask_dealfinder as _ask_service, AskDealFinderRequest, AskDealFinderResponse
+from .services.ask_dealfinder import (
+    ask_dealfinder as _ask_service,
+    execute_ask_action as _ask_action_service,
+    AskDealFinderRequest,
+    AskDealFinderResponse,
+    AskActionRequest,
+    AskActionResponse,
+)
+
+# ULTRA enrichment helpers (never break the ask response if they fail)
+from .ultra import service as _ultra_service
+from .ultra import store as _ultra_store
+
+
+def _attach_ultra_intelligence(
+    response: Any, current_user: dict
+) -> Any:
+    """Server-side enrichment of Ask DealFinder responses for ULTRA buyers.
+
+    Adds verified spec/cost/policy intelligence for the top recommendation
+    and the buyer-profile ordering signal. Best-effort: any failure leaves the
+    normal response untouched.
+    """
+    plan = get_user_plan(current_user)
+    if plan != PLAN_ULTRA:
+        return response
+    try:
+        products = getattr(response, "products", None) or []
+        if not products:
+            return response
+        top = products[0]
+        ref = top.variant_key or top.id
+        profile = _ultra_store.get_profile(current_user.get("user_id"))
+        intelligence = _ultra_service.build_product_intelligence(
+            ref, requirements=None, profile=profile
+        )
+        if intelligence.get("error"):
+            return response
+        intelligence["source_product"] = {
+            "id": top.id,
+            "name": top.name,
+            "price": top.price,
+            "store": top.store,
+        }
+        try:
+            response.ultra_intelligence = intelligence
+        except Exception:
+            pass
+    except Exception:
+        pass
+    return response
+
 
 @app.post("/api/v1/ask", response_model=AskDealFinderResponse)
 @app.post("/api/ask", response_model=AskDealFinderResponse)
@@ -359,7 +444,30 @@ async def ask_endpoint(
     query = req.get_query()
     if len(query) < 2:
         raise HTTPException(status_code=400, detail="Query must be at least 2 characters long")
-    return await _ask_service(query=query, session_id=req.get_session_id())
+    profile = None
+    if get_user_plan(current_user) == PLAN_ULTRA:
+        profile = _ultra_store.get_profile(current_user.get("user_id"))
+    response = await _ask_service(
+        query=query, session_id=req.get_session_id(), buyer_profile=profile
+    )
+    return _attach_ultra_intelligence(response, current_user)
+
+
+@app.post("/api/v1/ask/action", response_model=AskActionResponse)
+@app.post("/api/ask/action", response_model=AskActionResponse)
+@app.post("/api/v1/ask-dealfinder/action", response_model=AskActionResponse)
+@app.post("/api/ask-dealfinder/action", response_model=AskActionResponse)
+async def ask_action_endpoint(
+    req: AskActionRequest,
+    current_user: dict = Depends(require_feature("ai_assistant")),
+):
+    """
+    Execute structured Ask DealFinder button actions (e.g., FIND_CHEAPER, COMPARE_TOP_2, etc.).
+    Preserves active shopping session context and executes grounded decision logic.
+    """
+    if not req.action:
+        raise HTTPException(status_code=400, detail="Action must be specified")
+    return await _ask_action_service(req)
 
 
 @app.get("/api/v1/ask", response_model=AskDealFinderResponse)
@@ -374,7 +482,13 @@ async def ask_endpoint_get(
 ):
     """GET convenience interface for Ask DealFinder."""
     effective_session_id = session_id or conversation_id
-    return await _ask_service(query=q.strip(), session_id=effective_session_id)
+    profile = None
+    if get_user_plan(current_user) == PLAN_ULTRA:
+        profile = _ultra_store.get_profile(current_user.get("user_id"))
+    response = await _ask_service(
+        query=q.strip(), session_id=effective_session_id, buyer_profile=profile
+    )
+    return _attach_ultra_intelligence(response, current_user)
 
 
 @app.get("/api/v1/check", response_model=SearchResponse)
@@ -486,6 +600,9 @@ class CompareRequest(BaseModel):
     variant_keys: List[str] = []
     items: Optional[List[Dict[str, Any]]] = None
     products: Optional[List[Dict[str, Any]]] = None
+
+
+CompareRequest.model_rebuild()
 
 
 @app.post("/api/v1/compare")
@@ -817,11 +934,45 @@ def get_product(variant_key: str):
 def get_offers(variant_key: str):
     result = _last_results_index.get(variant_key)
     if result:
-        return {"variant_key": variant_key, "offers": result.all_offers}
+        flat_offers = []
+        for so in result.all_offers:
+            o = so.offer if hasattr(so, "offer") else so
+            avail = o.availability.value if hasattr(o.availability, "value") else str(o.availability)
+            p = getattr(o, "final_price", getattr(o, "price", getattr(o, "current_price", 0.0)))
+            flat_offers.append({
+                "store_id": o.store_id,
+                "store_name": o.store_name,
+                "url": o.url,
+                "affiliate_url": getattr(o, "affiliate_url", None),
+                "current_price": p,
+                "mrp": o.mrp,
+                "availability": avail,
+                "seller_name": o.seller_name,
+                "seller_rating": o.seller_rating,
+            })
+        return {"variant_key": variant_key, "offers": flat_offers}
     prod = db.get_product_by_id(variant_key) or db.get_product_by_variant_key(variant_key)
     if prod:
         offers = db.get_offers_by_product(prod["product_id"])
-        return {"variant_key": variant_key, "offers": [dict(o) for o in offers]}
+        flat_offers = []
+        for o in offers:
+            d = dict(o)
+            avail = d.get("availability")
+            if hasattr(avail, "value"):
+                avail = avail.value
+            p = d.get("current_price") if d.get("current_price") is not None else d.get("price", 0.0)
+            flat_offers.append({
+                "store_id": d.get("store_id"),
+                "store_name": d.get("store_name"),
+                "url": d.get("url"),
+                "affiliate_url": d.get("affiliate_url"),
+                "current_price": p,
+                "mrp": d.get("mrp"),
+                "availability": avail,
+                "seller_name": d.get("seller_name"),
+                "seller_rating": d.get("seller_rating"),
+            })
+        return {"variant_key": variant_key, "offers": flat_offers}
     raise HTTPException(status_code=404, detail="Unknown variant_key, or it wasn't part of a recent search.")
 
 
@@ -1083,6 +1234,10 @@ def get_category_detail(slug: str):
     }
 
 
+_category_deals_cache: Dict[str, tuple[float, dict]] = {}
+CATEGORY_DEALS_CACHE_TTL = 30.0  # seconds cache for category queries
+
+
 @app.get("/api/v1/categories/{slug}/deals")
 @app.get("/api/categories/{slug}/deals")
 def category_deals(
@@ -1091,16 +1246,39 @@ def category_deals(
     page: int = Query(1, ge=1),
     per_page: int = Query(20, ge=1, le=100),
 ):
-    rows = db.get_deals_paginated(page, per_page, primary_category=slug, subcategory=subcategory)
-    total = db.count_deals(primary_category=slug, subcategory=subcategory)
-    return {
-        "category": slug,
-        "subcategory": subcategory,
-        "deals": [db.format_deal_row(r) for r in rows],
-        "total": total,
-        "page": page,
-        "per_page": per_page,
-    }
+    cache_key = f"{slug}:{subcategory or ''}:{page}:{per_page}"
+    now = time.time()
+    cached = _category_deals_cache.get(cache_key)
+    if cached and (now - cached[0]) < CATEGORY_DEALS_CACHE_TTL:
+        return cached[1]
+
+    try:
+        rows = db.get_deals_paginated(page, per_page, primary_category=slug, subcategory=subcategory)
+        total = db.count_deals(primary_category=slug, subcategory=subcategory)
+        result = {
+            "category": slug,
+            "subcategory": subcategory,
+            "deals": [db.format_deal_row(r) for r in rows],
+            "total": total,
+            "page": page,
+            "per_page": per_page,
+        }
+        _category_deals_cache[cache_key] = (now, result)
+        return result
+    except Exception as exc:
+        logger.error("[Category Deals] Error querying category %s deals: %s", slug, exc)
+        if cached:
+            logger.info("[Category Deals] Serving stale cached deals for %s due to error", slug)
+            return cached[1]
+        return {
+            "category": slug,
+            "subcategory": subcategory,
+            "deals": [],
+            "total": 0,
+            "page": page,
+            "per_page": per_page,
+            "error": "Temporarily unable to query deals database",
+        }
 
 
 # ==========================================
@@ -1230,12 +1408,6 @@ def purge_mock_data():
     }
 
 
-@app.get("/api/v1/admin/purge-mock-data", dependencies=[Depends(require_admin_key)], deprecated=True)
-def purge_mock_data_legacy():
-    """Deprecated: Use POST /api/v1/admin/purge-mock-data instead."""
-    res = purge_mock_data()
-    res["warning"] = "GET /api/v1/admin/purge-mock-data is deprecated; please migrate to POST."
-    return res
 
 
 @app.get("/api/v1/admin/image-stats", dependencies=[Depends(require_admin_key)])

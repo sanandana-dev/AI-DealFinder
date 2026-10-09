@@ -28,6 +28,7 @@ class StoreStatus(str, Enum):
     NO_RESULTS = "NO_RESULTS"
     TIMEOUT = "TIMEOUT"
     NETWORK_ERROR = "NETWORK_ERROR"
+    DISALLOWED = "DISALLOWED"
 
 
 class Availability(str, Enum):
@@ -66,6 +67,7 @@ class RawOffer(BaseModel):
     availability: Availability = Availability.UNKNOWN
     seller_name: Optional[str] = None
     seller_rating: Optional[float] = None
+    rating: Optional[float] = None
     product_rating: Optional[float] = None
     review_count: Optional[int] = None
 
@@ -148,6 +150,7 @@ class NormalizedOffer(BaseModel):
     availability: Availability
     seller_name: Optional[str] = None
     seller_rating: Optional[float] = None
+    rating: Optional[float] = None
     product_rating: Optional[float] = None
     review_count: Optional[int] = None
 
@@ -329,6 +332,13 @@ class ParsedIntent(BaseModel):
             str(self.color or "none").lower(),
             str(self.material or "none").lower(),
             str(self.network or "none").lower(),
+            str(self.ram_min_gb) if self.ram_min_gb is not None else "none",
+            str(self.storage_min_gb) if self.storage_min_gb is not None else "none",
+            str(self.storage_type or "none").lower(),
+            ";".join(
+                f"{k}={str(v).lower()}"
+                for k, v in sorted((self.required_specs or {}).items())
+            ) or "none",
             str(self.clean_query or self.raw_query or "").lower().strip(),
         ]
         return "search_intent:" + hashlib.sha256(":".join(parts).encode()).hexdigest()[:24]
@@ -492,6 +502,19 @@ class SchedulerStatus(BaseModel):
     failures: int = 0
     pro_interval_minutes: int = 30
     free_interval_hours: int = 24
+
+    # Dedicated-worker heartbeat observability
+    worker_online: bool = False
+    status: str = "offline"  # "online" | "offline" | "scanning"
+    worker_id: Optional[str] = None
+    worker_pid: Optional[int] = None
+    last_heartbeat_at: Optional[str] = None
+    started_at: Optional[str] = None
+    last_scan_started_at: Optional[str] = None
+    last_scan_completed_at: Optional[str] = None
+    last_scan_status: Optional[str] = None
+    next_scan_at: Optional[str] = None
+    timezone: str = "Asia/Kolkata"
 
 
 class PricePrediction(BaseModel):

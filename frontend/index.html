@@ -10,8 +10,10 @@
   <link rel="stylesheet" href="style.css" />
 
   <!-- Deferred Application Logic -->
+  <script src="js/render.js" type="module"></script>
   <script src="app.js" defer></script>
   <script src="investigate.js" defer></script>
+  <script src="ultra.js" defer></script>
 </head>
 <body>
 
@@ -141,7 +143,7 @@
             <h2 class="section-title">Shop by Category</h2>
             <p style="font-size: 13px; color: var(--text-muted); margin-top: 4px;">Explore genuine deals categorized across top shopping domains</p>
           </div>
-          <a href="#section-categories" class="section-link">View All Categories →</a>
+          <a href="#section-categories" class="section-link" onclick="showDashboardView('section-categories');">View All Categories →</a>
         </div>
 
         <div class="category-grid">
@@ -888,138 +890,227 @@
       <!-- Results Container (Visible after fetch) -->
       <div id="ask-results-container" style="display: none;">
         
-        <!-- Extracted Requirements Card -->
-        <div id="ask-requirements-box" class="ask-req-box">
-          <h3 class="ask-req-title">📋 Extracted Requirements</h3>
-          <div id="ask-requirements-pills" class="ask-req-pills"></div>
+        <!-- 🎯 YOUR BUYING GOAL PANEL (Section 3) -->
+        <div id="ask-user-goal-panel" class="ask-goal-panel" style="display: none;">
+          <div class="ask-goal-header">
+            <div class="ask-goal-title">
+              <span class="ask-goal-icon">🎯</span>
+              <span>YOUR BUYING GOAL</span>
+            </div>
+            <span id="ask-goal-category-badge" class="ask-meta-pill pill-purple">Audio</span>
+          </div>
+          <div class="ask-goal-grid">
+            <div class="ask-goal-item">
+              <span class="ask-goal-label">Product:</span>
+              <span id="ask-goal-product" class="ask-goal-value">Wireless microphone</span>
+            </div>
+            <div class="ask-goal-item">
+              <span class="ask-goal-label">Main use:</span>
+              <span id="ask-goal-use" class="ask-goal-value">Instagram Reels + video creation</span>
+            </div>
+            <div class="ask-goal-item">
+              <span class="ask-goal-label">Budget:</span>
+              <span id="ask-goal-budget" class="ask-goal-value">Not specified</span>
+            </div>
+          </div>
+          <div class="ask-goal-factors">
+            <span class="ask-goal-label" style="display: block; margin-bottom: 6px; font-weight: 700; color: #475569;">Important factors:</span>
+            <div id="ask-goal-priorities" class="ask-goal-chips"></div>
+          </div>
+          <div id="ask-goal-constraints-wrap" style="display: none; margin-top: 10px;">
+            <span class="ask-goal-label" style="display: block; margin-bottom: 4px; font-weight: 700; color: #475569;">Verified constraints:</span>
+            <div id="ask-goal-constraints" class="ask-goal-chips"></div>
+          </div>
         </div>
 
-        <!-- AI Analysis Section -->
+        <!-- 🏆 WINNER ARCHETYPES (Section 4) -->
+        <div id="ask-winner-archetypes-panel" class="ask-archetypes-container" style="display: none;">
+          <div class="ask-archetypes-header">
+            <h3 class="ask-archetypes-title">⚡ Evaluated Winner Archetypes</h3>
+            <p class="ask-archetypes-sub">Distinct picks based on verified requirement fit, price floor, authentic discount, and performance.</p>
+          </div>
+          <div id="ask-winner-archetypes-grid" class="ask-archetypes-grid">
+            <!-- Dynamic winner archetype cards -->
+          </div>
+        </div>
+
+        <!-- AI Decision Engine Panel -->
         <div id="ask-ai-section" class="ask-ai-panel">
           <div class="ask-ai-header">
             <div style="display: flex; align-items: center; gap: 8px;">
               <span style="font-size: 20px;">🧠</span>
-              <h3 class="ask-ai-title">DealFinder AI Analysis & Trade-Offs</h3>
+              <h3 class="ask-ai-title">DealFinder Shopping Decision Engine</h3>
             </div>
-            <span id="ask-ai-provider-pill" class="ai-provider-pill">AI Shopping Assistant</span>
+            <span id="ask-ai-provider-pill" class="ai-provider-pill">Decision Engine</span>
           </div>
 
           <div id="ask-ai-summary" class="ask-ai-summary-text"></div>
 
           <!-- Best Match Callout Box -->
-          <!-- Best Match Callout Box -->
           <div id="ask-best-match-box" class="ask-best-match-banner">
             <div class="best-match-icon">🏆</div>
             <div style="flex: 1; min-width: 0;">
               <div style="display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px;">
-                <div class="best-match-label">BEST MATCH FOR YOUR REQUIREMENTS</div>
+                <div class="best-match-label">BEST FOR YOU</div>
                 <span id="ask-recommendation-pill" class="ask-meta-pill pill-green" style="font-weight: 700; font-size: 11px;">BUY NOW</span>
               </div>
               <div id="ask-best-match-title" class="best-match-title">Product Name</div>
               <div id="ask-best-match-meta" style="display: flex; gap: 8px; flex-wrap: wrap; margin-top: 6px;"></div>
               <div id="ask-best-match-specs" style="display: flex; gap: 6px; flex-wrap: wrap; margin-top: 10px;"></div>
+              
               <!-- Multi-factor Ranking Scores -->
               <div id="ask-best-match-scores" style="display: flex; gap: 8px; flex-wrap: wrap; margin-top: 10px;"></div>
-              <!-- Feature-level matching -->
-              <div id="ask-best-match-features" style="display: flex; gap: 6px; flex-wrap: wrap; margin-top: 8px;"></div>
-              <p id="ask-best-match-why" style="font-size: 13px; color: var(--text-secondary); margin-top: 10px; margin-bottom: 0; line-height: 1.5;"></p>
-              <div id="ask-best-match-why-not-cheapest" style="display: none; margin-top: 8px; padding: 8px 12px; background: rgba(59, 130, 246, 0.08); border-left: 3px solid #3b82f6; border-radius: 4px; font-size: 12px; color: var(--text-primary); line-height: 1.4;"></div>
+
+              <!-- 📋 WHY THIS FITS YOU (Section 5 & 6) -->
+              <div id="ask-why-fits-you-box" class="ask-why-fits-panel" style="margin-top: 14px;">
+                <div class="why-fits-header">
+                  <span style="font-size: 15px;">🔍</span>
+                  <strong style="font-size: 13px; color: #1e293b; letter-spacing: 0.3px;">WHY THIS FITS YOU</strong>
+                  <span id="ask-fit-score-badge" class="ask-meta-pill pill-purple" style="margin-left: auto; font-size: 11px;">Requirement Match: 82/100</span>
+                </div>
+                <div id="ask-fit-checks-list" class="why-fits-checks" style="margin-top: 8px;"></div>
+                <div id="ask-main-limitation-callout" class="why-fits-limitation" style="display: none; margin-top: 8px;"></div>
+              </div>
+
+              <!-- Why Not The Cheapest Callout -->
+              <div id="ask-best-match-why-not-cheapest" style="display: none; margin-top: 10px; padding: 10px 14px; background: rgba(59, 130, 246, 0.08); border-left: 3px solid #3b82f6; border-radius: 6px; font-size: 12.5px; color: var(--text-primary); line-height: 1.5;"></div>
             </div>
           </div>
 
-          <!-- 🧠 WHY I RECOMMENDED THIS Section -->
-          <div id="ask-why-recommended-box" style="display: none; margin-bottom: 20px; padding: 16px 20px; background: #f0fdf4; border: 1.5px solid #86efac; border-radius: 12px;">
-            <div style="font-weight: 800; font-size: 13px; text-transform: uppercase; letter-spacing: 0.5px; color: #166534; display: flex; align-items: center; gap: 8px;">
-              <span>🧠</span> Why I Recommended This
+          <!-- 🕵️ DEAL TRUTH SCANNER (Section 8 & 9) -->
+          <div id="ask-deal-truth-panel" class="ask-deal-truth-card" style="margin-bottom: 20px;">
+            <div class="deal-truth-header">
+              <div style="display: flex; align-items: center; gap: 8px;">
+                <span style="font-size: 18px;">🕵️</span>
+                <span style="font-weight: 800; font-size: 13px; text-transform: uppercase; letter-spacing: 0.5px; color: #1e293b;">Deal Truth Scanner</span>
+              </div>
+              <span id="ask-deal-truth-status-pill" class="ask-meta-pill">INSUFFICIENT DATA</span>
             </div>
-            <p id="ask-why-recommended-text" style="font-size: 13.5px; color: #1e293b; margin: 8px 0 0 0; line-height: 1.6;"></p>
+            <div class="deal-truth-stats-grid">
+              <div class="deal-truth-stat">
+                <div class="dt-stat-label">Current Verified Price</div>
+                <div id="ask-dt-current-price" class="dt-stat-val val-price">₹0</div>
+              </div>
+              <div class="deal-truth-stat">
+                <div class="dt-stat-label">Listed Price / MRP</div>
+                <div id="ask-dt-listed-price" class="dt-stat-val">N/A</div>
+              </div>
+              <div class="deal-truth-stat">
+                <div class="dt-stat-label">Displayed Discount</div>
+                <div id="ask-dt-discount" class="dt-stat-val val-disc">0%</div>
+              </div>
+              <div class="deal-truth-stat">
+                <div class="dt-stat-label">Deal Confidence</div>
+                <div id="ask-dt-confidence" class="dt-stat-val val-conf">50/100</div>
+              </div>
+            </div>
+            <div id="ask-deal-truth-warning" class="deal-truth-alert" style="display: none;"></div>
+            <p id="ask-deal-truth-explanation" class="deal-truth-expl"></p>
           </div>
 
-          <!-- ✅ WHAT YOU GET / ⚠️ WHAT YOU SACRIFICE Section -->
-          <div id="ask-tradeoffs-container" style="display: none; margin-bottom: 20px;">
+          <!-- ⚖️ TRADE-OFFS (Section 7) -->
+          <div id="ask-tradeoffs-container" class="ask-tradeoffs-panel" style="margin-bottom: 20px;">
+            <div class="tradeoffs-header" style="font-weight: 800; font-size: 13px; text-transform: uppercase; letter-spacing: 0.5px; color: #1e293b; display: flex; align-items: center; gap: 8px; margin-bottom: 12px;">
+              <span>⚖️</span> Trade-Off Analysis
+            </div>
             <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: 14px;">
               <div class="guidance-card guidance-buy" style="border-radius: 12px;">
                 <div class="guidance-card-header" style="color: #16a34a; font-weight: 800; display: flex; align-items: center; gap: 6px;">
-                  <span>✅</span> What You Get
+                  <span>✓</span> What You Gain
                 </div>
                 <ul id="ask-what-you-get-list" class="guidance-list" style="margin-top: 8px;"></ul>
               </div>
               <div class="guidance-card guidance-wait" style="border-radius: 12px;">
                 <div class="guidance-card-header" style="color: #dc2626; font-weight: 800; display: flex; align-items: center; gap: 6px;">
-                  <span>⚠️</span> What You Sacrifice
+                  <span>✗</span> What You Give Up
                 </div>
                 <ul id="ask-what-you-sacrifice-list" class="guidance-list" style="margin-top: 8px;"></ul>
               </div>
             </div>
+            <div id="ask-tradeoff-decision-box" style="margin-top: 12px; padding: 10px 14px; background: #f8fafc; border: 1px solid #e2e8f0; border-radius: 8px; font-size: 13px; color: #334155; line-height: 1.5;"></div>
           </div>
 
-          <!-- 💰 BUDGET CHECK Section -->
-          <div id="ask-budget-check-box" style="display: none; margin-bottom: 20px; padding: 14px 18px; background: #eff6ff; border: 1.5px solid #93c5fd; border-radius: 12px;">
-            <div style="font-weight: 800; font-size: 13px; text-transform: uppercase; letter-spacing: 0.5px; color: #1e40af; display: flex; align-items: center; gap: 8px;">
-              <span>💰</span> Budget Check & Financial Headroom
-            </div>
-            <p id="ask-budget-check-text" style="font-size: 13px; color: #1e293b; margin: 6px 0 0 0; line-height: 1.5;"></p>
-          </div>
-
-          <!-- 🎯 DEALFINDER'S PERSONALIZED RECOMMENDATION Section -->
-          <div id="ask-personalized-decision-box" style="display: none; margin-bottom: 24px; padding: 18px 22px; background: #ffffff; border: 2px solid #6366f1; border-radius: 14px; box-shadow: 0 4px 16px rgba(99, 102, 241, 0.08);">
-            <div style="display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px;">
-              <div style="font-size: 14px; font-weight: 800; color: #1e1b4b; display: flex; align-items: center; gap: 8px;">
-                <span>🎯</span> DealFinder's Personalized Recommendation
+          <!-- 🎯 DEAL DECISION METER (Section 10) -->
+          <div id="ask-decision-meter-panel" class="ask-decision-meter-card" style="margin-bottom: 20px;">
+            <div class="decision-meter-header">
+              <div style="display: flex; align-items: center; gap: 8px;">
+                <span style="font-size: 18px;">🎯</span>
+                <span style="font-weight: 800; font-size: 13px; text-transform: uppercase; letter-spacing: 0.5px; color: #1e1b4b;">Deal Decision</span>
               </div>
-              <span id="ask-decision-badge" class="ask-meta-pill pill-purple" style="font-weight: 800; font-size: 12px; padding: 4px 12px;">BUY NOW (85% Confidence)</span>
+              <span id="ask-final-verdict-pill" class="ask-meta-pill pill-green" style="font-size: 12px; font-weight: 800; padding: 5px 12px;">🟢 BUY NOW</span>
             </div>
-            <div id="ask-decision-why" style="margin-top: 12px; font-size: 13.5px; color: #334155; line-height: 1.6;"></div>
-            <div id="ask-decision-meta" style="margin-top: 10px; font-size: 12px; display: flex; gap: 16px; flex-wrap: wrap; color: #64748b; border-top: 1px solid #f1f5f9; padding-top: 10px;"></div>
-          </div>
-
-          <!-- Buy Now vs Wait Guideline Cards -->
-          <div class="ask-guidance-grid">
-            <div class="guidance-card guidance-buy">
-              <div class="guidance-card-header">⚡ Buy Now</div>
-              <ul id="ask-buy-now-list" class="guidance-list"></ul>
-            </div>
-            <div class="guidance-card guidance-wait">
-              <div class="guidance-card-header">⏳ Consider Waiting</div>
-              <ul id="ask-wait-list" class="guidance-list"></ul>
-            </div>
-          </div>
-
-          <!-- Deal Analysis & Price Verification Card -->
-          <div id="ask-deal-analysis-box" style="margin-bottom: 24px; padding: 18px 20px; border-radius: var(--radius-lg); background: var(--bg-card, #ffffff); border: 1px solid var(--border-color, #e2e8f0);">
-            <div style="display: flex; align-items: center; justify-content: space-between; margin-bottom: 12px; flex-wrap: wrap; gap: 8px;">
-              <div style="font-size: 13px; font-weight: 800; text-transform: uppercase; letter-spacing: 0.5px; color: var(--text-primary); display: flex; align-items: center; gap: 6px;">
-                <span>📊</span> Deal Intelligence & Price Verification
+            <div class="decision-meter-scores-grid">
+              <div class="dm-meter-item">
+                <div class="dm-meter-top"><span>Product Fit</span><span id="ask-meter-fit-val">82/100</span></div>
+                <div class="dm-bar-track"><div id="ask-meter-fit-bar" class="dm-bar-fill fill-indigo" style="width: 82%;"></div></div>
               </div>
-              <span id="ask-deal-score-badge" class="ask-meta-pill pill-purple" style="font-size: 11px;">Score: 80/100</span>
-            </div>
-            <div id="ask-deal-analysis-stats" style="display: grid; grid-template-columns: repeat(auto-fit, minmax(130px, 1fr)); gap: 10px; margin-bottom: 12px;">
-              <div style="background: rgba(0,0,0,0.03); padding: 10px; border-radius: 6px; border: 1px solid rgba(0,0,0,0.05);">
-                <div style="font-size: 11px; color: var(--text-muted);">Current Live Price</div>
-                <div id="ask-deal-current-price" style="font-size: 16px; font-weight: 800; color: #15803d; margin-top: 2px;">₹0</div>
+              <div class="dm-meter-item">
+                <div class="dm-meter-top"><span>Deal Quality</span><span id="ask-meter-deal-val">61/100</span></div>
+                <div class="dm-bar-track"><div id="ask-meter-deal-bar" class="dm-bar-fill fill-green" style="width: 61%;"></div></div>
               </div>
-              <div style="background: rgba(0,0,0,0.03); padding: 10px; border-radius: 6px; border: 1px solid rgba(0,0,0,0.05);">
-                <div style="font-size: 11px; color: var(--text-muted);">Historical / MRP</div>
-                <div id="ask-deal-historical-price" style="font-size: 13px; font-weight: 600; color: var(--text-secondary); margin-top: 2px;">N/A</div>
+              <div class="dm-meter-item">
+                <div class="dm-meter-top"><span>Value Score</span><span id="ask-meter-val-val">74/100</span></div>
+                <div class="dm-bar-track"><div id="ask-meter-val-bar" class="dm-bar-fill fill-blue" style="width: 74%;"></div></div>
               </div>
-              <div style="background: rgba(0,0,0,0.03); padding: 10px; border-radius: 6px; border: 1px solid rgba(0,0,0,0.05);">
-                <div style="font-size: 11px; color: var(--text-muted);">Verified Discount</div>
-                <div id="ask-deal-discount" style="font-size: 16px; font-weight: 800; color: #2563eb; margin-top: 2px;">0%</div>
+              <div class="dm-meter-item">
+                <div class="dm-meter-top"><span>Data Confidence</span><span id="ask-meter-conf-val">68/100</span></div>
+                <div class="dm-bar-track"><div id="ask-meter-conf-bar" class="dm-bar-fill fill-amber" style="width: 68%;"></div></div>
               </div>
             </div>
-            <p id="ask-deal-explanation" style="font-size: 13px; color: var(--text-secondary); margin: 0; line-height: 1.5;"></p>
+            <div class="decision-meter-verdict-box" style="margin-top: 12px; padding: 10px 14px; background: #f8fafc; border-radius: 8px; border: 1px solid #e2e8f0;">
+              <div style="font-size: 11px; font-weight: 800; text-transform: uppercase; color: #64748b; margin-bottom: 4px;">FINAL VERDICT RATIONALE</div>
+              <p id="ask-decision-meter-why" style="font-size: 13.5px; color: #1e293b; margin: 0; line-height: 1.5;"></p>
+            </div>
           </div>
 
-          <!-- Tradeoffs / Warnings -->
-          <div id="ask-warnings-container" class="ask-warnings-box" style="display: none;">
-            <div class="warnings-header">⚠️ Things to Keep in Mind:</div>
-            <ul id="ask-warnings-list" class="warnings-list"></ul>
+          <!-- 🛡️ BUYER GUARDIAN (Section 11) -->
+          <div id="ask-buyer-guardian-panel" class="ask-guardian-card" style="margin-bottom: 20px;">
+            <div class="guardian-header">
+              <div style="display: flex; align-items: center; gap: 8px;">
+                <span style="font-size: 18px;">🛡️</span>
+                <span style="font-weight: 800; font-size: 13px; text-transform: uppercase; letter-spacing: 0.5px; color: #1e293b;">Before You Buy</span>
+              </div>
+              <span id="ask-guardian-confidence-pill" class="ask-meta-pill pill-purple">Buying Confidence: 72/100</span>
+            </div>
+            <div id="ask-guardian-checklist" class="guardian-checklist-grid" style="margin-top: 10px;"></div>
           </div>
 
-          <!-- Deep Reasoning -->
-          <div class="ask-reasoning-box">
-            <div class="reasoning-header">💡 Detailed Buying Rationale:</div>
-            <p id="ask-reasoning-text" class="reasoning-text"></p>
+          <!-- 🔍 RECOMMENDATION CHALLENGE (Section 12) -->
+          <div id="ask-recommendation-challenge-panel" class="ask-challenge-card" style="margin-bottom: 20px;">
+            <div class="challenge-header" style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 8px;">
+              <div style="display: flex; align-items: center; gap: 8px;">
+                <span style="font-size: 18px;">🔍</span>
+                <span style="font-weight: 800; font-size: 13px; text-transform: uppercase; letter-spacing: 0.5px; color: #1e293b;">Recommendation Challenge</span>
+              </div>
+              <button type="button" class="btn-ghost-nav" style="font-size: 11.5px; padding: 4px 10px;" onclick="executeQuickAskAction('Challenge Recommendation', this)">⚡ Challenge Recommendation</button>
+            </div>
+            <div id="ask-challenge-content" class="challenge-content-body" style="margin-top: 10px;"></div>
+          </div>
+
+          <!-- 💰 BUDGET OPTIMIZER (Section 13) -->
+          <div id="ask-budget-optimizer-panel" class="ask-budget-opt-card" style="display: none; margin-bottom: 20px;">
+            <div class="budget-opt-header" style="font-weight: 800; font-size: 13px; text-transform: uppercase; letter-spacing: 0.5px; color: #1e293b; display: flex; align-items: center; gap: 8px; margin-bottom: 10px;">
+              <span>💰</span> Budget Optimizer
+            </div>
+            <div id="ask-budget-tiers-grid" class="budget-tiers-grid"></div>
+            <div id="ask-budget-question-box" class="budget-question-box" style="margin-top: 10px;"></div>
+          </div>
+
+        </div>
+
+        <!-- SMART ACTIONS BAR (Section 14 & 15) -->
+        <div class="ask-quick-actions-bar">
+          <div class="quick-actions-label">⚡ Smart Actions:</div>
+          <div class="quick-actions-scroll">
+            <button type="button" class="quick-action-pill" onclick="executeQuickAskAction('Find Cheaper', this)">💰 Find Cheaper</button>
+            <button type="button" class="quick-action-pill" onclick="executeQuickAskAction('Find Better', this)">🚀 Find Better</button>
+            <button type="button" class="quick-action-pill" onclick="executeQuickAskAction('Compare Top 2', this)">⚖️ Compare Top 2</button>
+            <button type="button" class="quick-action-pill" onclick="executeQuickAskAction('Why This One?', this)">🧠 Why This One?</button>
+            <button type="button" class="quick-action-pill" onclick="executeQuickAskAction('Challenge Recommendation', this)">🔍 Challenge Recommendation</button>
+            <button type="button" class="quick-action-pill" onclick="executeQuickAskAction('Check Deal', this)">🕵️ Check Deal</button>
+            <button type="button" class="quick-action-pill" onclick="executeQuickAskAction('What If I Spend More?', this)">📈 What If I Spend More?</button>
+            <button type="button" class="quick-action-pill" onclick="executeQuickAskAction('What If I Spend Less?', this)">📉 What If I Spend Less?</button>
+            <button type="button" class="quick-action-pill" onclick="executeQuickAskAction('Show Alternatives', this)">🔄 Show Alternatives</button>
           </div>
         </div>
 

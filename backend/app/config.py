@@ -38,6 +38,8 @@ class Settings(BaseSettings):
 
     # --- Scraping behaviour ---
     scrape_timeout_seconds: float = 10.0
+    adapter_timeout_seconds: float = 12.0
+    scraper_user_agent: str = "DealFinderBot/1.0 (+https://dealfinder.local/bot; contact@dealfinder.local)"
     interactive_scraper_timeout_seconds: float = 9.0  # 8-10s per-retailer grace window for interactive search
     adapter_search_timeout_seconds: float = 12.0
     scrape_min_delay_seconds: float = 0.5
@@ -45,6 +47,27 @@ class Settings(BaseSettings):
     scrape_cache_ttl_hours: float = 1.0  # fallback general TTL
     interactive_cache_ttl_minutes: int = 15  # For user-facing searches: balances speed vs freshness
     scheduled_cache_ttl_minutes: int = 2  # For background scanner: ensures fresh retailer data
+    pool_cache_ttl_minutes: int = 30
+    obs_dedup_minutes: int = 30
+    min_history_days_for_verdict: int = 7
+    history_min_distinct_days: int = 7
+    history_min_points: int = 5
+    deal_max_age_hours: int = 24
+    cheaper_factor: float = 0.85
+    chat_session_ttl_hours: int = 24
+    scheduler_in_api: bool = False
+    default_tier: str = "free"
+    pro_api_keys: str = ""
+    ultra_api_keys: str = ""
+    telegram_ultra_ids: str = ""
+
+    # --- LLM Client Settings ---
+    llm_enabled: bool = True
+    llm_provider: str = ""
+    llm_base_url: str = ""
+    llm_api_key: str = ""
+    llm_model: str = ""
+    llm_timeout_seconds: float = 6.0
 
     # --- Deal Investigation & Intelligence ---
     investigation_enabled: bool = True
@@ -66,6 +89,10 @@ class Settings(BaseSettings):
     daily_scan_hour: int = 9
     daily_scan_minute: int = 0
     scheduler_timezone: str = "Asia/Kolkata"
+    # Dedicated worker heartbeat cadence + staleness window. A worker is
+    # considered ONLINE only while its heartbeat is fresher than this window.
+    worker_heartbeat_interval_seconds: int = 10
+    worker_stale_heartbeat_seconds: int = 90
 
     # Queries the scan actively searches for, in addition to whatever
     # the deal-feed adapter surfaces on its own. Comma-separated.
@@ -116,7 +143,14 @@ class Settings(BaseSettings):
     def cors_origins_list(self) -> List[str]:
         raw = self.cors_origins if self.cors_origins is not None else self.cors_allowed_origins
         if not raw:
-            return ["*"]
+            return [
+                "http://localhost:8000",
+                "http://127.0.0.1:8000",
+                "http://localhost:3000",
+                "http://127.0.0.1:3000",
+                "http://localhost:5500",
+                "http://127.0.0.1:5500",
+            ]
         return [o.strip() for o in raw.split(",") if o.strip()]
 
     # --- Affiliate Program Configuration ---

@@ -88,17 +88,25 @@ def validate_image_url(url: Optional[str], store_id: Optional[str] = None) -> bo
     if lowered.endswith(".svg") or ".svg?" in lowered:
         return False
 
-    # Check against reject patterns
-    for kw in REJECT_KEYWORDS:
-        if kw in lowered:
-            return False
-
     try:
         parsed = urlparse(url_str)
-        if not parsed.netloc:
+        host = (parsed.netloc or "").lower().split(":")[0]
+        if not host:
             return False
     except Exception:
         return False
+
+    is_trusted = any(host == d or host.endswith("." + d) for d in TRUSTED_IMAGE_DOMAINS)
+    if is_trusted:
+        # For hosts in TRUSTED_IMAGE_DOMAINS reject only explicit known-bad assets
+        bad_assets = ("fa_8e46ec", "plus-brand", "fk-header", ".svg", "deal-default.svg")
+        if any(bad in lowered for bad in bad_assets):
+            return False
+    else:
+        # Check against full reject patterns for untrusted hosts
+        for kw in REJECT_KEYWORDS:
+            if kw in lowered:
+                return False
 
     # Ensure URL is reasonably formatted
     if len(url_str) < 12:
@@ -455,6 +463,12 @@ async def fetch_and_extract_product_image(
 ) -> Optional[str]:
     """Fetch a product page and extract the real product image."""
     if not product_url or not product_url.startswith("http"):
+        return None
+
+    from ..adapters.scrapers.ssrf import validate_url_for_ssrf
+    is_safe, ssrf_reason = validate_url_for_ssrf(product_url)
+    if not is_safe:
+        logger.warning("[SSRF] Rejected product image fetch for %s: %s", product_url, ssrf_reason)
         return None
 
     from ..adapters.scrapers.base_scraper import fetch_html
