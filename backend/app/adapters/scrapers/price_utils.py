@@ -21,23 +21,27 @@ def parse_price(text: Optional[str]) -> Optional[float]:
     if any(bad in text.lower() for bad in ("sold out", "unavailable", "out of stock")):
         return None
 
-    # Prefer a number that's explicitly marked as currency (₹1,299) over any
-    # other bare number in the text (e.g. a model number like "Rockerz 450") —
-    # only fall back to a bare number when no currency-marked one exists.
+    # (a) Explicit currency-marked amount (₹/Rs/INR)
     m = _CURRENCY_PRICE_RE.search(text)
-    if not m:
-        m = _BARE_NUMBER_RE.search(text)
-    if not m:
-        return None
+    if m:
+        digits = m.group(1).replace(",", "")
+        try:
+            val = float(digits)
+            return val if val > 0 else None
+        except ValueError:
+            return None
 
-    digits = m.group(1).replace(",", "")
-    try:
-        value = float(digits)
-    except ValueError:
-        return None
-    if value <= 0:
-        return None
-    return value
+    # (b) Bare number ONLY if the entire stripped text is a number
+    # (e.g. keeps parse_price("59,999") == 59999.0, rejects "894° Boat Rockerz")
+    stripped = text.replace(",", "").strip()
+    if re.fullmatch(r"\d+(?:\.\d{1,2})?", stripped):
+        try:
+            val = float(stripped)
+            return val if val > 0 else None
+        except ValueError:
+            return None
+
+    return None
 
 
 def parse_discount_pct(text: Optional[str]) -> Optional[float]:

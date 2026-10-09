@@ -31,13 +31,22 @@ from .models import (
     ScoredOffer,
     ScrapeResult,
     SearchResponse,
+    SourceResult,
     StoreStatus,
     UnifiedProductItem,
     UnifiedProductOffer,
     VariantResult,
+    utcnow,
 )
 from .normalize import normalize_offer_specs
 from .pricing import compute_history_stats
+
+
+def _cache_key(query: str, adapters: Optional[List[BaseStoreAdapter]] = None) -> str:
+    norm_q = " ".join(query.strip().lower().split())
+    store_ids = sorted(a.store_id for a in adapters) if adapters else []
+    raw = f"{norm_q}|{','.join(store_ids)}"
+    return hashlib.sha256(raw.encode()).hexdigest()
 from .query_parser import parse_query
 from .scoring import (
     compute_confidence,
@@ -96,17 +105,22 @@ async def run_search_with_fallback(query: str, use_cache: bool = True) -> Search
 
     response = await run_search(query, real_adapters(), use_cache=use_cache)
     if response.total_matches == 0:
-        fallback_resp = await run_search(query, [DuckDuckGoFallbackAdapter()], use_cache=False)
-        if fallback_resp.total_matches > 0:
-            response = fallback_resp
-            response.warnings.append("No direct catalog matches — showing free web-search results instead.")
-        elif fallback_resp.warnings:
-            response.warnings.extend(fallback_resp.warnings)
+        try:
+            fallback_resp = await asyncio.wait_for(
+                run_search(query, [DuckDuckGoFallbackAdapter()], use_cache=False),
+                timeout=8.0,
+            )
+            if fallback_resp.total_matches > 0:
+                response = fallback_resp
+                response.warnings.append("No direct catalog matches — showing free web-search results instead.")
+            elif fallback_resp.warnings:
+                response.warnings.extend(fallback_resp.warnings)
+        except asyncio.TimeoutError:
+            response.warnings.append("Web search fallback timed out.")
+        except Exception as exc:
+            logger.warning("DuckDuckGo fallback failed: %s", exc)
+            response.warnings.append("Web search fallback unavailable.")
     return response
-
-
-def _cache_key(query: str) -> str:
-    return hashlib.sha256(query.strip().lower().encode()).hexdigest()
 
 
 async def run_search(
@@ -126,7 +140,7 @@ async def run_search(
         if not re.search(r"\b(under|below|less\s+than|upto|\d{4,6})\b", lowered_st):
             search_term = f"{search_term} under {int(intent.max_price)}"
 
-    cache_key = getattr(intent, "canonical_cache_key", lambda: _cache_key(query))()
+    cache_key = _cache_key(query, adapters)
     if use_cache:
         cached = db.cache_get(cache_key, CACHE_TTL)
         if cached:
@@ -156,43 +170,69 @@ async def run_search(
         "duckduckgo": "Web search",
     }
 
+    active_adapters: List[BaseStoreAdapter] = []
+    circuit_breaker_warnings: List[str] = []
+    source_results: List[SourceResult] = []
+
+    for a in adapters:
+        if not circuit_breaker.is_adapter_available(a.store_id):
+            s_name = STORE_NAMES.get(a.store_id, getattr(a, "store_name", a.store_id))
+            circuit_breaker_warnings.append(f"Store adapter '{s_name}' is currently paused by circuit breaker.")
+            source_results.append(
+                SourceResult(
+                    store_id=a.store_id,
+                    store_name=s_name,
+                    status=StoreStatus.BLOCKED,
+                    offers_count=0,
+                    response_ms=0,
+                    fetched_at=None,
+                    from_cache=False,
+                    error="Store adapter is currently paused by circuit breaker.",
+                )
+            )
+        else:
+            active_adapters.append(a)
+
     sem = asyncio.Semaphore(6)
 
-    async def _safe_adapter_search(a: BaseStoreAdapter) -> ScrapeResult:
+    async def _safe_adapter_search(a: BaseStoreAdapter) -> tuple[ScrapeResult, int]:
         async with sem:
             t0 = time.perf_counter()
-            scraper_timeout = min(
-                getattr(settings, "adapter_search_timeout_seconds", 8.0),
-                getattr(settings, "interactive_scraper_timeout_seconds", 8.0),
-            )
-            store_display = STORE_NAMES.get(a.store_id, a.store_name)
+            timeout_cfg = getattr(settings, "adapter_timeout_seconds", 12.0)
+            if hasattr(settings, "interactive_scraper_timeout_seconds") and settings.interactive_scraper_timeout_seconds < timeout_cfg:
+                timeout_cfg = settings.interactive_scraper_timeout_seconds
+            scraper_timeout = timeout_cfg
+            store_display = STORE_NAMES.get(a.store_id, getattr(a, "store_name", a.store_id))
             try:
                 res = await asyncio.wait_for(a.search(search_term), timeout=scraper_timeout)
-                elapsed = (time.perf_counter() - t0) * 1000.0
-                circuit_breaker.record_adapter_result(a.store_id, status_or_success=res.status.value, latency_ms=elapsed)
-                print(f"[PERF] {store_display}: {int(elapsed)} ms", flush=True)
-                logger.info("[PERF] %s: %d ms", store_display, int(elapsed))
-                return res
+                elapsed = int((time.perf_counter() - t0) * 1000.0)
+                ok = res.status in (StoreStatus.SUCCESS, StoreStatus.NO_RESULTS)
+                circuit_breaker.record_adapter_result(a.store_id, ok, latency_ms=elapsed)
+                print(f"[PERF] {store_display}: {elapsed} ms", flush=True)
+                logger.info("[PERF] %s: %d ms", store_display, elapsed)
+                return res, elapsed
             except asyncio.TimeoutError:
-                elapsed = (time.perf_counter() - t0) * 1000.0
-                circuit_breaker.record_adapter_result(a.store_id, status_or_success="timeout", latency_ms=elapsed)
+                elapsed = int((time.perf_counter() - t0) * 1000.0)
+                circuit_breaker.record_adapter_result(a.store_id, False, latency_ms=elapsed)
                 print(f"[SEARCH] {store_display} timeout — continuing", flush=True)
-                print(f"[PERF] {store_display}: {int(elapsed)} ms", flush=True)
+                print(f"[PERF] {store_display}: {elapsed} ms", flush=True)
                 logger.warning("[SEARCH] %s timeout — continuing", store_display)
                 logger.warning("[SCRAPER] %s timed out after %.1fs for query '%s' — isolated", a.store_name, scraper_timeout, query)
-                return ScrapeResult(store_id=a.store_id, store_name=a.store_name, status=StoreStatus.TIMEOUT, offers=[])
+                return ScrapeResult(store_id=a.store_id, store_name=a.store_name, status=StoreStatus.TIMEOUT, offers=[]), elapsed
             except asyncio.CancelledError:
                 raise
             except Exception as exc:
-                elapsed = (time.perf_counter() - t0) * 1000.0
-                circuit_breaker.record_adapter_result(a.store_id, status_or_success="network_error", latency_ms=elapsed)
-                print(f"[PERF] {store_display}: {int(elapsed)} ms", flush=True)
+                elapsed = int((time.perf_counter() - t0) * 1000.0)
+                circuit_breaker.record_adapter_result(a.store_id, False, latency_ms=elapsed)
+                print(f"[PERF] {store_display}: {elapsed} ms", flush=True)
                 logger.warning("[SCRAPER] %s failed for query '%s': %s — isolated", a.store_name, query, exc)
-                return ScrapeResult(store_id=a.store_id, store_name=a.store_name, status=StoreStatus.NETWORK_ERROR, offers=[])
+                err_str = str(exc).lower()
+                status = StoreStatus.RATE_LIMITED if ("429" in err_str or "rate" in err_str) else StoreStatus.PARSER_ERROR
+                return ScrapeResult(store_id=a.store_id, store_name=a.store_name, status=status, error_message=str(exc), offers=[]), elapsed
 
-    tasks = [asyncio.create_task(_safe_adapter_search(a)) for a in adapters]
+    tasks = [asyncio.create_task(_safe_adapter_search(a)) for a in active_adapters]
     try:
-        scrape_results = await asyncio.gather(*tasks)
+        raw_outcomes = await asyncio.gather(*tasks) if tasks else []
     except asyncio.CancelledError:
         logger.info("[ORCHESTRATOR] Search for '%s' cancelled. Cleaning up %d pending adapter tasks.", query, len(tasks))
         for t in tasks:
@@ -200,6 +240,22 @@ async def run_search(
                 t.cancel()
         await asyncio.gather(*tasks, return_exceptions=True)
         raise
+
+    scrape_results: List[ScrapeResult] = []
+    for r, ms in raw_outcomes:
+        scrape_results.append(r)
+        source_results.append(
+            SourceResult(
+                store_id=r.store_id,
+                store_name=STORE_NAMES.get(r.store_id, getattr(r, "store_name", r.store_id)),
+                status=r.status,
+                offers_count=len(r.offers),
+                response_ms=ms,
+                fetched_at=utcnow(),
+                from_cache=False,
+                error=r.error_message,
+            )
+        )
 
     STORE_NAMES = {
         "amazon_in": "Amazon",
@@ -251,6 +307,7 @@ async def run_search(
                     availability=raw.availability,
                     seller_name=raw.seller_name,
                     seller_rating=raw.seller_rating,
+                    rating=getattr(raw, "rating", getattr(raw, "product_rating", None)),
                     product_rating=getattr(raw, "product_rating", None),
                     review_count=getattr(raw, "review_count", None),
                     specs=specs,
@@ -296,9 +353,14 @@ async def run_search(
         for offer in group:
             avail_val = offer.availability.value if hasattr(offer.availability, "value") else str(offer.availability)
             iso_ts = offer.checked_at.isoformat() if hasattr(offer.checked_at, "isoformat") else str(offer.checked_at)
-            all_observations.append((
-                variant_key, offer.store_id, offer.final_price, offer.mrp, iso_ts, variant_key, iso_ts, avail_val, offer.seller_name
-            ))
+            p_basis = getattr(offer, "price_basis", "currency_marked")
+            if avail_val.lower() == "in_stock" and p_basis != "unknown" and offer.final_price > 0:
+                ext_val = offer.extraction_method.value if hasattr(offer.extraction_method, "value") else str(offer.extraction_method)
+                all_observations.append((
+                    variant_key, offer.store_id, offer.final_price, offer.mrp, iso_ts,
+                    variant_key, iso_ts, avail_val, offer.seller_name, offer.offer_id,
+                    ext_val, iso_ts, 1
+                ))
             confidence = compute_confidence(offer)
             fake_flag = detect_fake_discount(offer.final_price, offer.mrp, history_stats)
             other_comps = [p for p in in_stock_competitors if p != offer.final_price] or in_stock_competitors
@@ -412,10 +474,11 @@ async def run_search(
         source_errors=source_errors,
         total_matches=len(variant_results),
         results=variant_results,
-        warnings=_build_warnings(intent, variant_results, sources_successful, sources_checked, scrape_results),
+        warnings=_build_warnings(intent, variant_results, sources_successful, sources_checked, scrape_results) + circuit_breaker_warnings,
+        source_results=source_results,
     )
 
-    if len(variant_results) > 0:
+    if use_cache and len(variant_results) > 0 and not circuit_breaker_warnings:
         db.cache_set(cache_key, response.model_dump_json())
     return response
 
@@ -679,14 +742,36 @@ def _apply_intent_filters(offers: List[NormalizedOffer], intent: ParsedIntent) -
                 if p_val < t_min - 2 or p_val > t_max + 2:
                     continue
 
-        # Spec filtering: Any mismatch on a stated requirement EXCLUDES the offer
-        spec_mismatch = False
-        for field, required_value in intent.required_specs.items():
-            actual = getattr(o.specs, field, None)
-            if actual and actual.lower() != required_value.lower():
-                spec_mismatch = True
-                break
-        if spec_mismatch:
+        # Spec filtering: mandatory requirements are enforced numerically.
+        # Unknown values stay in the pool (UNVERIFIED, never assumed compliant
+        # or non-compliant); only clear violations hard-drop the offer.
+        from .requirements import normalize_requirements, evaluate_product_requirements
+
+        spec_map = {}
+        ram_val = getattr(o.specs, "ram", None)
+        if ram_val:
+            spec_map["ram"] = ram_val
+        storage_val = getattr(o.specs, "storage", None)
+        if storage_val:
+            spec_map["storage"] = storage_val
+        for field_name in ("gpu", "screen_size", "cpu", "os"):
+            field_val = getattr(o.specs, field_name, None)
+            if field_val:
+                spec_map[field_name] = field_val
+
+        reqdict = normalize_requirements(
+            dict(intent.required_specs or {}),
+            ram_min_gb=intent.ram_min_gb,
+            storage_min_gb=intent.storage_min_gb,
+            storage_type=intent.storage_type,
+        )
+        evaluation = evaluate_product_requirements(
+            reqdict,
+            product_specs=spec_map,
+            product_text=o.source_title or "",
+            price=o.final_price,
+        )
+        if not evaluation.eligible:
             continue
 
         out.append(o)

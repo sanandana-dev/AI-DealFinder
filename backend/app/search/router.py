@@ -194,6 +194,7 @@ class SearchRouter:
                     resp.sources_checked += resp_tier_2.sources_checked
                     resp.sources_successful += resp_tier_2.sources_successful
                     resp.source_errors.extend(resp_tier_2.source_errors)
+                    resp.source_results.extend(resp_tier_2.source_results)
                     resp.warnings.extend(resp_tier_2.warnings)
             else:
                 # Execute all targeted store adapters concurrently in parallel

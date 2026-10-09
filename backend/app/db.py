@@ -37,7 +37,11 @@ CREATE TABLE IF NOT EXISTS price_history (
     product_id TEXT,
     timestamp TEXT,
     availability TEXT DEFAULT 'in_stock',
-    seller_name TEXT
+    seller_name TEXT,
+    offer_id TEXT,
+    extraction_method TEXT DEFAULT 'fallback_text',
+    fetched_at TEXT,
+    trusted INTEGER NOT NULL DEFAULT 1
 );
 CREATE INDEX IF NOT EXISTS idx_history_variant ON price_history(variant_key, observed_at);
 CREATE INDEX IF NOT EXISTS idx_history_variant_store ON price_history(variant_key, store_id, observed_at);
@@ -501,6 +505,165 @@ def purge_mock_urls() -> int:
     return deleted
 
 
+def run_migrations(conn: sqlite3.Connection) -> None:
+    conn.execute("""
+    CREATE TABLE IF NOT EXISTS schema_migrations (
+        version TEXT PRIMARY KEY,
+        applied_at TEXT NOT NULL
+    );
+    """)
+    applied = {row[0] for row in conn.execute("SELECT version FROM schema_migrations").fetchall()}
+    now_iso = datetime.now(timezone.utc).isoformat()
+
+    # M1: cache fetched_at; price_history columns (offer_id, availability, extraction_method, fetched_at, trusted DEFAULT 0 for legacy rows)
+    if "M1" not in applied:
+        cur_cache = conn.execute("PRAGMA table_info(search_cache)")
+        cols_cache = {row["name"] for row in cur_cache.fetchall()}
+        if "fetched_at" not in cols_cache:
+            conn.execute("ALTER TABLE search_cache ADD COLUMN fetched_at TEXT")
+
+        cur_ph = conn.execute("PRAGMA table_info(price_history)")
+        cols_ph = {row["name"] for row in cur_ph.fetchall()}
+        if "offer_id" not in cols_ph:
+            conn.execute("ALTER TABLE price_history ADD COLUMN offer_id TEXT")
+        if "availability" not in cols_ph:
+            conn.execute("ALTER TABLE price_history ADD COLUMN availability TEXT DEFAULT 'in_stock'")
+        if "extraction_method" not in cols_ph:
+            conn.execute("ALTER TABLE price_history ADD COLUMN extraction_method TEXT DEFAULT 'fallback_text'")
+        if "fetched_at" not in cols_ph:
+            conn.execute("ALTER TABLE price_history ADD COLUMN fetched_at TEXT")
+        if "trusted" not in cols_ph:
+            conn.execute("ALTER TABLE price_history ADD COLUMN trusted INTEGER NOT NULL DEFAULT 0")
+
+        # Deduplicate existing price_history rows per (variant_key, store_id, day) keeping latest id
+        conn.execute("""
+            DELETE FROM price_history
+            WHERE id NOT IN (
+                SELECT MAX(id)
+                FROM price_history
+                GROUP BY variant_key, store_id, DATE(observed_at)
+            )
+        """)
+        conn.execute("UPDATE price_history SET trusted = 0 WHERE trusted IS NULL")
+        conn.execute("CREATE UNIQUE INDEX IF NOT EXISTS idx_price_history_variant_store_day ON price_history(variant_key, store_id, DATE(observed_at))")
+        conn.execute("INSERT INTO schema_migrations (version, applied_at) VALUES ('M1', ?)", (now_iso,))
+
+    # M2: variant_key_version
+    if "M2" not in applied:
+        for tbl in ("products", "deals", "price_history"):
+            cur = conn.execute(f"PRAGMA table_info({tbl})")
+            cols = {row["name"] for row in cur.fetchall()}
+            if "variant_key_version" not in cols:
+                conn.execute(f"ALTER TABLE {tbl} ADD COLUMN variant_key_version INTEGER DEFAULT 1")
+        conn.execute("INSERT INTO schema_migrations (version, applied_at) VALUES ('M2', ?)", (now_iso,))
+
+    # M3: deals.discount_status, fetched_at; scan_state table
+    if "M3" not in applied:
+        cur_deals = conn.execute("PRAGMA table_info(deals)")
+        cols_deals = {row["name"] for row in cur_deals.fetchall()}
+        if "discount_status" not in cols_deals:
+            conn.execute("ALTER TABLE deals ADD COLUMN discount_status TEXT DEFAULT 'UNVERIFIED_NO_HISTORY'")
+        if "fetched_at" not in cols_deals:
+            conn.execute("ALTER TABLE deals ADD COLUMN fetched_at TEXT")
+
+        conn.execute("""
+        CREATE TABLE IF NOT EXISTS scan_state (
+            scan_type TEXT PRIMARY KEY,
+            state TEXT NOT NULL,
+            started_at TEXT NOT NULL,
+            heartbeat_at TEXT NOT NULL,
+            pid INTEGER NOT NULL
+        )
+        """)
+        conn.execute("INSERT INTO schema_migrations (version, applied_at) VALUES ('M3', ?)", (now_iso,))
+
+    # M4: users, sessions, subscriptions
+    if "M4" not in applied:
+        conn.execute("""
+        CREATE TABLE IF NOT EXISTS users (
+            user_id TEXT PRIMARY KEY,
+            email TEXT UNIQUE NOT NULL,
+            password_hash TEXT NOT NULL,
+            tier TEXT DEFAULT 'free',
+            plan TEXT DEFAULT 'free',
+            created_at TEXT NOT NULL
+        )
+        """)
+        conn.execute("""
+        CREATE TABLE IF NOT EXISTS sessions (
+            token_hash TEXT PRIMARY KEY,
+            user_id TEXT NOT NULL REFERENCES users(user_id) ON DELETE CASCADE,
+            expires_at TEXT NOT NULL,
+            created_at TEXT NOT NULL,
+            revoked INTEGER NOT NULL DEFAULT 0
+        )
+        """)
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_sessions_user ON sessions(user_id)")
+        conn.execute("""
+        CREATE TABLE IF NOT EXISTS subscriptions (
+            user_id TEXT PRIMARY KEY REFERENCES users(user_id) ON DELETE CASCADE,
+            plan TEXT NOT NULL DEFAULT 'FREE',
+            status TEXT NOT NULL DEFAULT 'active',
+            current_period_end TEXT,
+            provider_ref TEXT,
+            updated_at TEXT NOT NULL
+        )
+        """)
+        conn.execute("INSERT INTO schema_migrations (version, applied_at) VALUES ('M4', ?)", (now_iso,))
+
+    # M5: offer_extras
+    if "M5" not in applied:
+        conn.execute("""
+        CREATE TABLE IF NOT EXISTS offer_extras (
+            offer_id TEXT PRIMARY KEY,
+            data_json TEXT NOT NULL,
+            retrieved_at TEXT NOT NULL,
+            ttl_seconds INTEGER NOT NULL DEFAULT 86400
+        )
+        """)
+        conn.execute("INSERT INTO schema_migrations (version, applied_at) VALUES ('M5', ?)", (now_iso,))
+
+    # M6: carts, cart_items
+    if "M6" not in applied:
+        conn.execute("""
+        CREATE TABLE IF NOT EXISTS carts (
+            cart_id TEXT PRIMARY KEY,
+            user_id TEXT NOT NULL,
+            name TEXT,
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL
+        )
+        """)
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_carts_user ON carts(user_id)")
+        conn.execute("""
+        CREATE TABLE IF NOT EXISTS cart_items (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            cart_id TEXT NOT NULL REFERENCES carts(cart_id) ON DELETE CASCADE,
+            user_id TEXT NOT NULL,
+            intent_id TEXT,
+            need_description TEXT,
+            selected_offer_id TEXT,
+            selected_product_id TEXT,
+            quantity INTEGER NOT NULL DEFAULT 1,
+            added_at TEXT NOT NULL
+        )
+        """)
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_cart_items_cart ON cart_items(cart_id)")
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_cart_items_user ON cart_items(user_id)")
+        conn.execute("INSERT INTO schema_migrations (version, applied_at) VALUES ('M6', ?)", (now_iso,))
+
+    # M7: buyer_profiles
+    if "M7" not in applied:
+        conn.execute("""
+        CREATE TABLE IF NOT EXISTS buyer_profiles (
+            user_id TEXT PRIMARY KEY,
+            prefs TEXT NOT NULL,
+            updated_at TEXT NOT NULL
+        )
+        """)
+        conn.execute("INSERT INTO schema_migrations (version, applied_at) VALUES ('M7', ?)", (now_iso,))
+
+
 def _init_db_once() -> None:
     with _lock:
         conn = get_conn()
@@ -513,6 +676,7 @@ def _init_db_once() -> None:
             conn.executescript(SCHEMA)
 
             conn.execute("BEGIN IMMEDIATE")
+            run_migrations(conn)
 
             # Rebuild ultra_cart_items without the products FK: a shopping-cart
             # line may reference an arbitrary user-supplied product id.
@@ -999,7 +1163,15 @@ def record_price_observation(
     observed_at: datetime,
     availability: str = "in_stock",
     seller_name: Optional[str] = None,
+    offer_id: Optional[str] = None,
+    extraction_method: str = "fallback_text",
+    fetched_at: Optional[datetime] = None,
+    trusted: int = 1,
 ) -> None:
+    avail_str = availability.value if hasattr(availability, "value") else str(availability)
+    if avail_str.lower() != "in_stock" or price <= 0:
+        return
+
     with _lock:
         conn = get_conn()
         try:
@@ -1010,34 +1182,28 @@ def record_price_observation(
                 obs_dt = observed_at
                 iso_ts = observed_at.isoformat()
 
-            # Deduplication: skip if latest row for (variant_key, store_id) has same price within obs_dedup_minutes
-            cur = conn.cursor()
-            cur.execute(
-                "SELECT price, observed_at FROM price_history WHERE variant_key = ? AND store_id = ? ORDER BY observed_at DESC LIMIT 1",
-                (variant_key, store_id),
-            )
-            latest = cur.fetchone()
-            if latest:
-                last_price = latest[0]
-                last_obs_str = latest[1]
-                if abs(last_price - price) < 0.01:
-                    try:
-                        from .config import settings
-                        last_dt = datetime.fromisoformat(last_obs_str)
-                        diff_sec = abs((obs_dt.replace(tzinfo=None) - last_dt.replace(tzinfo=None)).total_seconds())
-                        dedup_minutes = getattr(settings, "obs_dedup_minutes", 30)
-                        if diff_sec <= dedup_minutes * 60:
-                            return
-                    except Exception as e:
-                        logger.warning("Price deduplication check failed: %s", e)
+            f_iso_ts = (fetched_at or obs_dt).isoformat() if isinstance((fetched_at or obs_dt), datetime) else str(fetched_at or obs_dt)
 
             conn.execute(
                 """
                 INSERT INTO price_history (
-                    variant_key, store_id, price, mrp, observed_at, product_id, timestamp, availability, seller_name
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    variant_key, store_id, price, mrp, observed_at, product_id, timestamp,
+                    availability, seller_name, offer_id, extraction_method, fetched_at, trusted
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(variant_key, store_id, DATE(observed_at)) DO UPDATE SET
+                    price = excluded.price,
+                    mrp = excluded.mrp,
+                    observed_at = excluded.observed_at,
+                    timestamp = excluded.timestamp,
+                    availability = excluded.availability,
+                    seller_name = excluded.seller_name,
+                    offer_id = excluded.offer_id,
+                    extraction_method = excluded.extraction_method,
+                    fetched_at = excluded.fetched_at,
+                    trusted = excluded.trusted
                 """,
-                (variant_key, store_id, price, mrp, iso_ts, variant_key, iso_ts, availability, seller_name),
+                (variant_key, store_id, price, mrp, iso_ts, variant_key, iso_ts,
+                 avail_str, seller_name, offer_id, extraction_method, f_iso_ts, trusted),
             )
 
             # Maintain price_daily in the same transaction
@@ -1240,6 +1406,8 @@ def get_empirical_price_observations(
                 WHERE variant_key = ? 
                   AND price > 0 
                   AND observed_at >= ?
+                  AND availability = 'in_stock'
+                  AND trusted = 1
                 GROUP BY DATE(observed_at), store_id
                 ORDER BY observed_at ASC
                 """,
@@ -1255,7 +1423,15 @@ def get_history(variant_key: str) -> List[sqlite3.Row]:
         conn = get_conn()
         try:
             cur = conn.execute(
-                "SELECT price, mrp, observed_at, store_id, availability, seller_name FROM price_history WHERE variant_key = ? ORDER BY observed_at ASC",
+                """
+                SELECT price, mrp, observed_at, store_id, availability, seller_name, trusted
+                FROM price_history
+                WHERE variant_key = ?
+                  AND price > 0
+                  AND availability = 'in_stock'
+                  AND trusted = 1
+                ORDER BY observed_at ASC
+                """,
                 (variant_key,),
             )
             return cur.fetchall()
@@ -3290,15 +3466,41 @@ def batch_persist_search_results(
         conn = get_conn()
         try:
             with conn:
-                # 1. Price observations batch insert
+                # 1. Price observations batch insert with UPSERT keeping latest
                 if observations:
+                    formatted_obs = []
+                    for o in observations:
+                        if len(o) == 9:
+                            # (variant_key, store_id, price, mrp, observed_at, product_id, timestamp, availability, seller_name)
+                            formatted_obs.append((
+                                o[0], o[1], o[2], o[3], o[4], o[5], o[6], o[7], o[8],
+                                None, "heuristic", o[4], 1
+                            ))
+                        elif len(o) == 13:
+                            formatted_obs.append(o)
+                        else:
+                            # fallback: pad with defaults
+                            row = list(o) + [None] * (13 - len(o))
+                            formatted_obs.append(tuple(row[:13]))
                     conn.executemany(
                         """
                         INSERT INTO price_history (
-                            variant_key, store_id, price, mrp, observed_at, product_id, timestamp, availability, seller_name
-                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                            variant_key, store_id, price, mrp, observed_at, product_id, timestamp,
+                            availability, seller_name, offer_id, extraction_method, fetched_at, trusted
+                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        ON CONFLICT(variant_key, store_id, DATE(observed_at)) DO UPDATE SET
+                            price = excluded.price,
+                            mrp = excluded.mrp,
+                            observed_at = excluded.observed_at,
+                            timestamp = excluded.timestamp,
+                            availability = excluded.availability,
+                            seller_name = excluded.seller_name,
+                            offer_id = excluded.offer_id,
+                            extraction_method = excluded.extraction_method,
+                            fetched_at = excluded.fetched_at,
+                            trusted = excluded.trusted
                         """,
-                        observations,
+                        formatted_obs,
                     )
 
                 # 2. Products upsert

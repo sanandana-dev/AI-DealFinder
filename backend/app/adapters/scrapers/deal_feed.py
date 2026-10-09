@@ -41,6 +41,8 @@ def _entry_to_offer(entry) -> Optional[RawOffer]:
     blob = f"{title} {summary}"
 
     price = parse_price(title) or parse_price(summary)
+    if not price or price <= 0:
+        return None
     discount = parse_discount_pct(blob)
 
     image_url = None
@@ -68,6 +70,7 @@ def _entry_to_offer(entry) -> Optional[RawOffer]:
         availability=Availability.UNKNOWN,
         image_url=image_url,
         extraction_method=ExtractionMethod.FALLBACK_TEXT,
+        price_basis="currency_marked",
     )
 
 
@@ -100,12 +103,25 @@ def _html_to_offers(html: str, max_results: int = 40) -> List[RawOffer]:
 
         full_url = f"https://www.desidime.com{raw_href}"
 
-        # Find price in nearby container
-        parent = a.find_parent("div")
-        price = parse_price(parent.get_text(" ")) if parent else None
+        # Find price strictly from a currency-marked element within the deal card
+        card = a.find_parent("article") or a.find_parent("div", class_=lambda c: c and "deal" in str(c)) or a.find_parent("div")
+        price = None
+        if card:
+            price_el = card.find(text=re.compile(r"(?:₹|rs\.?|inr)\s*[\d,]+", re.I))
+            if price_el:
+                price = parse_price(str(price_el))
+            else:
+                for el in card.find_all(class_=lambda c: c and "price" in str(c).lower()):
+                    p_txt = el.get_text(" ", strip=True)
+                    if any(cur in p_txt.lower() for cur in ("₹", "rs", "inr")):
+                        price = parse_price(p_txt)
+                        if price:
+                            break
+
+        if not price or price <= 0:
+            continue
 
         # Image thumbnail
-        card = a.find_parent("article") or a.find_parent("div", class_=lambda c: c and "deal" in str(c))
         image_url = None
         if card:
             img = card.find("img")
@@ -125,6 +141,7 @@ def _html_to_offers(html: str, max_results: int = 40) -> List[RawOffer]:
                 availability=Availability.UNKNOWN,
                 image_url=image_url,
                 extraction_method=ExtractionMethod.FALLBACK_TEXT,
+                price_basis="currency_marked",
             )
         )
 

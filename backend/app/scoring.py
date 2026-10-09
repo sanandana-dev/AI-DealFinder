@@ -61,25 +61,28 @@ def compute_verified_discount(
     beats it, or against the 30-day average price if available.
     Returns None if there is insufficient historical data.
     """
+    if not getattr(history, "sufficient", True):
+        return None, "insufficient price history"
+
     if history.low_90d is not None and current_price < history.low_90d:
         pct = compute_discount_pct(history.low_90d, current_price)
-        return pct, f"{pct:.0f}% below 90-day low (\u20b9{history.low_90d:,.0f})"
+        return pct, f"{pct:.0f}% below 90-day low (₹{history.low_90d:,.0f})"
 
     if history.avg_30d is not None:
         if current_price < history.avg_30d:
             pct = compute_discount_pct(history.avg_30d, current_price)
-            basis = f"vs. 30-day average (\u20b9{history.avg_30d:,.0f})"
+            basis = f"vs. 30-day average (₹{history.avg_30d:,.0f})"
             if history.low_90d is not None and current_price <= history.low_90d:
                 basis += " (matches 90-day low)"
             return pct, basis
         else:
-            return 0.0, f"price is above 30-day average (\u20b9{history.avg_30d:,.0f})"
+            return 0.0, f"price is above 30-day average (₹{history.avg_30d:,.0f})"
 
     if history.low_90d is not None:
         if current_price == history.low_90d:
-            return 0.0, f"matches 90-day low (\u20b9{history.low_90d:,.0f})"
+            return 0.0, f"matches 90-day low (₹{history.low_90d:,.0f})"
         else:
-            return None, f"above 90-day low (\u20b9{history.low_90d:,.0f})"
+            return None, f"above 90-day low (₹{history.low_90d:,.0f})"
 
     return None, "insufficient price history"
 
@@ -94,7 +97,7 @@ def detect_fake_discount(
 
     advertised_pct = round((mrp - current_price) / mrp * 100, 1)
 
-    if history.avg_30d is None:
+    if not getattr(history, "sufficient", True) or history.avg_30d is None:
         # We cannot verify the claim either way — say so, don't accuse.
         return FakeDiscountFlag(
             is_fake_discount=False,

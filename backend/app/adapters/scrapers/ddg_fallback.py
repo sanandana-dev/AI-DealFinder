@@ -105,6 +105,8 @@ def _result_to_offer(result: dict) -> Optional[RawOffer]:
         return None
 
     price = parse_price(body) or parse_price(title)
+    if not price or price <= 0:
+        return None
 
     # Best-effort store attribution from the domain
     store_name = "Web search result"
@@ -130,6 +132,7 @@ def _result_to_offer(result: dict) -> Optional[RawOffer]:
         currency="INR",
         availability=Availability.UNKNOWN,
         extraction_method=ExtractionMethod.FALLBACK_TEXT,
+        price_basis="currency_marked",
     )
 
 

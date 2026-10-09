@@ -12,7 +12,7 @@ from enum import Enum
 import hashlib
 from typing import Any, Dict, List, Optional
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 
 
 def utcnow() -> datetime:
@@ -60,9 +60,11 @@ class RawOffer(BaseModel):
     url: str
 
     raw_price: Optional[float] = None
+    price_basis: str = "unknown"  # "structured" | "currency_marked" | "unknown"
     mrp: Optional[float] = None
     currency: str = "INR"
-    shipping_cost: float = 0.0
+    shipping_cost: Optional[float] = None
+    shipping_status: str = "unknown"
 
     availability: Availability = Availability.UNKNOWN
     seller_name: Optional[str] = None
@@ -90,6 +92,17 @@ class ScrapeResult(BaseModel):
     offers: List[RawOffer] = Field(default_factory=list)
     error_message: Optional[str] = None
     response_time_ms: int = 0
+
+
+class SourceResult(BaseModel):
+    store_id: str
+    store_name: str
+    status: StoreStatus
+    offers_count: int = 0
+    response_ms: int = 0
+    fetched_at: Optional[datetime] = None
+    from_cache: bool = False
+    error: Optional[str] = None
 
 
 class NormalizedSpecs(BaseModel):
@@ -144,8 +157,9 @@ class NormalizedOffer(BaseModel):
     price: float
     mrp: Optional[float] = None
     currency: str = "INR"
-    shipping_cost: float = 0.0
-    final_price: float
+    shipping_cost: Optional[float] = None
+    shipping_status: str = "unknown"
+    final_price: float = 0.0
 
     availability: Availability
     seller_name: Optional[str] = None
@@ -184,6 +198,7 @@ class PricePoint(BaseModel):
 
 
 class HistoryStats(BaseModel):
+    sufficient: bool = False
     days_of_data: int
     observed_days: Optional[int] = None
     observation_days: Optional[int] = None
@@ -198,6 +213,16 @@ class HistoryStats(BaseModel):
     q3_90d: Optional[float] = None
     trend: str = "insufficient_data"   # "rising", "falling", "flat", "insufficient_data"
     std_90d: Optional[float] = None
+
+    @model_validator(mode="before")
+    @classmethod
+    def _default_sufficient(cls, data: Any) -> Any:
+        if isinstance(data, dict):
+            if "sufficient" not in data or data["sufficient"] is None:
+                days = data.get("days_of_data", 0)
+                has_data = any(data.get(k) is not None for k in ("avg_30d", "low_90d", "avg_90d"))
+                data["sufficient"] = bool(days >= 7 and has_data)
+        return data
 
     # Multi-store and market-wide empirical metrics (Phase 5)
     store_stats: Dict[str, Dict[str, Any]] = Field(default_factory=dict)
@@ -421,6 +446,7 @@ class SearchResponse(BaseModel):
     results: List[VariantResult]
     top_result: Optional[VariantResult] = None
     warnings: List[str] = Field(default_factory=list)
+    source_results: List[SourceResult] = Field(default_factory=list)
 
 
 class VerifiedDiscount(BaseModel):
