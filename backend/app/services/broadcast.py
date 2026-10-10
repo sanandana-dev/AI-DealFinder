@@ -54,6 +54,13 @@ def clears_alert_threshold(scored: ScoredOffer) -> bool:
     if scored.offer.availability.value != "in_stock":
         return False
 
+    # Never alert on unverified deals without sufficient history
+    if not getattr(scored.history, "sufficient", True):
+        # Only alert if exceptionally strong empirical buy recommendation
+        if scored.deal_score is not None and scored.deal_score >= settings.min_deal_score_for_alert and getattr(scored, "recommendation", None) == "BUY":
+            return True
+        return False
+
     discount_pct = scored.fake_discount.advertised_discount_pct or 0.0
     if discount_pct >= settings.min_discount_pct_for_alert:
         return True
@@ -143,6 +150,7 @@ def mark_results_seen(results: List[VariantResult]) -> None:
             re_alert_price_threshold_pct=settings.dedup_price_change_threshold_pct,
             category=r.category,
             image_url=r.image_url,
+            discount_status=best.discount_status.value if hasattr(best.discount_status, "value") else (best.discount_status or "unverified"),
         )
         db.mark_deal_telegram_sent(deal_id)
 

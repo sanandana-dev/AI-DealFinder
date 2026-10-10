@@ -53,7 +53,10 @@ from .query_parser import parse_query
 from .scoring import (
     compute_confidence,
     compute_deal_score,
+    compute_discount_status,
+    compute_overall_value,
     compute_requirement_match_score,
+    compute_use_case_fit,
     compute_verified_discount,
     detect_fake_discount,
     price_competitiveness,
@@ -411,6 +414,14 @@ async def run_search(
                 score, verdict, explanation = score_out.score, score_out.verdict, score_out.explanation
                 emp = getattr(score_out, "empirical", None)
                 req_score = compute_requirement_match_score(offer, intent)
+                uc_score = compute_use_case_fit(offer, intent)
+                disc_status = compute_discount_status(offer.final_price, offer.mrp, history_stats, fake_flag).value
+                overall_val = compute_overall_value(req_score, uc_score, score)
+                data_conf = (
+                    "HIGH" if (history_stats and history_stats.days_of_data >= 30 and getattr(history_stats, "sufficient", True))
+                    else ("MEDIUM" if (history_stats and history_stats.days_of_data >= 7 and getattr(history_stats, "sufficient", True))
+                    else "LOW")
+                )
                 val_score = price_competitiveness(offer.final_price, history_stats.avg_30d) or (score if score is not None else 50.0)
                 scored_offers.append(
                     ScoredOffer(
@@ -429,8 +440,12 @@ async def run_search(
                         summary_rationale=emp.summary_rationale if emp else None,
                         empirical_deal_score=emp.deal_score if emp else None,
                         requirement_match_score=req_score,
+                        use_case_fit_score=uc_score,
                         deal_quality_score=score,
                         value_score=round(val_score, 1),
+                        overall_value=overall_val,
+                        data_confidence=data_conf,
+                        discount_status=disc_status,
                     )
                 )
 
@@ -453,8 +468,12 @@ async def run_search(
                     total_offers=len(scored_offers),
                     sources_checked=sources_checked,
                     requirement_match_score=best.requirement_match_score,
+                    use_case_fit_score=best.use_case_fit_score,
                     deal_quality_score=best.deal_quality_score,
                     value_score=best.value_score,
+                    overall_value=best.overall_value,
+                    data_confidence=best.data_confidence,
+                    discount_status=best.discount_status,
                     unverified_fields=group_unv,
                     eligibility="UNVERIFIED" if is_unverified else "QUALIFIED",
                 )
@@ -471,9 +490,10 @@ async def run_search(
         best = vr.best_offer
         in_stock = 1 if best.offer.availability == Availability.IN_STOCK else 0
         req_score = vr.requirement_match_score if vr.requirement_match_score is not None else 50.0
+        val_score = vr.overall_value if vr.overall_value is not None else 50.0
         deal_score = best.deal_score if best.deal_score is not None else -1.0
         confidence = best.confidence.overall if hasattr(best, "confidence") and best.confidence else 0.5
-        return (in_stock, round(req_score, 1), deal_score, confidence)
+        return (in_stock, round(req_score, 1), round(val_score, 1), deal_score, confidence)
 
     variant_results.sort(key=_variant_sort_key, reverse=True)
     unverified_variant_results.sort(key=_variant_sort_key, reverse=True)

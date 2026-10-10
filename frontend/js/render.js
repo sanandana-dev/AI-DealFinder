@@ -37,8 +37,10 @@ export function renderDealCard(deal) {
   deal = deal || {};
   const title = deal.product_title || deal.title || "Verified Deal";
   const price = deal.current_price !== undefined ? deal.current_price : deal.price;
-  const mrp = deal.mrp || (price ? price * 1.25 : null);
-  const dispPct = deal.displayed_discount_pct !== undefined ? deal.displayed_discount_pct : (mrp && price ? Math.round(((mrp - price) / mrp) * 100) : 0);
+  const mrp = (deal.mrp && deal.mrp > price) ? deal.mrp : null;
+  const dispPct = (deal.displayed_discount_pct !== undefined && deal.displayed_discount_pct !== null)
+    ? deal.displayed_discount_pct
+    : (mrp && price ? Math.round(((mrp - price) / mrp) * 100) : null);
   const verPct = deal.verified_discount_pct;
   const store = deal.store_name || deal.store || "Amazon";
   const rawUrl = deal.affiliate_url || deal.url || deal.store_url || "#";
@@ -72,18 +74,40 @@ export function renderDealCard(deal) {
 
   let dealBadgeClass = "badge-unverified";
   let dealBadgeText = "Unverified (no history yet)";
-  if (deal.is_suspicious_discount || rec === "AVOID" || deal.discount_status === "SUSPICIOUS") {
+  const discStatus = (deal.discount_status || "").toLowerCase();
+  if (deal.is_suspicious_discount || rec === "AVOID" || discStatus === "inflated_mrp" || discStatus === "suspicious") {
     dealBadgeClass = "badge-suspicious";
     dealBadgeText = "Suspicious MRP";
-  } else if (deal.discount_status === "VERIFIED_GENUINE" || (verPct !== null && verPct !== undefined && verPct > 0)) {
+  } else if (discStatus === "genuine_clearance") {
+    dealBadgeClass = "badge-verified";
+    dealBadgeText = "Verified Clearance";
+  } else if (discStatus === "real_drop") {
+    dealBadgeClass = "badge-verified";
+    dealBadgeText = "Real Price Drop";
+  } else if (discStatus === "stable") {
+    dealBadgeClass = "badge-stable";
+    dealBadgeText = "Typical Price";
+  } else if (discStatus === "verified_genuine" || (verPct !== null && verPct !== undefined && verPct > 0)) {
     dealBadgeClass = "badge-verified";
     dealBadgeText = "Verified Discount";
   }
 
+  const ratingVal = (deal.rating !== undefined && deal.rating !== null) ? deal.rating : ((deal.product_rating !== undefined && deal.product_rating !== null) ? deal.product_rating : null);
+  const ratingHtml = ratingVal ? `<span class="card-rating">★ ${Number(ratingVal).toFixed(1)}${deal.review_count ? ` (${Number(deal.review_count).toLocaleString()})` : ""}</span>` : "";
+
+  let shippingBadgeHtml = "";
+  if (deal.shipping_status === "free" || deal.shipping_cost === 0) {
+    shippingBadgeHtml = `<span class="shipping-badge" style="font-size: 11px; color: #10b981; margin-left: 6px;">Free Delivery</span>`;
+  } else if (deal.shipping_cost && deal.shipping_cost > 0) {
+    shippingBadgeHtml = `<span class="shipping-badge" style="font-size: 11px; color: #64748b; margin-left: 6px;">+${fmtINR(deal.shipping_cost)} shipping</span>`;
+  }
+
+  const discountBadgeHtml = (dispPct && dispPct > 0) ? `<span class="discount-badge-red">-${dispPct}%</span>` : "";
+
   return `
     <div class="deal-card" data-vkey="${escapeHTML(vKey)}" data-product-id="${escapeHTML(prodId)}" data-price="${price !== undefined ? price : 0}">
       <div class="card-header-tags">
-        <span class="discount-badge-red">-${dispPct}%</span>
+        ${discountBadgeHtml}
         <span class="deal-auth-badge ${dealBadgeClass}">${escapeHTML(dealBadgeText)}</span>
         <span class="store-badge">🏪 ${escapeHTML(store)}</span>
       </div>
@@ -97,7 +121,8 @@ export function renderDealCard(deal) {
       <div class="card-price-row">
         <span class="card-price">${fmtINR(price)}</span>
         ${mrp ? `<span class="card-mrp">${fmtINR(mrp)}</span>` : ""}
-        <span class="card-rating">★ 4.4</span>
+        ${shippingBadgeHtml}
+        ${ratingHtml}
       </div>
 
       <div class="card-verdict-row">

@@ -1046,8 +1046,6 @@ def get_history(
     now = datetime.now(timezone.utc)
     cutoff_dt = now - timedelta(days=effective_days)
     filtered_points = [p for p in points if p.observed_at >= cutoff_dt]
-    if not filtered_points:
-        filtered_points = points[-effective_days:]
 
     dumped_points = []
     for p in filtered_points:
@@ -1145,7 +1143,7 @@ def big_discount_deals(min_discount: float = 50.0):
 @app.get("/api/v1/deals/ending-soon")
 def ending_soon_deals():
     cutoff = (datetime.now(timezone.utc) - timedelta(hours=6)).isoformat()
-    rows = db.get_deals_paginated(1, 50, sort_by="deal_score_desc")
+    rows = db.get_deals_paginated(1, 50, sort_by="deal_score_desc", max_age_hours=72)
     fading = [db.format_deal_row(r) for r in rows if r["last_seen_at"] < cutoff]
     return {"deals": fading}
 

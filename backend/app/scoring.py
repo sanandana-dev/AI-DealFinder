@@ -20,6 +20,7 @@ from .models import (
     Availability,
     ConfidenceBreakdown,
     DealVerdict,
+    DiscountStatus,
     ExtractionMethod,
     FakeDiscountFlag,
     HistoryStats,
@@ -611,14 +612,21 @@ def compute_requirement_match_score(offer: NormalizedOffer, intent: Optional[Any
 
     # 3. Mandatory specs (20 pts)
     spec_score = 20.0
-    required_specs = getattr(intent, "required_specs", {})
+    required_specs = dict(getattr(intent, "required_specs", {}) or {})
+    req_list = getattr(intent, "requirements", None) or getattr(intent, "spec_requirements", None)
+    if not required_specs and req_list:
+        for req in req_list:
+            required_specs[req.field] = req.value_canonical
+
     if required_specs:
         matched = 0.0
         total = len(required_specs)
         for field, req_val in required_specs.items():
             actual = getattr(offer.specs, field, None)
-            if actual:
-                if str(actual).lower() == str(req_val).lower():
+            if actual is not None:
+                act_s = str(actual).lower().replace("gb", "").replace("tb", "").strip()
+                req_s = str(req_val).lower().replace("gb", "").replace("tb", "").strip()
+                if str(actual).lower() == str(req_val).lower() or (act_s and act_s == req_s):
                     matched += 1.0
                 else:
                     matched -= 1.0
@@ -629,6 +637,11 @@ def compute_requirement_match_score(offer: NormalizedOffer, intent: Optional[Any
     # 4. Primary requirement alignment (15 pts)
     req_align_score = 15.0
     primary_req = getattr(intent, "primary_requirement", None)
+    if not primary_req:
+        uc_list = getattr(intent, "use_case", None) or getattr(intent, "use_cases", None)
+        if uc_list:
+            primary_req = uc_list[0]
+
     if primary_req:
         title_lower = (offer.source_title or "").lower()
         pr = primary_req
@@ -664,5 +677,118 @@ def compute_requirement_match_score(offer: NormalizedOffer, intent: Optional[Any
 
     total_score = round(pt_score + budget_score + spec_score + req_align_score, 1)
     return max(0.0, min(100.0, total_score))
+
+
+def compute_discount_status(
+    current_price: float,
+    mrp: Optional[float],
+    history: Optional[HistoryStats] = None,
+    fake_discount: Optional[FakeDiscountFlag] = None,
+) -> DiscountStatus:
+    """
+    Empirical discount status (S3.2):
+    - INFLATED_MRP: fake discount detected or price above average despite advertised discount
+    - UNVERIFIED: insufficient history to confirm or refute
+    - GENUINE_CLEARANCE: verified discount >= 20% off MRP and at/below 30d average
+    - REAL_DROP: price is at least 2% below 30d average
+    - STABLE: price is within 2% of 30d average
+    """
+    if fake_discount and fake_discount.is_fake_discount:
+        return DiscountStatus.INFLATED_MRP
+
+    if not history or not getattr(history, "sufficient", True) or history.avg_30d is None or history.avg_30d <= 0:
+        return DiscountStatus.UNVERIFIED
+
+    avg_30d = history.avg_30d
+    diff_pct = (avg_30d - current_price) / avg_30d * 100.0
+
+    if mrp and mrp > current_price:
+        mrp_discount = (mrp - current_price) / mrp * 100.0
+        if mrp_discount >= 20.0 and current_price <= avg_30d:
+            return DiscountStatus.GENUINE_CLEARANCE
+
+    if diff_pct >= 2.0:
+        return DiscountStatus.REAL_DROP
+
+    if abs(diff_pct) <= 2.0:
+        return DiscountStatus.STABLE
+
+    if current_price > avg_30d and mrp and mrp > current_price:
+        return DiscountStatus.INFLATED_MRP
+
+    return DiscountStatus.STABLE
+
+
+def compute_use_case_fit(offer: NormalizedOffer, intent: Optional[Any] = None) -> float:
+    """
+    Computes Use Case Fit Score (0.0 to 100.0) based on strict allow-list use cases (S3.1).
+    """
+    if intent is None or not getattr(intent, "use_case", []):
+        return 100.0
+
+    title_lower = (offer.source_title or "").lower()
+    specs = offer.specs
+    gpu = str(specs.gpu or "").lower()
+    ram = str(specs.ram or "").lower()
+
+    import re
+    scores = []
+    for uc in intent.use_case:
+        uc_lower = str(uc).lower()
+        if uc_lower == "gaming":
+            if any(k in gpu for k in ("rtx", "gtx", "radeon", "4050", "4060", "3050", "arc")) or "gaming" in title_lower:
+                scores.append(95.0)
+            elif "integrated" in gpu or "iris" in gpu:
+                scores.append(30.0)
+            else:
+                scores.append(60.0)
+        elif uc_lower in ("coding", "engineering"):
+            m_ram = re.search(r"(\d+)", ram)
+            if m_ram and int(m_ram.group(1)) >= 16:
+                scores.append(95.0)
+            elif m_ram and int(m_ram.group(1)) >= 8:
+                scores.append(75.0)
+            else:
+                scores.append(50.0)
+        elif uc_lower == "battery":
+            if any(w in title_lower for w in ("battery", "mah", "long battery", "all-day")):
+                scores.append(90.0)
+            else:
+                scores.append(70.0)
+        elif uc_lower == "camera":
+            if any(w in title_lower for w in ("camera", "mp", "ois", "portrait", "lens")):
+                scores.append(90.0)
+            else:
+                scores.append(65.0)
+        elif uc_lower in ("ai/ml", "video editing"):
+            if any(k in gpu for k in ("rtx", "4060", "4070", "4080", "4090", "apple")):
+                scores.append(95.0)
+            elif any(k in gpu for k in ("3050", "4050", "gtx")):
+                scores.append(75.0)
+            else:
+                scores.append(40.0)
+        else:
+            scores.append(80.0)
+
+    return round(sum(scores) / len(scores), 1) if scores else 100.0
+
+
+def compute_overall_value(
+    requirement_match: Optional[float],
+    use_case_fit: Optional[float],
+    deal_quality: Optional[float],
+) -> float:
+    """
+    Weighted composite score (0.0 to 100.0) combining:
+    - 40% requirement match
+    - 30% use case fit
+    - 30% deal quality (or 55/45 when deal_quality is unverified)
+    """
+    rm = requirement_match if requirement_match is not None else 50.0
+    uc = use_case_fit if use_case_fit is not None else 75.0
+    if deal_quality is not None:
+        return round(0.40 * rm + 0.30 * uc + 0.30 * deal_quality, 1)
+    else:
+        return round(0.55 * rm + 0.45 * uc, 1)
 
 

@@ -138,7 +138,9 @@ CREATE TABLE IF NOT EXISTS deals (
     historical_position_score REAL,
     cross_store_score REAL,
     reference_price_score REAL,
-    score_updated_at TEXT
+    score_updated_at TEXT,
+    discount_status TEXT DEFAULT 'unverified',
+    fetched_at TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_deals_variant_store ON deals(variant_key, store_id);
 CREATE INDEX IF NOT EXISTS idx_deals_sent ON deals(telegram_sent, last_seen_at);
@@ -1596,6 +1598,7 @@ def upsert_deal(
     cross_store_score: Optional[float] = None,
     reference_price_score: Optional[float] = None,
     score_updated_at: Optional[str] = None,
+    discount_status: Optional[str] = None,
 ) -> tuple[int, bool]:
     """Upsert deal into the `deals` table.
 
@@ -1626,8 +1629,8 @@ def upsert_deal(
                         recommendation, confidence_level, confidence_score,
                         median_90d, min_90d, max_90d, q1_price, q3_price,
                         historical_position_score, cross_store_score, reference_price_score,
-                        score_updated_at
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        score_updated_at, discount_status, fetched_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     """,
                     (
                         variant_key, product_title, brand, category, store_id, store_name, url,
@@ -1638,7 +1641,7 @@ def upsert_deal(
                         recommendation, confidence_level, confidence_score,
                         median_90d, min_90d, max_90d, q1_price, q3_price,
                         historical_position_score, cross_store_score, reference_price_score,
-                        score_ts
+                        score_ts, discount_status or "unverified", now_iso
                     ),
                 )
                 conn.commit()
@@ -1690,7 +1693,9 @@ def upsert_deal(
                     historical_position_score = COALESCE(?, historical_position_score),
                     cross_store_score = COALESCE(?, cross_store_score),
                     reference_price_score = COALESCE(?, reference_price_score),
-                    score_updated_at = ?
+                    score_updated_at = ?,
+                    discount_status = COALESCE(?, discount_status),
+                    fetched_at = ?
                 WHERE id = ?
                 """,
                 (
@@ -1702,7 +1707,7 @@ def upsert_deal(
                     recommendation, confidence_level, confidence_score,
                     median_90d, min_90d, max_90d, q1_price, q3_price,
                     historical_position_score, cross_store_score, reference_price_score,
-                    score_ts, deal_id
+                    score_ts, discount_status, now_iso, deal_id
                 ),
             )
             conn.commit()
@@ -2150,10 +2155,24 @@ def get_deals_paginated(
     verified_only: bool = False,
     primary_category: Optional[str] = None,
     subcategory: Optional[str] = None,
+    max_age_hours: Optional[int] = None,
 ) -> List[sqlite3.Row]:
     offset = max(0, (page - 1) * per_page)
     clauses = ["current_price > 0"]
     params: List[object] = []
+
+    effective_max_age = max_age_hours
+    if effective_max_age is None:
+        try:
+            from .config import settings
+            effective_max_age = getattr(settings, "deal_max_age_hours", 24)
+        except Exception:
+            effective_max_age = 24
+
+    if effective_max_age and effective_max_age > 0:
+        cutoff = (datetime.now(timezone.utc) - timedelta(hours=effective_max_age)).isoformat()
+        clauses.append("last_seen_at >= ?")
+        params.append(cutoff)
 
     if primary_category:
         clauses.append("(primary_category = ? OR category = ? OR category LIKE ?)")
@@ -2205,9 +2224,23 @@ def count_deals(
     verified_only: bool = False,
     primary_category: Optional[str] = None,
     subcategory: Optional[str] = None,
+    max_age_hours: Optional[int] = None,
 ) -> int:
     clauses = ["current_price > 0"]
     params: List[object] = []
+
+    effective_max_age = max_age_hours
+    if effective_max_age is None:
+        try:
+            from .config import settings
+            effective_max_age = getattr(settings, "deal_max_age_hours", 24)
+        except Exception:
+            effective_max_age = 24
+
+    if effective_max_age and effective_max_age > 0:
+        cutoff = (datetime.now(timezone.utc) - timedelta(hours=effective_max_age)).isoformat()
+        clauses.append("last_seen_at >= ?")
+        params.append(cutoff)
 
     if primary_category:
         clauses.append("(primary_category = ? OR category = ? OR category LIKE ?)")
@@ -2979,6 +3012,7 @@ def format_deal_row(deal: Union[sqlite3.Row, Dict[str, Any]]) -> Dict[str, Any]:
         "evidence": evidence,
         "summaryRationale": rationale,
         "scoreUpdatedAt": d.get("score_updated_at") or d.get("last_seen_at"),
+        "discount_status": d.get("discount_status") or "unverified",
     })
     return d
 

@@ -2633,7 +2633,7 @@ function normalizeProductToCard(item) {
     if (item.best_offer && item.best_offer.offer) {
       const off = item.best_offer.offer;
       price = off.final_price !== undefined ? off.final_price : 0;
-      mrp = off.original_price || (price ? Math.round(price * 1.25) : null);
+      mrp = (off.mrp && off.mrp > price) ? off.mrp : (off.original_price && off.original_price > price ? off.original_price : null);
       store = off.store_name || "Store";
       url = off.url || "#";
       imageUrl = off.image_url || null;
@@ -2652,7 +2652,7 @@ function normalizeProductToCard(item) {
     title = item.title || item.canonical_title || item.product_title || "Verified Deal";
     brand = item.brand || "";
     price = item.price !== undefined ? item.price : (item.current_price !== undefined ? item.current_price : 0);
-    mrp = item.mrp || (price ? Math.round(price * 1.25) : null);
+    mrp = (item.mrp && item.mrp > price) ? item.mrp : (item.original_price && item.original_price > price ? item.original_price : null);
     store = item.store || item.store_name || "Store";
     url = item.store_url || item.url || item.affiliate_url || "#";
     imageUrl = item.image_url || null;
@@ -2842,7 +2842,7 @@ function reconcileGridResults(container, deals) {
 function renderDealCard(deal) {
   const title = deal.product_title || deal.title || "Verified Deal";
   const price = deal.current_price !== undefined ? deal.current_price : deal.price;
-  const mrp = deal.mrp || (price ? price * 1.25 : null);
+  const mrp = (deal.mrp && deal.mrp > price) ? deal.mrp : null;
   const dispPct = deal.displayed_discount_pct !== undefined ? deal.displayed_discount_pct : (mrp && price ? Math.round(((mrp - price) / mrp) * 100) : 0);
   const verPct = deal.verified_discount_pct;
   const store = deal.store_name || deal.store || "Amazon";
@@ -3079,7 +3079,7 @@ function renderDealCard(deal) {
       <div class="card-price-row">
         <span class="card-price">${fmtINR(price)}</span>
         ${mrp ? `<span class="card-mrp">${fmtINR(mrp)}</span>` : ""}
-        <span class="card-rating">★ 4.4</span>
+        ${(deal.rating || deal.product_rating) ? `<span class="card-rating">★ ${Number(deal.rating || deal.product_rating).toFixed(1)}${deal.review_count ? ` (${Number(deal.review_count).toLocaleString()})` : ""}</span>` : ""}
       </div>
 
       ${verdictRowHtml}
@@ -4485,7 +4485,7 @@ function toggleCompare(vKey, itemData = {}) {
     variant_key: vKey,
     title: cleanTitle,
     price: price || 0,
-    mrp: itemData.mrp || (price ? Math.round(price * 1.25) : 0),
+    mrp: (itemData.mrp && itemData.mrp > price) ? itemData.mrp : null,
     store: store || "Store",
     image_url: img || "",
     deal_score: itemData.deal_score !== undefined ? itemData.deal_score : null,

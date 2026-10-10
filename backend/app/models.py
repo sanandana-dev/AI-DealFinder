@@ -242,7 +242,7 @@ class HistoryStats(BaseModel):
 class FakeDiscountFlag(BaseModel):
     is_fake_discount: bool
     advertised_discount_pct: float
-    real_discount_vs_30d_pct: Optional[float]
+    real_discount_vs_30d_pct: Optional[float] = None
     warning_message: Optional[str] = None
 
 
@@ -265,6 +265,14 @@ class DealVerdict(str, Enum):
     AVOID = "AVOID"
 
 
+class DiscountStatus(str, Enum):
+    REAL_DROP = "real_drop"
+    GENUINE_CLEARANCE = "genuine_clearance"
+    INFLATED_MRP = "inflated_mrp"
+    UNVERIFIED = "unverified"
+    STABLE = "stable"
+
+
 class ScoredOffer(BaseModel):
     offer: NormalizedOffer
     history: HistoryStats
@@ -281,8 +289,12 @@ class ScoredOffer(BaseModel):
     summary_rationale: Optional[str] = None
     empirical_deal_score: Optional[int] = None
     requirement_match_score: Optional[float] = None
+    use_case_fit_score: Optional[float] = None
     deal_quality_score: Optional[float] = None
     value_score: Optional[float] = None
+    overall_value: Optional[float] = None
+    data_confidence: Optional[str] = None
+    discount_status: Optional[str] = None
     age_match: Optional[str] = None
     gender_match: Optional[str] = None
 
@@ -309,8 +321,12 @@ class VariantResult(BaseModel):
     total_offers: int
     sources_checked: int
     requirement_match_score: Optional[float] = None
+    use_case_fit_score: Optional[float] = None
     deal_quality_score: Optional[float] = None
     value_score: Optional[float] = None
+    overall_value: Optional[float] = None
+    data_confidence: Optional[str] = None
+    discount_status: Optional[str] = None
     unverified_fields: List[str] = Field(default_factory=list)
     eligibility: str = "QUALIFIED"
 
