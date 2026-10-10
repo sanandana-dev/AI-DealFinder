@@ -11,8 +11,9 @@ from __future__ import annotations
 import re
 from typing import Any, Dict, List, Optional, Tuple
 
-from .models import ParsedIntent
+from .models import ParsedIntent, SpecRequirement
 from .normalize import (
+    extract_cpu,
     normalize_brand,
     normalize_gpu,
     normalize_ram,
@@ -118,37 +119,38 @@ _AGE_SINGLE_RE = re.compile(
 # ---------------------------------------------------------------------------
 # Range: "between 1000 and 2000", "₹1000-₹2000", "1000 to 2000", "budget 1000 to 2000"
 _RANGE_BUDGET_RE = re.compile(
-    r"\b(?:between|from|budget\s*(?:is|of)?|price\s*range|range)\s*(?:rs\.?|inr|₹)?\s*([\d,]+)\s*(k|lakh|lac)?\s*(?:-|to|and)\s*(?:rs\.?|inr|₹)?\s*([\d,]+)\s*(k|lakh|lac)?\b",
+    r"(?<![a-zA-Z0-9])\b(?:between|from|budget\s*(?:is|of)?|price\s*range|range)\s*(?:(rs\.?|inr|₹)\s*)?([\d,]+(?:\.\d+)?)\s*(k|lakh|lac|lacs|lakhs)?\s*(?:-|to|and)\s*(?:(rs\.?|inr|₹)\s*)?([\d,]+(?:\.\d+)?)\s*(k|lakh|lac|lacs|lakhs)?(?![a-zA-Z0-9])",
     re.I,
 )
 # Compact range without prefix: "1000 to 2000", "1000 - 2000", "₹1000 - ₹2000"
 _COMPACT_RANGE_BUDGET_RE = re.compile(
-    r"\b(?:rs\.?|inr|₹)?\s*([\d,]+)\s*(k|lakh|lac)?\s*(?:-|to)\s*(?:rs\.?|inr|₹)?\s*([\d,]+)\s*(k|lakh|lac)?\b",
+    r"(?<![a-zA-Z0-9])(?:(rs\.?|inr|₹)\s*)?([\d,]+(?:\.\d+)?)\s*(k|lakh|lac|lacs|lakhs)?\s*(?:-|to)\s*(?:(rs\.?|inr|₹)\s*)?([\d,]+(?:\.\d+)?)\s*(k|lakh|lac|lacs|lakhs)?(?![a-zA-Z0-9])",
     re.I,
 )
+_RANGE_RE = _COMPACT_RANGE_BUDGET_RE
 
 # Under / Below / Less than / <= / within / maximum / max / upto / budget X / X or less
 _UNDER_BUDGET_RE = re.compile(
-    r"\b(?:under|below|less\s+than|within|upto|up\s+to|maximum|max|budget\s*(?:is|of|around|approx|approximately)?|"
-    r"my\s+budget\s*(?:is|of)?|around|approx|approximately|at\s*most)\s*"
-    r"(?:rs\.?|inr|₹)?\s*([\d,]+)\s*(k|lakh|lac)?\s*(?:rs\.?|inr|₹|rupees)?\b",
+    r"(?:\b(?:under|below|less\s+than|within|upto|up\s+to|maximum|max|budget\s*(?:is|of|around|approx|approximately)?|"
+    r"my\s+budget\s*(?:is|of)?|around|approx|approximately|at\s*most)|<=?|<)\s*"
+    r"(?:rs\.?|inr|₹)?\s*([\d,]+(?:\.\d+)?)\s*(k|lakh|lac|lacs|lakhs)?\s*(?:rs\.?|inr|₹|rupees)?\b",
     re.I,
 )
 # Trailing "or less": "500rs or less", "₹500 or less", "500 or less"
 _OR_LESS_BUDGET_RE = re.compile(
-    r"\b(?:rs\.?|inr|₹)?\s*([\d,]+)\s*(k|lakh|lac)?\s*(?:rs\.?|inr|₹|rupees)?\s+or\s+less\b",
+    r"\b(?:rs\.?|inr|₹)?\s*([\d,]+(?:\.\d+)?)\s*(k|lakh|lac|lacs|lakhs)?\s*(?:rs\.?|inr|₹|rupees)?\s+or\s+less\b",
     re.I,
 )
 # Attached or immediate currency: "500rs", "500 rs", "rs 500", "rs. 500", "₹500", "35000rs"
 _EXPLICIT_PRICE_TAG_RE = re.compile(
-    r"\b(?:rs\.?|inr|₹)\s*([\d,]+)\s*(k|lakh|lac)?\b|\b([\d,]+)\s*(k|lakh|lac)?\s*(?:rs\.?|inr|₹|rupees)\b",
+    r"\b(?:rs\.?|inr|₹)\s*([\d,]+(?:\.\d+)?)\s*(k|lakh|lac|lacs|lakhs)?\b|\b([\d,]+(?:\.\d+)?)\s*(k|lakh|lac|lacs|lakhs)?\s*(?:rs\.?|inr|₹|rupees)\b",
     re.I,
 )
 
 # Above / Over / More than / Min / At least / Minimum
 _ABOVE_BUDGET_RE = re.compile(
-    r"\b(?:above|over|more\s+than|greater\s+than|from|min|minimum|at\s+least|>=?)\s*"
-    r"(?:rs\.?|inr|₹)?\s*([\d,]+)\s*(k|lakh|lac)?\s*(?:rs\.?|inr|₹|rupees)?\b",
+    r"(?:\b(?:above|over|more\s+than|greater\s+than|from|min|minimum|at\s+least)|>=?|>)\s*"
+    r"(?:rs\.?|inr|₹)?\s*([\d,]+(?:\.\d+)?)\s*(k|lakh|lac|lacs|lakhs)?\s*(?:rs\.?|inr|₹|rupees)?\b",
     re.I,
 )
 
@@ -250,7 +252,7 @@ def _to_number(raw: str, is_k: Optional[str] = None) -> float:
         k_lower = is_k.lower().strip()
         if k_lower == "k":
             val *= 1000.0
-        elif k_lower in ("lakh", "lac"):
+        elif k_lower in ("lakh", "lac", "lakhs", "lacs"):
             val *= 100000.0
     return val
 
@@ -306,26 +308,46 @@ def extract_budget_constraints(text: str) -> Tuple[Optional[float], Optional[flo
 
     # 1. Range budget (e.g. "between 1000 and 2000", "1000 to 2000", "₹1000-₹2000")
     m_range = _RANGE_BUDGET_RE.search(lowered)
+    is_compact = False
     if not m_range:
-        # Check compact range if has currency or numbers >= 100
+        # Check compact range if has currency, suffix, or numbers with >=4 digits on both sides
         m_c = _COMPACT_RANGE_BUDGET_RE.search(lowered)
         if m_c:
-            tail = lowered[m_c.end():]
-            if not _NON_BUDGET_UNITS.match(tail):
-                v1 = _to_number(m_c.group(1), m_c.group(2))
-                v2 = _to_number(m_c.group(3), m_c.group(4))
-                has_cur = bool("inr" in lowered or "rs" in lowered or "₹" in text)
-                if has_cur or (v1 >= 100 and v2 >= 100):
-                    m_range = m_c
+            m_range = m_c
+            is_compact = True
 
     if m_range:
         tail = lowered[m_range.end():]
         if not _NON_BUDGET_UNITS.match(tail):
-            v1 = _to_number(m_range.group(1), m_range.group(2))
-            v2 = _to_number(m_range.group(3), m_range.group(4))
-            budget_min = min(v1, v2)
-            budget_max = max(v1, v2)
-            return budget_min, budget_max, currency
+            # Groups: (1: cur1, 2: num1, 3: suf1, 4: cur2, 5: num2, 6: suf2)
+            cur1 = m_range.group(1)
+            raw1 = m_range.group(2)
+            suf1 = m_range.group(3)
+            cur2 = m_range.group(4)
+            raw2 = m_range.group(5)
+            suf2 = m_range.group(6)
+            has_cur = bool(cur1 or cur2 or "inr" in lowered or "rs" in lowered or "₹" in text)
+            has_suf = bool(suf1 or suf2)
+            d1 = len(re.sub(r"[^\d]", "", raw1))
+            d2 = len(re.sub(r"[^\d]", "", raw2))
+            has_4digits = (d1 >= 4 and d2 >= 4)
+            has_price_word = bool(re.search(r"\b(?:budget|price|cost|range)\b", lowered))
+
+            # Avoid false positives like "i5-12450H", "128-256GB", "4050-4060"
+            prefix = lowered[max(0, m_range.start() - 5):m_range.start()]
+            suffix = lowered[m_range.end():min(len(lowered), m_range.end() + 5)]
+            is_embedded = bool(re.search(r"[a-z]$", prefix) or re.search(r"^[a-z]", suffix))
+
+            valid_range = not is_embedded and (
+                has_cur or has_suf or (not is_compact and has_4digits) or (has_price_word and has_4digits)
+            )
+
+            if valid_range:
+                v1 = _to_number(raw1, suf1)
+                v2 = _to_number(raw2, suf2)
+                budget_min = min(v1, v2)
+                budget_max = max(v1, v2)
+                return budget_min, budget_max, currency
 
     # 2. Under / Max budget (e.g. "under 500rs", "below ₹35000", "within 500")
     m_under = _UNDER_BUDGET_RE.search(lowered)
@@ -593,26 +615,43 @@ def parse_query(raw_query: str) -> ParsedIntent:
         intent.category = NormalizedCategory("laptops")
         intent.category_confidence = 0.98
 
-    # 5. Use Case Extraction
+    # 5. Use Case Extraction (Strict allow-list per S2.1)
+    ALLOWED_USE_CASES = {"gaming", "coding", "video editing", "engineering", "ai/ml", "camera", "battery"}
     use_cases: List[str] = []
     if re.search(r"\b(gaming|gamer|games|esports)\b", lowered):
         use_cases.append("gaming")
-    if re.search(r"\b(engineering)\b", lowered):
+    if re.search(r"\b(engineering|autocad|cad|matlab)\b", lowered):
         use_cases.append("engineering")
     if re.search(r"\b(coding|programming|developer|software|code)\b", lowered):
         use_cases.append("coding")
     if re.search(r"\b(ai/ml|ai|ml|machine\s*learning|deep\s*learning|data\s*science)\b", lowered):
-        use_cases.append("ai_ml")
-    if re.search(r"\b(video\s*editing|photo\s*editing|editing|creator)\b", lowered):
-        use_cases.append("editing")
-    if re.search(r"\b(student|college|study|school)\b", lowered):
-        use_cases.append("student")
-    if re.search(r"\b(office|work|productivity|business)\b", lowered):
-        use_cases.append("office")
-    intent.use_case = use_cases
+        use_cases.append("ai/ml")
+    if re.search(r"\b(video\s*editing|photo\s*editing|editing|creator|content\s*creation)\b", lowered):
+        use_cases.append("video editing")
+    if re.search(r"\b(camera|photo|photos|photography)\b", lowered):
+        use_cases.append("camera")
+    if re.search(r"\b(battery|battery\s*life|battery\s*backup)\b", lowered):
+        use_cases.append("battery")
+    intent.use_case = [u for u in dict.fromkeys(use_cases) if u in ALLOWED_USE_CASES]
 
-    # 6. Brand Extraction
+    # 6. Brand Extraction & Brand Exclusions
+    excluded_brands: List[str] = []
+    for m_ex in re.finditer(r"\b(?:not|without|except|excluding|no)\s+([a-zA-Z0-9\.\'\-]+)\b", lowered):
+        ex_word = m_ex.group(1).strip()
+        b_ex = normalize_brand(ex_word)
+        if b_ex:
+            excluded_brands.append(b_ex)
+    intent.excluded_brands = list(dict.fromkeys(excluded_brands))
+
     intent.brand = normalize_brand(lowered)
+    if intent.brand and intent.brand in intent.excluded_brands:
+        intent.brand = None
+
+    # Contradictory budget warning
+    if intent.min_price is not None and intent.max_price is not None and intent.min_price > intent.max_price:
+        intent.parse_warnings.append(
+            f"Contradictory budget requirements: min price ₹{intent.min_price:,.0f} exceeds max price ₹{intent.max_price:,.0f}"
+        )
 
     # 7. Material Extraction
     for mat in _MATERIALS:
@@ -637,20 +676,49 @@ def parse_query(raw_query: str) -> ParsedIntent:
             break
 
     # 10. Hardware specs for electronics (RAM, Storage, GPU, Screen)
+    def _detect_op(text: str, token_str: str, default: str = "gte") -> str:
+        idx = text.find(token_str)
+        if idx == -1:
+            return default
+        prefix = text[max(0, idx - 25):idx]
+        suffix = text[idx + len(token_str):min(len(text), idx + len(token_str) + 20)]
+        surrounding = f"{prefix} {suffix}"
+        if re.search(r"\b(at\s*least|min(?:imum)?|minimum|>=?|≥)\b", prefix) or re.search(r"\b(or\s*more|\+)\b", suffix):
+            return "gte"
+        if re.search(r"\b(at\s*most|max(?:imum)?|maximum|<=?|≤)\b", prefix) or re.search(r"\b(or\s*less)\b", suffix):
+            return "lte"
+        if re.search(r"\b(exact|exactly|only)\b", surrounding):
+            return "eq"
+        return default
+
     ram = normalize_ram(lowered)
+    ram_op = "gte"
     m_ram_int = re.search(r"\b(?:at\s*least\s*|min(?:imum)?\s*)?(\d+)\s*gb\s*ram\b|\b(?:at\s*least\s*|min(?:imum)?\s*)?([2468]|12|16|24|32|64)\s*gb\b(?!\s*(?:ssd|hdd|storage|rom|emmc))", lowered)
     if m_ram_int:
         r_val = m_ram_int.group(1) or m_ram_int.group(2)
         intent.ram_min_gb = int(r_val)
         ram = f"{intent.ram_min_gb}GB"
+        ram_op = _detect_op(lowered, f"{r_val}gb", default="gte")
     elif ram:
         m_r = re.search(r"(\d+)", ram)
         if m_r:
             intent.ram_min_gb = int(m_r.group(1))
-    if ram:
+            ram_op = _detect_op(lowered, ram.lower(), default="gte")
+
+    if ram and intent.ram_min_gb:
         intent.required_specs["ram"] = ram
+        intent.requirements.append(
+            SpecRequirement(
+                field="ram",
+                op=ram_op,
+                value_canonical=intent.ram_min_gb,
+                mandatory=True,
+                source="query",
+            )
+        )
 
     storage = normalize_storage(lowered)
+    storage_op = "gte"
     for m_stor in re.finditer(r"\b(?:at\s*least\s*|min(?:imum)?\s*)?(\d+)\s*(gb|tb)\s*(ssd|hdd|nvme|emmc)?\b", lowered):
         val_str, unit_str, stype_str = m_stor.groups()
         val_int = int(val_str) * (1024 if unit_str.lower() == "tb" else 1)
@@ -658,6 +726,7 @@ def parse_query(raw_query: str) -> ParsedIntent:
             continue
         intent.storage_min_gb = val_int
         storage = f"{val_str}{unit_str.upper()}"
+        storage_op = _detect_op(lowered, f"{val_str}{unit_str}", default="gte")
         if stype_str:
             intent.storage_type = "SSD" if stype_str.lower() in ("ssd", "nvme") else stype_str.upper()
         break
@@ -675,13 +744,66 @@ def parse_query(raw_query: str) -> ParsedIntent:
             pass
         else:
             intent.required_specs["storage"] = storage
+            if intent.storage_min_gb:
+                intent.requirements.append(
+                    SpecRequirement(
+                        field="storage",
+                        op=storage_op,
+                        value_canonical=intent.storage_min_gb,
+                        mandatory=True,
+                        source="query",
+                    )
+                )
 
     gpu = normalize_gpu(lowered)
     if gpu:
         intent.required_specs["gpu"] = gpu
+        intent.requirements.append(
+            SpecRequirement(
+                field="gpu",
+                op="eq",
+                value_canonical=gpu,
+                mandatory=True,
+                source="query",
+            )
+        )
+
     screen = normalize_screen(lowered)
     if screen:
         intent.required_specs["screen_size"] = screen
+        intent.requirements.append(
+            SpecRequirement(
+                field="screen_size",
+                op=_detect_op(lowered, screen.lower(), default="eq"),
+                value_canonical=screen,
+                mandatory=True,
+                source="query",
+            )
+        )
+
+    cpu = extract_cpu(lowered)
+    if cpu:
+        intent.required_specs["cpu"] = cpu
+        intent.requirements.append(
+            SpecRequirement(
+                field="cpu",
+                op="eq",
+                value_canonical=cpu,
+                mandatory=True,
+                source="query",
+            )
+        )
+
+    if intent.brand:
+        intent.requirements.append(
+            SpecRequirement(
+                field="brand",
+                op="eq",
+                value_canonical=intent.brand,
+                mandatory=True,
+                source="query",
+            )
+        )
 
     # 11. Fit, Style, Size for fashion
     for fit_name, fit_pat in _FIT_PATTERNS:

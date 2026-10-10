@@ -19,6 +19,8 @@ import re
 
 logger = logging.getLogger("dealfinder.orchestrator")
 
+_background_tasks: set[asyncio.Task] = set()
+
 from . import db
 from .config import settings
 from .adapters.base import BaseStoreAdapter
@@ -292,9 +294,11 @@ async def run_search(
             specs = normalize_offer_specs(raw, hint_brand=intent.brand)
             price = raw.raw_price or 0.0
             final_price = price + (raw.shipping_cost or 0.0)
+            key_str = f"{raw.store_id}:{raw.url}"
+            off_id = hashlib.sha256(key_str.encode("utf-8")).hexdigest()
             normalized_offers.append(
                 NormalizedOffer(
-                    offer_id=f"{raw.store_id}:{raw.url}",
+                    offer_id=off_id,
                     store_id=raw.store_id,
                     store_name=raw.store_name,
                     url=raw.url,
@@ -320,99 +324,146 @@ async def run_search(
             )
 
     # Discard any offer whose URL is fake, mock, or otherwise not reachable, or price is not positive
-    normalized_offers = [
+    valid_offers = [
         o for o in normalized_offers
         if is_valid_product_url(o.url) and o.final_price > 0
     ]
 
-    normalized_offers = _apply_intent_filters(normalized_offers, intent)
+    from .requirements import check_offer_requirements, OfferEligibility
+    from collections import Counter
 
-    groups = group_offers_into_variants(normalized_offers)
+    qualified_offers: List[NormalizedOffer] = []
+    unverified_offers: List[NormalizedOffer] = []
+    offer_unv_fields_map: Dict[str, List[str]] = {}
+    excluded_counts: Counter = Counter()
 
-    variant_results: List[VariantResult] = []
-    all_observations: List[tuple] = []
-    for group in groups:
-        variant_key = group[0].specs.variant_key()
-        history_points = _history_points_for_group(variant_key, group)
-        history_stats = compute_history_stats(history_points)
+    for o in valid_offers:
+        eligibility, checks, unv_f = check_offer_requirements(o, intent)
+        if eligibility == OfferEligibility.EXCLUDED:
+            mismatches = [c.evidence for c in checks if c.verdict == "VERIFIED_MISMATCH"]
+            reason = mismatches[0] if mismatches else "Requirement mismatch"
+            excluded_counts[reason] += 1
+        elif eligibility == OfferEligibility.UNVERIFIED:
+            unverified_offers.append(o)
+            offer_unv_fields_map[o.offer_id] = unv_f
+        else:
+            qualified_offers.append(o)
 
-        # Combine historical points and current scraped offers into observations
-        observations = [
-            PriceObservation(price=p.price, mrp=p.mrp, store_id="history", observed_at=p.observed_at)
-            for p in history_points
+    def _derive_group_specs(group: List[NormalizedOffer]) -> NormalizedSpecs:
+        base = group[0].specs.model_copy()
+        fields_to_check = [
+            "brand", "model", "storage", "ram", "color", "screen_size",
+            "gpu", "cpu", "generation", "bundle", "product_type", "gender",
+            "fashion_fit", "fashion_style", "fashion_size"
         ]
-        for o in group:
-            observations.append(
-                PriceObservation(price=o.final_price, mrp=o.mrp, store_id=o.store_id, observed_at=o.checked_at)
-            )
+        for f in fields_to_check:
+            vals = {getattr(o.specs, f) for o in group if getattr(o.specs, f) is not None}
+            if len(vals) == 1:
+                setattr(base, f, next(iter(vals)))
+            elif len(vals) > 1:
+                setattr(base, f, None)
+        return base
 
-        from .models import Availability
-        in_stock_competitors = [o.final_price for o in group if o.availability == Availability.IN_STOCK]
+    def _process_groups(offer_list: List[NormalizedOffer], is_unverified: bool = False) -> List[VariantResult]:
+        groups = group_offers_into_variants(offer_list, category=intent.category)
+        res_list: List[VariantResult] = []
+        for group in groups:
+            group_specs = _derive_group_specs(group)
+            variant_key = group_specs.variant_key()
+            prod_id = hashlib.sha256(variant_key.encode("utf-8")).hexdigest()
+            history_points = _history_points_for_group(variant_key, group)
+            history_stats = compute_history_stats(history_points)
 
-        scored_offers: List[ScoredOffer] = []
-        for offer in group:
-            avail_val = offer.availability.value if hasattr(offer.availability, "value") else str(offer.availability)
-            iso_ts = offer.checked_at.isoformat() if hasattr(offer.checked_at, "isoformat") else str(offer.checked_at)
-            p_basis = getattr(offer, "price_basis", "currency_marked")
-            if avail_val.lower() == "in_stock" and p_basis != "unknown" and offer.final_price > 0:
-                ext_val = offer.extraction_method.value if hasattr(offer.extraction_method, "value") else str(offer.extraction_method)
-                all_observations.append((
-                    variant_key, offer.store_id, offer.final_price, offer.mrp, iso_ts,
-                    variant_key, iso_ts, avail_val, offer.seller_name, offer.offer_id,
-                    ext_val, iso_ts, 1
-                ))
-            confidence = compute_confidence(offer)
-            fake_flag = detect_fake_discount(offer.final_price, offer.mrp, history_stats)
-            other_comps = [p for p in in_stock_competitors if p != offer.final_price] or in_stock_competitors
-            score_out = compute_deal_score(
-                offer,
-                history_stats,
-                confidence,
-                competitor_prices=other_comps,
-                observations=observations,
-            )
-            score, verdict, explanation = score_out.score, score_out.verdict, score_out.explanation
-            emp = getattr(score_out, "empirical", None)
-            req_score = compute_requirement_match_score(offer, intent)
-            val_score = price_competitiveness(offer.final_price, history_stats.avg_30d) or (score if score is not None else 50.0)
-            scored_offers.append(
-                ScoredOffer(
-                    offer=offer,
-                    history=history_stats,
-                    fake_discount=fake_flag,
-                    confidence=confidence,
-                    deal_score=score,
-                    verdict=verdict,
-                    explanation=explanation,
-                    recommendation=emp.recommendation.value if emp else None,
-                    confidence_level=emp.confidence.value if emp else None,
-                    confidence_score=emp.confidence_score if emp else None,
-                    subscores=emp.subscores.model_dump() if emp else None,
-                    evidence=emp.evidence.model_dump() if emp else None,
-                    summary_rationale=emp.summary_rationale if emp else None,
-                    empirical_deal_score=emp.deal_score if emp else None,
-                    requirement_match_score=req_score,
-                    deal_quality_score=score,
-                    value_score=round(val_score, 1),
+            observations = [
+                PriceObservation(price=p.price, mrp=p.mrp, store_id="history", observed_at=p.observed_at)
+                for p in history_points
+            ]
+            for o in group:
+                observations.append(
+                    PriceObservation(price=o.final_price, mrp=o.mrp, store_id=o.store_id, observed_at=o.checked_at)
+                )
+
+            from .models import Availability
+            in_stock_competitors = [o.final_price for o in group if o.availability == Availability.IN_STOCK]
+
+            scored_offers: List[ScoredOffer] = []
+            for offer in group:
+                avail_val = offer.availability.value if hasattr(offer.availability, "value") else str(offer.availability)
+                iso_ts = offer.checked_at.isoformat() if hasattr(offer.checked_at, "isoformat") else str(offer.checked_at)
+                p_basis = getattr(offer, "price_basis", "currency_marked")
+                if avail_val.lower() == "in_stock" and p_basis != "unknown" and offer.final_price > 0:
+                    ext_val = offer.extraction_method.value if hasattr(offer.extraction_method, "value") else str(offer.extraction_method)
+                    all_observations.append((
+                        variant_key, offer.store_id, offer.final_price, offer.mrp, iso_ts,
+                        variant_key, iso_ts, avail_val, offer.seller_name, offer.offer_id,
+                        ext_val, iso_ts, 1
+                    ))
+                confidence = compute_confidence(offer)
+                fake_flag = detect_fake_discount(offer.final_price, offer.mrp, history_stats)
+                other_comps = [p for p in in_stock_competitors if p != offer.final_price] or in_stock_competitors
+                score_out = compute_deal_score(
+                    offer,
+                    history_stats,
+                    confidence,
+                    competitor_prices=other_comps,
+                    observations=observations,
+                )
+                score, verdict, explanation = score_out.score, score_out.verdict, score_out.explanation
+                emp = getattr(score_out, "empirical", None)
+                req_score = compute_requirement_match_score(offer, intent)
+                val_score = price_competitiveness(offer.final_price, history_stats.avg_30d) or (score if score is not None else 50.0)
+                scored_offers.append(
+                    ScoredOffer(
+                        offer=offer,
+                        history=history_stats,
+                        fake_discount=fake_flag,
+                        confidence=confidence,
+                        deal_score=score,
+                        verdict=verdict,
+                        explanation=explanation,
+                        recommendation=emp.recommendation.value if emp else None,
+                        confidence_level=emp.confidence.value if emp else None,
+                        confidence_score=emp.confidence_score if emp else None,
+                        subscores=emp.subscores.model_dump() if emp else None,
+                        evidence=emp.evidence.model_dump() if emp else None,
+                        summary_rationale=emp.summary_rationale if emp else None,
+                        empirical_deal_score=emp.deal_score if emp else None,
+                        requirement_match_score=req_score,
+                        deal_quality_score=score,
+                        value_score=round(val_score, 1),
+                    )
+                )
+
+            best = _pick_best_offer(scored_offers)
+            group_unv = []
+            if is_unverified:
+                for o in group:
+                    group_unv.extend(offer_unv_fields_map.get(o.offer_id, []))
+                group_unv = list(dict.fromkeys(group_unv))
+
+            res_list.append(
+                VariantResult(
+                    variant_key=variant_key,
+                    product_id=prod_id,
+                    canonical_title=canonical_title(group_specs, group[0].source_title),
+                    specs=group_specs,
+                    image_url=next((o.offer.image_url for o in scored_offers if o.offer.image_url), None),
+                    best_offer=best,
+                    all_offers=sorted(scored_offers, key=lambda so: so.offer.final_price),
+                    total_offers=len(scored_offers),
+                    sources_checked=sources_checked,
+                    requirement_match_score=best.requirement_match_score,
+                    deal_quality_score=best.deal_quality_score,
+                    value_score=best.value_score,
+                    unverified_fields=group_unv,
+                    eligibility="UNVERIFIED" if is_unverified else "QUALIFIED",
                 )
             )
+        return res_list
 
-        best = _pick_best_offer(scored_offers)
-        variant_results.append(
-            VariantResult(
-                variant_key=variant_key,
-                canonical_title=canonical_title(group[0].specs, group[0].source_title),
-                specs=group[0].specs,
-                image_url=next((o.offer.image_url for o in scored_offers if o.offer.image_url), None),
-                best_offer=best,
-                all_offers=sorted(scored_offers, key=lambda so: so.offer.final_price),
-                total_offers=len(scored_offers),
-                sources_checked=sources_checked,
-                requirement_match_score=best.requirement_match_score,
-                deal_quality_score=best.deal_quality_score,
-                value_score=best.value_score,
-            )
-        )
+    all_observations: List[tuple] = []
+    variant_results = _process_groups(qualified_offers, is_unverified=False)
+    unverified_variant_results = _process_groups(unverified_offers, is_unverified=True)
 
     from .models import Availability
 
@@ -425,17 +476,21 @@ async def run_search(
         return (in_stock, round(req_score, 1), deal_score, confidence)
 
     variant_results.sort(key=_variant_sort_key, reverse=True)
+    unverified_variant_results.sort(key=_variant_sort_key, reverse=True)
 
-    # Persist price observations, products, and offers in a background task so client search response returns instantly
-    batch_obs, batch_prods, batch_offs = _prepare_batch_persistence_data(variant_results, all_observations, intent)
+    # Persist price observations, products, and offers in a background task
+    batch_obs, batch_prods, batch_offs = _prepare_batch_persistence_data(
+        variant_results + unverified_variant_results, all_observations, intent
+    )
     if batch_obs or batch_prods or batch_offs:
         async def _do_persist():
             try:
                 await asyncio.to_thread(db.batch_persist_search_results, batch_obs, batch_prods, batch_offs)
             except Exception as exc:
                 logger.warning("[ORCHESTRATOR] Batch persistence error: %s", exc)
-        asyncio.create_task(_do_persist())
-
+        task = asyncio.create_task(_do_persist())
+        _background_tasks.add(task)
+        task.add_done_callback(_background_tasks.discard)
 
     # Background Stale-While-Revalidate: if this search found 0 results due to store errors,
     # serve the previously cached results if available (only when use_cache is True)
@@ -474,6 +529,8 @@ async def run_search(
         source_errors=source_errors,
         total_matches=len(variant_results),
         results=variant_results,
+        unverified_results=unverified_variant_results,
+        excluded_summary=[{"reason": r, "count": c} for r, c in sorted(excluded_counts.items())],
         warnings=_build_warnings(intent, variant_results, sources_successful, sources_checked, scrape_results) + circuit_breaker_warnings,
         source_results=source_results,
     )

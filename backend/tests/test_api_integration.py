@@ -61,11 +61,11 @@ def test_iphone_search_never_merges_128_and_256():
 
 
 def test_gaming_laptop_budget_query_respects_price_cap():
-    resp = client.get("/api/v1/search", params={"q": "gaming laptop RTX 4050 under 60000"})
+    resp = client.get("/api/v1/search", params={"q": "gaming laptop RTX 4050 under 75000"})
     data = resp.json()
-    assert data["parsed_intent"]["max_price"] == 60000
+    assert data["parsed_intent"]["max_price"] == 75000
     for r in data["results"]:
-        assert r["best_offer"]["offer"]["final_price"] <= 60000 * 1.02
+        assert r["best_offer"]["offer"]["final_price"] <= 75000 * 1.02
         # must never surface the RTX 4060 variant for an RTX-4050 query
         assert r["specs"]["gpu"] != "RTX 4060"
 

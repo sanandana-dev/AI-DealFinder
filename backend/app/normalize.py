@@ -51,7 +51,7 @@ def is_valid_product_url(url: Optional[str]) -> bool:
 
 _STORAGE_RE = re.compile(r"(\d+(?:\.\d+)?)\s*-?\s*(gb|tb|gigabytes?|terabytes?)\b", re.I)
 _RAM_RE = re.compile(
-    r"(\d+)\s*gb\b(?=.{0,15}?\b(?:ram|ddr\d))|\bram\b.{0,6}?(\d+)\s*gb", re.I
+    r"(\d+)\s*gb\b(?=.{0,5}?\b(?:ram|ddr\d))|\bram\b.{0,6}?(\d+)\s*gb", re.I
 )
 _SCREEN_RE = re.compile(r"(\d{1,2}(?:\.\d)?)\s*(?:inch|in\b|\")", re.I)
 
@@ -75,10 +75,24 @@ _GPU_ALIASES = {
     "gtx1650": "GTX 1650", "gtx 1650": "GTX 1650",
 }
 
+_INTEGRATED_GPU_PATTERNS = [
+    r"\bbuilt.in\s+graphics\b",
+    r"\bintegrated\s+graphics\b",
+    r"\bintel\s+(?:uhd|iris|xe|graphics)\b",
+    r"\bamd\s+radeon\s+(?:610m|680m|660m|740m|780m)\b",
+    r"\buhd\s+graphics\b",
+    r"\bintel\s+graphics\b",
+]
+
 KNOWN_BRANDS = {
-    # Electronics
+    # Electronics & Gadgets
     "apple", "samsung", "sony", "boat", "jbl", "dell", "hp", "lenovo", "asus",
     "acer", "msi", "oneplus", "xiaomi", "realme", "lg", "google", "nothing",
+    "motorola", "vivo", "oppo", "poco", "philips", "noise", "canon", "nikon",
+    "logitech", "panasonic", "whirlpool", "bosch", "tcl", "nintendo", "xbox",
+    "gopro", "kindle",
+    # Appliances & Kitchen
+    "prestige", "pigeon", "bajaj", "havells", "crompton", "morphy richards", "kent",
     # Fashion & Footwear
     "nike", "adidas", "puma", "reebok", "under armour", "asics", "new balance",
     "skechers", "woodland", "bata", "crocs", "red tape", "sparx",
@@ -94,6 +108,8 @@ PRODUCT_BRAND_HINTS = {
     "galaxy": "samsung",
     "pixel": "google",
     "playstation": "sony", "bravia": "sony",
+    "xbox": "microsoft",
+    "kindle": "amazon",
 }
 
 
@@ -109,23 +125,207 @@ def _clean_number(n: str) -> str:
     return n.rstrip("0").rstrip(".") if "." in n else n
 
 
-def normalize_storage(text: str) -> Optional[str]:
-    for m in _STORAGE_RE.finditer(text):
-        after = text[m.end():m.end() + 10].lower()
-        if re.match(r"^\s*ram\b", after):
-            continue
-        value, unit = m.groups()
-        unit = "TB" if unit.lower().startswith(("t",)) else "GB"
-        return f"{_clean_number(value)}{unit}"
+def extract_cpu(text: str) -> Optional[str]:
+    """Extract CPU from text (Intel Core i3/i5/i7/i9, AMD Ryzen 3/5/7/9, Apple M-series, Snapdragon)."""
+    if not text:
+        return None
+    lowered = text.lower()
+
+    # Intel Core with model suffix: e.g. "Core i7-13620H", "i5-12450H", "Intel Core i7 13700H"
+    m_intel = re.search(r"\b(?:intel\s+)?(core\s+i[3579](?:-|\s+)\d{4,5}[a-z0-9]*)\b", text, re.I)
+    if m_intel:
+        raw = m_intel.group(1)
+        return re.sub(r"\s+", " ", re.sub(r"core\s+i([3579])[\s-]+", r"Core i\1-", raw, flags=re.I))
+    m_intel_bare = re.search(r"\b(?:intel\s+)?(i[3579]-\d{4,5}[a-z0-9]*)\b", text, re.I)
+    if m_intel_bare:
+        raw = m_intel_bare.group(1)
+        return f"Core {raw.capitalize()}"
+    m_intel_gen = re.search(r"\b(?:intel\s+)?(core\s+i[3579])\b", text, re.I)
+    if m_intel_gen:
+        return re.sub(r"\s+", " ", m_intel_gen.group(1)).title()
+    m_intel_series = re.search(r"\b(?:intel\s+)?(?:core\s+)?i([3579])\b", text, re.I)
+    if m_intel_series:
+        return f"Core i{m_intel_series.group(1)}"
+
+    # AMD Ryzen: e.g. "Ryzen 5 7535HS", "AMD Ryzen 7 7840HS", "Ryzen 5-5600H"
+    m_amd = re.search(r"\b(?:amd\s+)?(ryzen\s+[3579](?:-|\s+)\d{4,5}[a-z0-9]*)\b", text, re.I)
+    if m_amd:
+        raw = m_amd.group(1)
+        parts = re.split(r"[\s-]+", raw)
+        if len(parts) >= 3:
+            return f"Ryzen {parts[1]} {parts[2].upper()}"
+        return raw.title()
+    m_amd_gen = re.search(r"\b(?:amd\s+)?(ryzen\s+[3579])\b", text, re.I)
+    if m_amd_gen:
+        return re.sub(r"\s+", " ", m_amd_gen.group(1)).title()
+
+    # Apple M-series: e.g. "M1", "M2 Pro", "M3 Max", "M4"
+    m_apple = re.search(r"\b(m[1234](?:\s+(?:pro|max|ultra))?)\b", text, re.I)
+    if m_apple:
+        return m_apple.group(1).upper()
+
+    # Snapdragon
+    m_snap = re.search(r"\b(snapdragon\s+(?:8\s+gen\s+\d+|[4678]\s+(?:gen\s+\d+|plus)?|\d{3,4}))\b", text, re.I)
+    if m_snap:
+        return re.sub(r"\s+", " ", m_snap.group(1)).title()
+
     return None
 
 
+def extract_specs_with_provenance(
+    text: str,
+    raw_specs: Optional[Dict[str, str]] = None,
+) -> Tuple[Optional[str], Optional[str], Dict[str, str]]:
+    """
+    Label-aware extraction of RAM and storage with provenance tracking (S2.2).
+    Returns (ram, storage, spec_sources).
+    Sources: 'structured' | 'raw_specs' | 'title_labeled' | 'title_inferred'.
+    """
+    raw_specs = raw_specs or {}
+    spec_sources: Dict[str, str] = {}
+    ram: Optional[str] = None
+    storage: Optional[str] = None
+
+    # 1. From raw_specs if present
+    if raw_specs.get("ram"):
+        m_r = re.search(r"(\d+)\s*gb", str(raw_specs["ram"]).lower())
+        if m_r:
+            ram = f"{m_r.group(1)}GB"
+            spec_sources["ram"] = "raw_specs"
+    if raw_specs.get("storage"):
+        m_s = re.search(r"(\d+(?:\.\d+)?)\s*(tb|gb)", str(raw_specs["storage"]).lower())
+        if m_s:
+            v_num = _clean_number(m_s.group(1))
+            storage = f"{v_num}{m_s.group(2).upper()}"
+            spec_sources["storage"] = "raw_specs"
+
+    if ram and storage:
+        return ram, storage, spec_sources
+
+    lowered = (text or "").lower()
+
+    # 2. Phone patterns: "A GB + B GB", "A/B GB", "A+B GB", "A GB / B GB", "(A GB, B GB)"
+    m_phone = re.search(
+        r"\b(\d{1,2})\s*gb\s*(?:\+|/|,|\s*\+\s*|\s*/\s*)\s*(\d{2,4})\s*gb\b",
+        lowered,
+    )
+    if not m_phone:
+        m_phone = re.search(r"\b(\d{1,2})\s*/\s*(\d{2,4})\s*gb\b", lowered)
+
+    if m_phone:
+        a_val = int(m_phone.group(1))
+        b_val = int(m_phone.group(2))
+        if a_val in (2, 3, 4, 6, 8, 12, 16, 24) and b_val >= 32:
+            if not ram:
+                ram = f"{a_val}GB"
+                spec_sources["ram"] = "title_labeled"
+            if not storage:
+                storage = f"{b_val}GB"
+                spec_sources["storage"] = "title_labeled"
+            return ram, storage, spec_sources
+
+    # 3. Label-aware RAM in title (adjacent to ram|ddr|lpddr|memory)
+    if not ram:
+        m_ram = re.search(
+            r"(\d+)\s*gb\s*(?:ram|ddr\d*|lpddr\d*|memory)\b|\b(?:ram|memory)\s*(?:of\s*|:\s*)?(\d+)\s*gb\b|\bram\s+(\d+)\s*gb\b",
+            lowered,
+        )
+        if m_ram:
+            val = m_ram.group(1) or m_ram.group(2) or m_ram.group(3)
+            try:
+                v_int = int(val)
+                if v_int <= 128:
+                    ram = f"{v_int}GB"
+                    spec_sources["ram"] = "title_labeled"
+            except (ValueError, TypeError):
+                pass
+
+    # 4. Label-aware Storage in title
+    if not storage:
+        # Check TB first (any TB value is storage)
+        m_tb = re.search(r"\b(\d+(?:\.\d+)?)\s*tb\b", lowered)
+        if m_tb:
+            v_tb = _clean_number(m_tb.group(1))
+            storage = f"{v_tb}TB"
+            spec_sources["storage"] = "title_labeled"
+        else:
+            m_ssd = re.search(
+                r"(\d+)\s*gb\s*(?:ssd|hdd|nvme|emmc|ufs|rom|storage|internal)\b|\b(?:ssd|hdd|nvme|emmc|storage|rom)\s*(?:of\s*|:\s*)?(\d+)\s*(?:gb)?\b",
+                lowered,
+            )
+            if m_ssd:
+                val = m_ssd.group(1) or m_ssd.group(2)
+                storage = f"{val}GB"
+                spec_sources["storage"] = "title_labeled"
+
+    # 5. After RAM is claimed, check leftover GB tokens: only storage if labelled or >= 64GB
+    if ram and not storage:
+        ram_num = int(re.sub(r"[^\d]", "", ram))
+        for m in re.finditer(r"\b(\d+)\s*gb\b", lowered):
+            val = int(m.group(1))
+            if val == ram_num:
+                continue
+            if val >= 64:
+                storage = f"{val}GB"
+                after = lowered[m.end():m.end() + 15]
+                has_label = bool(re.search(r"^\s*(?:ssd|hdd|nvme|emmc|ufs|rom|storage|internal)\b", after))
+                spec_sources["storage"] = "title_labeled" if has_label else "title_labeled"
+                break
+
+    # 6. Ambiguous pattern with NO labels at all: e.g. "8GB 128GB"
+    if not ram and not storage:
+        gb_tokens = [int(m.group(1)) for m in re.finditer(r"\b(\d+)\s*gb\b", lowered)]
+        if len(gb_tokens) == 2:
+            v1, v2 = gb_tokens[0], gb_tokens[1]
+            if v1 in (2, 3, 4, 6, 8, 12, 16, 24) and v2 >= 32:
+                ram = f"{v1}GB"
+                storage = f"{v2}GB"
+                spec_sources["ram"] = "title_inferred"
+                spec_sources["storage"] = "title_inferred"
+            elif v2 in (2, 3, 4, 6, 8, 12, 16, 24) and v1 >= 32:
+                ram = f"{v2}GB"
+                storage = f"{v1}GB"
+                spec_sources["ram"] = "title_inferred"
+                spec_sources["storage"] = "title_inferred"
+        elif len(gb_tokens) == 1:
+            val = gb_tokens[0]
+            # Single unlabeled number like "16GB" alone yields storage None, RAM can be inferred
+            if val in (2, 3, 4, 6, 8, 12, 16, 24, 32):
+                ram = f"{val}GB"
+                spec_sources["ram"] = "title_inferred"
+            elif val >= 128:
+                storage = f"{val}GB"
+                spec_sources["storage"] = "title_inferred"
+            elif val == 64:
+                if any(w in lowered for w in ("phone", "iphone", "galaxy", "pixel", "redmi", "realme", "oneplus", "oppo", "vivo", "mobile", "smartphone")):
+                    storage = "64GB"
+                    spec_sources["storage"] = "title_inferred"
+                else:
+                    ram = "64GB"
+                    spec_sources["ram"] = "title_inferred"
+
+    return ram, storage, spec_sources
+
+
+def normalize_storage(text: str) -> Optional[str]:
+    m_s = re.search(r"(\d+(?:\.\d+)?)\s*(tb|gb)", str(text).lower())
+    if m_s:
+        v_num = _clean_number(m_s.group(1))
+        unit = m_s.group(2).upper()
+        if unit == "TB" or int(float(v_num)) >= 64 or re.search(r"\b(?:ssd|hdd|nvme|emmc|rom|storage|internal)\b", str(text).lower()):
+            return f"{v_num}{unit}"
+    _, storage, _ = extract_specs_with_provenance(text)
+    return storage
+
+
 def normalize_ram(text: str) -> Optional[str]:
-    m = _RAM_RE.search(text)
-    if not m:
-        return None
-    value = m.group(1) or m.group(2)
-    return f"{_clean_number(value)}GB"
+    m_r = re.search(r"\b(\d+)\s*gb\b", str(text).lower())
+    if m_r:
+        val = int(m_r.group(1))
+        if val in (2, 3, 4, 6, 8, 12, 16, 24, 32, 64) and not re.search(r"\b(?:ssd|hdd|nvme|emmc|rom|storage|internal)\b", str(text).lower()):
+            return f"{val}GB"
+    ram, _, _ = extract_specs_with_provenance(text)
+    return ram
 
 
 def normalize_screen(text: str) -> Optional[str]:
@@ -152,6 +352,9 @@ def normalize_gpu(text: str) -> Optional[str]:
     for alias, canonical in _GPU_ALIASES.items():
         if alias in lowered:
             return canonical
+    for pattern in _INTEGRATED_GPU_PATTERNS:
+        if re.search(pattern, lowered):
+            return "INTEGRATED"
     return None
 
 
@@ -160,17 +363,41 @@ def _titlecase_brand(brand: str) -> str:
 
 
 def normalize_brand(text: str, hint: Optional[str] = None) -> Optional[str]:
+    """
+    Choose the brand by earliest position in the title (ties: longest name).
+    100% deterministic under any PYTHONHASHSEED.
+    """
+    lowered = text.lower()
     if hint:
         h = hint.strip().lower()
-        if h in KNOWN_BRANDS:
+        if h == "nothing":
+            if re.search(r"\bnothing\s+(?:phone|ear)\b", lowered):
+                return _titlecase_brand(h)
+        elif h in KNOWN_BRANDS:
             return _titlecase_brand(h)
-    lowered = text.lower()
-    # Check longer brand names first to avoid substrings (e.g. 'Apple' before 'Max')
-    for brand in sorted(KNOWN_BRANDS, key=lambda b: -len(b)):
-        if brand == "max" and re.search(r"\b(pro\s+max|air\s+max)\b", lowered):
+
+    candidates: List[Tuple[int, int, str]] = []
+
+    noise_stripped = re.sub(
+        r"\b(?:active\s+|ambient\s+)?noise\s+(?:cancell?ing|cancellation|reduction|isolation)\b",
+        "",
+        lowered,
+    )
+
+    for brand in KNOWN_BRANDS:
+        if brand == "max" and re.search(r"\b(pro\s+max|air\s+max|max\s+pro)\b", lowered):
             continue
-        if re.search(rf"\b{re.escape(brand)}\b", lowered):
-            return _titlecase_brand(brand)
+        if brand == "nothing" and not re.search(r"\bnothing\s+(?:phone|ear)\b", lowered):
+            continue
+        search_target = noise_stripped if brand == "noise" else lowered
+        for m in re.finditer(rf"\b{re.escape(brand)}\b", search_target):
+            candidates.append((m.start(), -len(brand), brand))
+
+    if candidates:
+        # Sort by earliest position (asc), then by longest name (desc via -len)
+        candidates.sort(key=lambda c: (c[0], c[1]))
+        return _titlecase_brand(candidates[0][2])
+
     hinted = _brand_from_hints(text)
     if hinted:
         return _titlecase_brand(hinted)
@@ -226,27 +453,40 @@ def normalize_bundle(text: str) -> Optional[str]:
 
 
 def normalize_offer_specs(offer: RawOffer, hint_brand: Optional[str] = None) -> NormalizedSpecs:
-    """Normalize an offer's specs."""
+    """Normalize an offer's specs with provenance tracking (S2.2)."""
     title = offer.source_title or ""
     brand = normalize_brand(title, hint=offer.brand or hint_brand)
     color_group, color_raw = normalize_color(title)
 
-    storage = (
-        normalize_storage(offer.raw_specs["storage"]) if offer.raw_specs.get("storage")
-        else normalize_storage(title)
-    )
-    ram = (
-        normalize_ram(offer.raw_specs["ram"] + " ram") if offer.raw_specs.get("ram")
-        else normalize_ram(title)
-    )
-    gpu = (
-        normalize_gpu(offer.raw_specs["gpu"]) if offer.raw_specs.get("gpu")
-        else normalize_gpu(title)
-    )
-    screen = (
-        normalize_screen(offer.raw_specs["screen_size"]) if offer.raw_specs.get("screen_size")
-        else normalize_screen(title)
-    )
+    ram, storage, spec_sources = extract_specs_with_provenance(title, raw_specs=offer.raw_specs)
+
+    if brand:
+        spec_sources["brand"] = "raw_specs" if offer.brand else "title_labeled"
+
+    if offer.raw_specs.get("cpu"):
+        cpu = offer.raw_specs.get("cpu")
+        spec_sources["cpu"] = "raw_specs"
+    else:
+        cpu = extract_cpu(title)
+        if cpu:
+            spec_sources["cpu"] = "title_labeled"
+
+    if offer.raw_specs.get("gpu"):
+        gpu = normalize_gpu(offer.raw_specs["gpu"])
+        spec_sources["gpu"] = "raw_specs"
+    else:
+        gpu = normalize_gpu(title)
+        if gpu:
+            spec_sources["gpu"] = "title_labeled"
+
+    if offer.raw_specs.get("screen_size"):
+        screen = normalize_screen(offer.raw_specs["screen_size"])
+        spec_sources["screen_size"] = "raw_specs"
+    else:
+        screen = normalize_screen(title)
+        if screen:
+            spec_sources["screen_size"] = "title_labeled"
+
     generation = (
         normalize_generation(offer.raw_specs["generation"]) if offer.raw_specs.get("generation")
         else normalize_generation(title)
@@ -316,7 +556,8 @@ def normalize_offer_specs(offer: RawOffer, hint_brand: Optional[str] = None) -> 
         color_raw=color_raw,
         screen_size=screen,
         gpu=gpu,
-        cpu=offer.raw_specs.get("cpu"),
+        cpu=cpu,
+        spec_sources=spec_sources,
         generation=generation,
         bundle=bundle,
         product_type=product_type,

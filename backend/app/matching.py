@@ -19,18 +19,60 @@ from .models import NormalizedOffer, NormalizedSpecs
 STRICT_FIELDS = ("storage", "ram", "color", "gpu", "screen_size", "cpu", "generation", "bundle", "product_type")
 
 
+VARIANT_SUFFIX_TOKENS = {
+    "pro", "max", "plus", "ultra", "mini", "lite", "fe", "se", "air",
+    "neo", "turbo", "gt", "5g", "4g", "+",
+}
+
+ELECTRONICS_CATEGORIES = {
+    "electronics", "laptops", "laptop", "mobiles", "smartphones",
+    "smartphone", "smartphones/mobile phones", "tablets", "audio",
+    "headphones", "earbuds", "gaming_laptop", "monitors", "tv",
+    "television", "smartwatches", "computers", "pc_components",
+}
+
+
 def specs_conflict(a: NormalizedSpecs, b: NormalizedSpecs) -> Optional[str]:
     """Returns a human-readable reason if two spec sets are provably
     different variants. Returns None if they're compatible (including the
     case where one or both sides simply don't know a field)."""
     if a.brand and b.brand and a.brand.lower() != b.brand.lower():
         return f"brand mismatch: {a.brand} vs {b.brand}"
+
+    # (a) Hard-conflict on variant-suffix tokens
+    if a.model and b.model:
+        tokens_a = set(re.findall(r"[a-z0-9\+]+", a.model.lower()))
+        tokens_b = set(re.findall(r"[a-z0-9\+]+", b.model.lower()))
+        sym_diff = tokens_a.symmetric_difference(tokens_b)
+        suffix_diff = sym_diff & VARIANT_SUFFIX_TOKENS
+        if suffix_diff:
+            return f"variant suffix mismatch: {', '.join(sorted(suffix_diff))}"
+
+        # (b) Strict subset model token check prevents merge
+        if (tokens_a < tokens_b or tokens_b < tokens_a) and (tokens_a != tokens_b):
+            return "model token subset conflict"
+
+    # (c) Strict fields check including screen_size and cpu
     for field in STRICT_FIELDS:
         av, bv = getattr(a, field, None), getattr(b, field, None)
+        if not av or not bv:
+            continue
         if field == "bundle":
-            if (av or bv) and (str(av or "").lower() != str(bv or "").lower()):
+            if str(av).lower() != str(bv).lower():
                 return f"bundle mismatch: {av} vs {bv}"
-        elif av and bv and str(av).lower() != str(bv).lower():
+        elif field == "screen_size":
+            try:
+                s_a = float(re.sub(r"[^\d\.]", "", str(av)))
+                s_b = float(re.sub(r"[^\d\.]", "", str(bv)))
+                if abs(s_a - s_b) >= 0.3:
+                    return f"screen_size mismatch: {av} vs {bv}"
+            except (ValueError, TypeError):
+                if str(av).lower() != str(bv).lower():
+                    return f"screen_size mismatch: {av} vs {bv}"
+        elif field == "cpu":
+            if str(av).lower().strip() != str(bv).lower().strip():
+                return f"cpu mismatch: {av} vs {bv}"
+        elif str(av).lower() != str(bv).lower():
             return f"{field} mismatch: {av} vs {bv}"
     return None
 
@@ -47,6 +89,9 @@ def match_score(a: NormalizedOffer, b: NormalizedOffer) -> Tuple[float, str]:
     # Deterministic: shared GTIN/EAN or exact SKU
     if a.gtin_ean and b.gtin_ean and a.gtin_ean == b.gtin_ean:
         return 1.0, "deterministic_gtin"
+
+    if a.sku and b.sku and a.sku.lower() == b.sku.lower() and a.store_id == b.store_id:
+        return 1.0, "deterministic_sku"
 
     # Exact attribute agreement on every known strict field + brand + model token
     a_known = {f: getattr(a.specs, f) for f in STRICT_FIELDS if getattr(a.specs, f)}
@@ -70,10 +115,6 @@ def match_score(a: NormalizedOffer, b: NormalizedOffer) -> Tuple[float, str]:
         return round(sim, 2), "fuzzy_token_sort"
 
     if sim >= 0.75:
-        # Borderline: in a production system this triggers a semantic
-        # embedding check (sentence-transformers cosine similarity). We
-        # surface it as a lower-confidence fuzzy match rather than silently
-        # promoting or rejecting it.
         return round(sim * 0.9, 2), "fuzzy_borderline"
 
     return 0.0, "no_match"
@@ -84,14 +125,20 @@ MATCH_THRESHOLD = 0.75
 
 def group_offers_into_variants(
     offers: List[NormalizedOffer],
+    category: Optional[str] = None,
 ) -> List[List[NormalizedOffer]]:
     """Greedy clustering: an offer joins the first existing group it matches
     confidently with (and doesn't hard-conflict with any member of), else it
-    starts a new group. Order-sensitive but deterministic for a given input
-    order, and conservative — ties go to "new group", not "merge"."""
+    starts a new group. Deterministic by sorting input offers by (store_id, url) (S2.4)."""
+    # (d) Deterministic input sorting
+    sorted_offers = sorted(offers, key=lambda o: (o.store_id or "", o.url or ""))
     groups: List[List[NormalizedOffer]] = []
 
-    for offer in offers:
+    is_non_electronics = bool(
+        category and category.lower() not in ELECTRONICS_CATEGORIES
+    )
+
+    for offer in sorted_offers:
         placed = False
         for group in groups:
             conflict_found = False
@@ -100,10 +147,28 @@ def group_offers_into_variants(
                 if specs_conflict(offer.specs, member.specs):
                     conflict_found = True
                     break
+
+                # (e) Non-electronics categories: merge ONLY on GTIN/SKU or exact normalized title equality
+                if is_non_electronics:
+                    gtin_match = bool(offer.gtin_ean and member.gtin_ean and offer.gtin_ean == member.gtin_ean)
+                    sku_match = bool(offer.sku and member.sku and offer.sku.lower() == member.sku.lower() and offer.store_id == member.store_id)
+                    title_match = bool(
+                        re.sub(r"\s+", " ", offer.source_title.lower().strip())
+                        == re.sub(r"\s+", " ", member.source_title.lower().strip())
+                    )
+                    if gtin_match or sku_match or title_match:
+                        best_conf = 1.0
+                        best_method = "deterministic_gtin" if gtin_match else ("deterministic_sku" if sku_match else "exact_title_equality")
+                    else:
+                        conflict_found = True
+                        break
+                    continue
+
                 conf, method = match_score(offer, member)
                 best_conf = max(best_conf, conf)
                 if conf == best_conf:
                     best_method = method
+
             if conflict_found:
                 continue
             if best_conf >= MATCH_THRESHOLD:
@@ -127,6 +192,8 @@ def canonical_title(specs: NormalizedSpecs, fallback: str) -> str:
     if specs.model:
         parts.append(specs.model.replace("-", " ").title())
     detail = []
+    if specs.cpu:
+        detail.append(specs.cpu)
     if specs.storage:
         detail.append(specs.storage)
     if specs.ram:

@@ -129,8 +129,12 @@ class NormalizedSpecs(BaseModel):
     fashion_age_min: Optional[int] = None
     fashion_age_max: Optional[int] = None
 
+    spec_sources: Dict[str, str] = Field(default_factory=dict)
+    variant_key_version: int = 2
+
     def variant_key(self) -> str:
         parts = [
+            f"v{self.variant_key_version}",
             (self.brand or "").lower().strip(),
             (self.model or "").lower().strip(),
             (self.storage or "none").lower().strip(),
@@ -138,6 +142,7 @@ class NormalizedSpecs(BaseModel):
             (self.color or "none").lower().strip(),
             (self.gpu or "none").lower().strip(),
             (self.cpu or "none").lower().strip(),
+            (self.screen_size or "none").lower().strip(),
             (self.generation or "none").lower().strip(),
             (self.bundle or "none").lower().strip(),
             (self.product_type or "none").lower().strip(),
@@ -282,8 +287,17 @@ class ScoredOffer(BaseModel):
     gender_match: Optional[str] = None
 
 
+class SpecRequirement(BaseModel):
+    field: str
+    op: str = "gte"  # "gte" | "lte" | "eq"
+    value_canonical: Any  # e.g. 16 as int for GB
+    mandatory: bool = True
+    source: str = "query"  # "query" | "profile"
+
+
 class VariantResult(BaseModel):
     variant_key: str
+    product_id: Optional[str] = None
     canonical_title: str
     specs: NormalizedSpecs
     image_url: Optional[str] = None
@@ -297,6 +311,8 @@ class VariantResult(BaseModel):
     requirement_match_score: Optional[float] = None
     deal_quality_score: Optional[float] = None
     value_score: Optional[float] = None
+    unverified_fields: List[str] = Field(default_factory=list)
+    eligibility: str = "QUALIFIED"
 
 
 class ParsedIntent(BaseModel):
@@ -329,6 +345,9 @@ class ParsedIntent(BaseModel):
     generated_store_queries: List[str] = Field(default_factory=list)
 
     required_specs: Dict[str, str] = Field(default_factory=dict)  # storage/ram/gpu/screen
+    requirements: List[SpecRequirement] = Field(default_factory=list)
+    excluded_brands: List[str] = Field(default_factory=list)
+    parse_warnings: List[str] = Field(default_factory=list)
     ram_min_gb: Optional[int] = None
     storage_min_gb: Optional[int] = None
     storage_type: Optional[str] = None
@@ -386,6 +405,7 @@ class UnifiedProductOffer(BaseModel):
     displayed_discount_pct: Optional[float] = None
     verified_discount_pct: Optional[float] = None
     verified_discount_basis: Optional[str] = None
+    offer_id: Optional[str] = None
 
 
 class UnifiedProductItem(BaseModel):
@@ -393,6 +413,8 @@ class UnifiedProductItem(BaseModel):
     brand: Optional[str] = None
     model: Optional[str] = None
     variant_key: Optional[str] = None
+    product_id: Optional[str] = None
+    offer_id: Optional[str] = None
     image_url: Optional[str] = None
     price: float
     mrp: Optional[float] = None
@@ -444,6 +466,8 @@ class SearchResponse(BaseModel):
     source_errors: List[str] = Field(default_factory=list)
     total_matches: int
     results: List[VariantResult]
+    unverified_results: List[VariantResult] = Field(default_factory=list)
+    excluded_summary: List[Dict[str, Any]] = Field(default_factory=list)
     top_result: Optional[VariantResult] = None
     warnings: List[str] = Field(default_factory=list)
     source_results: List[SourceResult] = Field(default_factory=list)
