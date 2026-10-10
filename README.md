@@ -587,6 +587,17 @@ Test suite validates:
 
 ---
 
+### Troubleshooting: database is locked
+
+If startup fails with `sqlite3.OperationalError: database is locked`:
+
+- Run only one scheduler writer at a time; start the API first, then the bot.
+- With `--reload`, make sure old python processes are gone before restarting (PowerShell: `Get-Process python`).
+- Keep the project outside synced/scanned folders such as Downloads or OneDrive.
+- Stale `dealfinder.db-wal` / `dealfinder.db-shm` files can be deleted ONLY when every DealFinder process is stopped.
+
+---
+
 ## 7. Deal Investigation & Deep Intelligence
 
 The Deal Investigation subsystem turns DealFinder into an autonomous product evaluation engine. When a shopper pastes a product link from an e-commerce store, the system inspects the listing, extracts observed product attributes, searches alternative stores concurrently for the exact same item, analyzes empirical day-aggregated price history, flags unusual MRP/discount patterns using strictly neutral language, and computes an auditable Deal Score with Buy/Wait/Avoid purchase guidance.

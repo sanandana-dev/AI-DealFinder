@@ -404,6 +404,36 @@ def get_me(user: dict = Depends(get_current_user)):
     )
 
 
+class SwitchTierRequest(BaseModel):
+    tier: str = "pro"
+
+
+@router.post("/switch-tier", response_model=AuthResponse)
+def switch_tier(req: SwitchTierRequest):
+    """Directly switch active membership tier without login/signup or payment methods."""
+    tier = req.tier.lower().strip()
+    if tier not in ("free", "pro", "ultra"):
+        raise HTTPException(status_code=400, detail="Invalid tier. Choose 'free', 'pro', or 'ultra'.")
+    email = f"{tier}@gmail.com"
+    user = db.get_user_by_email(email)
+    if not user:
+        user_id = f"demo-{tier}-{uuid.uuid4().hex[:8]}"
+        user = db.create_user(user_id=user_id, email=email, password_hash="demo_direct_switch", tier=tier)
+    else:
+        user_id = user["user_id"]
+        if user.get("tier") != tier:
+            db.update_user_tier(user_id, tier)
+
+    signed_token = generate_signed_demo_token(user_id=user_id)
+    return AuthResponse(
+        user_id=user_id,
+        email=email,
+        token=signed_token,
+        tier=tier,
+        plan=tier,
+    )
+
+
 @router.post("/upgrade")
 def upgrade_tier(req: UpgradeRequest, user: dict = Depends(get_current_user)):
     new_tier = req.tier.lower().strip()

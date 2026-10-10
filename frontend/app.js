@@ -4336,6 +4336,42 @@ function handleLogout() {
   }
 }
 
+async function directSwitchPlan(targetPlan) {
+  const plan = String(targetPlan || "free").toLowerCase().trim();
+  try {
+    const res = await fetchWithTimeout(`${API_BASE}/auth/switch-tier`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ tier: plan }),
+    }, 4000);
+    if (res.ok) {
+      const data = await res.json();
+      if (data.token) {
+        AppState.authToken = data.token;
+        AppState.currentUser = { email: data.email, userId: data.user_id, plan: data.plan || data.tier || plan };
+        localStorage.setItem("dealfinder_auth_token", data.token);
+        localStorage.setItem("dealfinder_auth_user", JSON.stringify(AppState.currentUser));
+        updateAuthButtonState();
+        syncPlanUI();
+        showToast(`Active plan switched to ${plan.toUpperCase()}`);
+        if (window.location.hash.startsWith("#/compare")) {
+          renderCompareView();
+        } else if (window.location.hash.startsWith("#/ask")) {
+          const qEl = document.getElementById("ask-header-query");
+          if (qEl && qEl.textContent && qEl.textContent !== "AI Shopping Assistant") {
+            executeAskDealFinder(qEl.textContent.replace(/"/g, ""));
+          }
+        }
+        return;
+      }
+    }
+  } catch (err) {
+    console.warn("Direct switch error:", err);
+  }
+  // Fallback to demo login
+  quickLoginDemo(`${plan}@gmail.com`);
+}
+
 function updateAuthButtonState() {
   const authContainer = document.getElementById("header-auth-actions");
   if (!authContainer) return;
@@ -4346,21 +4382,15 @@ function updateAuthButtonState() {
   }
 
   const plan = getCurrentPlan();
-  const planBadgeHtml = `<span class="plan-badge plan-badge-${plan}" onclick="openPlanUpgradeModal()" title="Current Membership Plan: ${plan.toUpperCase()} (Click to change)">${plan.toUpperCase()}</span>`;
 
-  if (AppState.authToken && AppState.currentUser) {
-    authContainer.innerHTML = `
-      ${planBadgeHtml}
-      <span style="font-size: 13px; font-weight: 600; color: var(--text-secondary);">👤 ${escapeHTML(AppState.currentUser.email.split('@')[0])}</span>
-      <button onclick="handleLogout()" class="btn-ghost-nav" style="font-size: 12px; padding: 6px 10px;">Log Out</button>
-    `;
-  } else {
-    authContainer.innerHTML = `
-      ${planBadgeHtml}
-      <button onclick="openAuthModal('login')" class="btn-ghost-nav">Log In</button>
-      <button onclick="openAuthModal('signup')" class="btn-primary-nav">Sign Up</button>
-    `;
-  }
+  authContainer.innerHTML = `
+    <div class="direct-tier-switcher" style="display: flex; align-items: center; background: rgba(0,0,0,0.06); border: 1px solid rgba(0,0,0,0.12); border-radius: 999px; padding: 2px 4px; gap: 2px;">
+      <span style="font-size: 10px; font-weight: 800; color: var(--text-muted); padding: 0 4px; letter-spacing: 0.05em;">TIER</span>
+      <button type="button" onclick="directSwitchPlan('free')" class="tier-pill-btn ${plan === 'free' ? 'active-tier' : ''}" style="border: none; border-radius: 999px; padding: 3px 9px; font-size: 11px; font-weight: 800; cursor: pointer; background: ${plan === 'free' ? '#2563eb' : 'transparent'}; color: ${plan === 'free' ? '#fff' : 'var(--text-secondary)'};">FREE</button>
+      <button type="button" onclick="directSwitchPlan('pro')" class="tier-pill-btn ${plan === 'pro' ? 'active-tier' : ''}" style="border: none; border-radius: 999px; padding: 3px 9px; font-size: 11px; font-weight: 800; cursor: pointer; background: ${plan === 'pro' ? '#f97316' : 'transparent'}; color: ${plan === 'pro' ? '#fff' : 'var(--text-secondary)'};">PRO</button>
+      <button type="button" onclick="directSwitchPlan('ultra')" class="tier-pill-btn ${plan === 'ultra' ? 'active-tier' : ''}" style="border: none; border-radius: 999px; padding: 3px 9px; font-size: 11px; font-weight: 800; cursor: pointer; background: ${plan === 'ultra' ? 'linear-gradient(135deg, #7c3aed, #ec4899)' : 'transparent'}; color: ${plan === 'ultra' ? '#fff' : 'var(--text-secondary)'};">ULTRA</button>
+    </div>
+  `;
   syncPlanUI();
 }
 

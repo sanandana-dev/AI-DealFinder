@@ -131,8 +131,8 @@ class Settings(BaseSettings):
     # --- Authentication & Testing Bypass ---
     app_env: str = "development"
     auth_required: bool = False  # Development/testing bypass: False disables login requirement for immediate testing
-    demo_auth_enabled: bool = False
-    auth_secret: str = ""
+    demo_auth_enabled: bool = True
+    auth_secret: str = "dealfinder_demo_secret_key_direct_switch_2026"
 
     # --- Security & Network ---
     cors_allowed_origins: str = "https://isroot.in,https://www.isroot.in,http://localhost:3000,http://127.0.0.1:3000,http://localhost:8000,http://127.0.0.1:8000,http://localhost:8001,http://127.0.0.1:8001,http://localhost:5500,http://127.0.0.1:5500,http://localhost:5501,http://127.0.0.1:5501"
