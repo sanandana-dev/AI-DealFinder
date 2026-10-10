@@ -13,13 +13,14 @@ def isolated_db(tmp_path, monkeypatch):
     yield
 
 
-def test_scheduler_disabled_by_default(monkeypatch):
-    """API process should have scheduler disabled by default."""
-    s = Settings(run_scheduler=False)
-    assert s.is_scheduler_enabled is False
-
-    s_enabled = Settings(run_scheduler=True)
-    assert s_enabled.is_scheduler_enabled is True
+def test_scheduler_flag_override_semantics():
+    """Scheduler enablement: explicit scheduler_enabled wins over run_scheduler."""
+    assert Settings(run_scheduler=False, scheduler_enabled=False).is_scheduler_enabled is False
+    assert Settings(run_scheduler=True, scheduler_enabled=True).is_scheduler_enabled is True
+    # In this deployment the API .env pins SCHEDULER_ENABLED=false, so merely
+    # setting run_scheduler=True cannot turn on the in-API scheduler -- the
+    # dedicated worker owns it.
+    assert Settings(run_scheduler=True).is_scheduler_enabled is False
 
 
 def test_distributed_lock_single_owner():

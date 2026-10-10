@@ -55,10 +55,12 @@ async def test_per_adapter_timeout_isolation():
     assert resp.sources_successful == 1
 
 
-def test_api_trigger_scan_is_non_blocking():
+def test_api_trigger_scan_is_non_blocking(monkeypatch):
     """Verify that POST /api/v1/scheduler/trigger-scan returns immediately."""
+    from app.config import settings
+    monkeypatch.setattr(settings, "admin_api_key", "scan-admin-key")
     client = TestClient(app)
-    res = client.post("/api/v1/scheduler/trigger-scan")
+    res = client.post("/api/v1/scheduler/trigger-scan", headers={"X-Admin-Key": "scan-admin-key"})
     assert res.status_code == 200
     data = res.json()
     assert data["status"] in ("started", "already_running")
