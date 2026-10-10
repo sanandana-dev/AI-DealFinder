@@ -218,7 +218,7 @@ async def test_all_providers_fail_raises_gateway_service_unavailable():
         )
 
 
-def test_api_503_on_all_providers_unavailable_and_search_still_works(client):
+def test_api_503_on_all_providers_unavailable_and_search_still_works(client, monkeypatch):
     """
     End-to-end API test:
     When all AI providers fail:
@@ -226,6 +226,16 @@ def test_api_503_on_all_providers_unavailable_and_search_still_works(client):
     2. Standard product search /api/v1/search continues working normally (HTTP 200)
     3. Server remains alive and responsive
     """
+    from app.ai import api as ai_api_module
+    async def _mock_cands(q, max_c=None):
+        return [{
+            "id": "cand_1", "title": "LG 27 inch 4K Monitor", "store": "Amazon",
+            "price": 25000.0, "mrp": 30000.0, "discount_percent": 16.0,
+            "availability": "in_stock", "rating": 4.5, "deal_score": 80.0,
+            "url": "https://amazon.in/dp/lg", "image": "https://example.com/lg.jpg",
+        }]
+    monkeypatch.setattr(ai_api_module, "retrieve_grounding_candidates", _mock_cands)
+
     auth_headers = _get_auth_headers(client, "pro@gmail.com")
     prov_a = MockTestProvider("prov_1", behavior="5xx")
     prov_b = MockTestProvider("prov_2", behavior="timeout")

@@ -231,6 +231,7 @@ class TestHardCategoryGuardrailAndZeroLeakage:
             assert "stand" not in p.name.lower()
             assert "oil" not in p.name.lower()
 
+    @pytest.mark.live
     @pytest.mark.asyncio
     async def test_live_ask_dealfinder_returns_zero_bags(self):
         """End-to-end test of the real ask_dealfinder service."""

@@ -129,6 +129,11 @@ _STANDALONE_CAMERA_RE = re.compile(
     re.IGNORECASE,
 )
 
+_MICROPHONE_RE = re.compile(
+    r"\b(mic|microphone|microphones|lavalier|collar\s*mic|wireless\s*mic|button\s*mic|condenser\s*mic|shotgun\s*mic|lapel\s*mic)\b",
+    re.IGNORECASE,
+)
+
 
 def classify_product_type(
     title: str,
@@ -143,6 +148,10 @@ def classify_product_type(
         (product_type, is_accessory)
     """
     text = f"{title} {brand or ''} {category or ''}".strip().lower()
+
+    # Microphones / Audio recording devices (primary devices, not generic accessories)
+    if _MICROPHONE_RE.search(text):
+        return "microphone", False
 
     # 1. High-priority check for ACCESSORIES (guards against accessory misclassification)
     from ...taxonomy import _LAPTOP_NEGATIVE_RE, _PHONE_NEGATIVE_RE

@@ -163,6 +163,7 @@ def parse_amazon_search_html(html: str, max_results: int = 5) -> List[RawOffer]:
                     currency="INR",
                     availability=availability,
                     seller_rating=None,
+                    rating=rating,
                     product_rating=rating,
                     review_count=review_count,
                     sku=asin,

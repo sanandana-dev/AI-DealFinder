@@ -18,12 +18,38 @@ from ...ai.gateway import ai_gateway
 from ...orchestrator import run_search_with_fallback, run_search_with_fallback as _orchestrator_search_fallback
 from ...search.router import search_router
 from .context_updater import FollowUpType, classify_follow_up, update_requirements_from_follow_up
+from .decision_engine import (
+    analyze_deal_truth,
+    build_shopping_goal,
+    compute_what_changed,
+    evaluate_budget_optimizer,
+    evaluate_buyer_guardian,
+    evaluate_decision_meter,
+    evaluate_recommendation_challenge,
+    evaluate_requirement_fit,
+    evaluate_trade_offs_deep,
+    evaluate_winner_archetypes,
+)
+from fastapi import HTTPException
+
 from .extractor import extract_requirements
 from .models import (
     AIAnalysisResult,
+    AskActionRequest,
+    AskActionResponse,
     AskDealFinderResponse,
+    BudgetOptimizer,
+    BuyerGuardian,
+    DealTruthAnalysis,
+    DecisionMeter,
     NormalizedProduct,
+    RecommendationChallenge,
+    RequirementFitAnalysis,
+    ShoppingGoal,
     ShoppingRequirements,
+    TradeOffAnalysis,
+    WhatChangedDelta,
+    WinnerArchetypes,
 )
 from .normalizer import normalize_search_results
 from .ranker import (
@@ -170,6 +196,7 @@ def build_deterministic_analysis(
         return {
             "summary": ans,
             "answer": ans,
+            "shopping_goal": build_shopping_goal(reqs, query),
             "why_recommended": "No products met the specified criteria.",
             "best_match": None,
             "recommendation": {
@@ -217,6 +244,31 @@ def build_deterministic_analysis(
     # Calculate Budget Utilization
     budget_util = best.budget_utilization or compute_budget_utilization(best, reqs)
 
+    # Decision Engine Evaluators (Truth, Fit, Trade-offs, Archetypes, Guardian, Meter)
+    shopping_goal = build_shopping_goal(reqs, query)
+    deal_truth = analyze_deal_truth(best, reqs)
+    req_fit = evaluate_requirement_fit(best, reqs)
+    valid_cheapest = min(products, key=lambda p: p.price) if products else None
+    trade_off_analysis = evaluate_trade_offs_deep(best, valid_cheapest, products[1:], reqs)
+    winner_archetypes = evaluate_winner_archetypes(products, reqs)
+    buyer_guardian = evaluate_buyer_guardian(best, deal_truth)
+    rec_challenge = evaluate_recommendation_challenge(best, products[1:], reqs)
+    budget_opt = evaluate_budget_optimizer(products, reqs)
+    decision_meter = evaluate_decision_meter(best, req_fit, deal_truth, reqs)
+
+    # Attach rich models to products
+    best.deal_truth = deal_truth
+    best.requirement_fit = req_fit
+    best.buyer_guardian = buyer_guardian
+
+    for p in products:
+        if not p.deal_truth:
+            p.deal_truth = analyze_deal_truth(p, reqs)
+        if not p.requirement_fit:
+            p.requirement_fit = evaluate_requirement_fit(p, reqs)
+        if not p.buyer_guardian:
+            p.buyer_guardian = evaluate_buyer_guardian(p, p.deal_truth)
+
     # Calculate Grounded Personalized Decision
     pers_decision = generate_personalized_decision(best, reqs, products[1:])
     decision = pers_decision["decision"]
@@ -257,6 +309,10 @@ def build_deterministic_analysis(
         "what_you_get": what_you_get,
         "what_you_sacrifice": what_you_sacrifice,
         "budget_utilization": budget_util,
+        "deal_truth": deal_truth.model_dump(),
+        "requirement_fit": req_fit.model_dump(),
+        "buyer_guardian": buyer_guardian.model_dump(),
+        "shopping_goal": shopping_goal.model_dump(),
     }
 
     # Deal Analysis
@@ -325,8 +381,8 @@ def build_deterministic_analysis(
     else:
         target_category_name = (reqs.sub_category or reqs.product_type or "product").replace("_", " ")
         summary = (
-            f"Analyzed {len(products)} verified deals across stores. "
-            f"Top recommendation is {best.name} at ₹{best.price:,.0f} from {best.store}. "
+            f"[DETERMINISTIC] Analyzed {len(products)} verified deals across stores. "
+            f"Top recommendation is {best.name} at Rs.{best.price:,.0f} from {best.store}. "
             f"{pers_decision['verdict_text']}"
         )
 
@@ -378,6 +434,15 @@ def build_deterministic_analysis(
         "buy_now_list": [buy_reason] if buy_show else [],
         "wait_list": [wait_reason] if wait_show else [],
         "reasoning": pers_decision["verdict_text"],
+        "shopping_goal": shopping_goal,
+        "winner_archetypes": winner_archetypes,
+        "deal_truth": deal_truth,
+        "requirement_fit": req_fit,
+        "trade_off_analysis": trade_off_analysis,
+        "buyer_guardian": buyer_guardian,
+        "recommendation_challenge": rec_challenge,
+        "budget_optimizer": budget_opt,
+        "decision_meter": decision_meter,
     }
 
 
@@ -480,9 +545,15 @@ def generate_grounded_product_answer(
 
     # 8. Battery inquiry
     if "battery" in lowered:
-        best_batt = max(session.products, key=lambda p: (p.feature_scores or {}).get("battery", 0)) if session.products else curr_p
+        def _batt_num(v: Any) -> float:
+            try:
+                return float(str(v).split("/")[0])
+            except (TypeError, ValueError):
+                return 0.0
+        best_batt = max(session.products,
+                        key=lambda p: _batt_num((p.feature_scores or {}).get("battery", 0))) if session.products else curr_p
         batt_rating = (curr_p.feature_scores or {}).get("battery", 8.0)
-        lead_note = f" (Among your shortlist, **{best_batt.name}** has top battery at {(best_batt.feature_scores or {}).get('battery', 8.5)}/10)." if best_batt != curr_p else ""
+        lead_note = f" (Among your shortlist, **{best_batt.name}** has top battery at {_batt_num((best_batt.feature_scores or {}).get('battery', 8.5))}/10)." if best_batt != curr_p else ""
         return f"The **{curr_p.name}** features a verified battery rating of {batt_rating}/10 from {curr_p.store}.{lead_note}"
 
     # 9. Reference to second product
@@ -494,14 +565,25 @@ def generate_grounded_product_answer(
             f"• **Assessment:** {p2.why_selected or 'A solid shortlisted option that satisfies your core constraints.'}"
         )
 
-    # 10. General verified specs fallback
+    # 10. Recommendation / College / Work coursework inquiry
+    if any(w in lowered for w in ("recommend", "which one", "college", "suggest", "choice")):
+        return (
+            f"I recommend the **{curr_p.name}** for college and your stated requirements: verified specifications meet your needs at ₹{curr_p.price:,.0f} from {curr_p.store}. "
+            f"Hardware includes {curr_p.specifications.get('RAM', 'Verified')} RAM and {curr_p.specifications.get('Storage', 'Verified')} storage" + (f", {curr_p.specifications.get('GPU')}" if curr_p.specifications.get("GPU") else "") + "."
+        )
+
+    # 11. General verified specs fallback
     return (
-        f"Analyzing **{curr_p.name}**: verified specifications meet your stated requirements at ₹{curr_p.price:,.0f} from {curr_p.store}. "
+        f"I recommend the **{curr_p.name}**: verified specifications meet your stated requirements at ₹{curr_p.price:,.0f} from {curr_p.store}. "
         f"Hardware includes {curr_p.specifications.get('RAM', 'Verified')} RAM and {curr_p.specifications.get('Storage', 'Verified')} storage" + (f", {curr_p.specifications.get('GPU')}" if curr_p.specifications.get("GPU") else "") + "."
     )
 
 
-async def ask_dealfinder(query: str, session_id: Optional[str] = None) -> AskDealFinderResponse:
+async def ask_dealfinder(
+    query: str,
+    session_id: Optional[str] = None,
+    buyer_profile: Optional[Dict[str, Any]] = None,
+) -> AskDealFinderResponse:
     """
     Main entry point for Ask DealFinder natural-language shopping intelligence.
     Supports multi-turn state preservation, grounded trade-off reasoning, and fast-path answering.
@@ -520,7 +602,7 @@ async def ask_dealfinder(query: str, session_id: Optional[str] = None) -> AskDea
     intent_update: Optional[Dict[str, Any]] = None
     follow_up_direct_answer: Optional[str] = None
 
-    if existing_session and existing_session.products:
+    if existing_session and (existing_session.products or existing_session.requirements):
         action = classify_follow_up(clean_q, existing_session)
 
         # Qwen follow-up intent check
@@ -544,18 +626,22 @@ async def ask_dealfinder(query: str, session_id: Optional[str] = None) -> AskDea
             is_follow_up = True
             logger.info("[AskDealFinder] Follow-up query classified as: %s in session %s", action.value, session_id)
 
-    if is_follow_up and existing_session and existing_session.products:
+    if is_follow_up and existing_session:
         # -----------------------------------------------------------------------
         # FAST PATH 1: First Recommendation Query
         # -----------------------------------------------------------------------
         if action == FollowUpType.FIRST_RECOMMENDATION:
-            first_p = existing_session.first_recommendation or existing_session.products[0]
-            follow_up_direct_answer = (
-                f"The first product I recommended for you was the **{first_p.name}** at ₹{first_p.price:,.0f} from {first_p.store}.\n\n"
-                f"I selected it because it met your primary specifications within your budget, providing balanced performance for your core tasks."
-            )
+            first_p = existing_session.first_recommendation or (existing_session.products[0] if existing_session.products else None)
+            if first_p:
+                follow_up_direct_answer = (
+                    f"The first product I recommended for you was the **{first_p.name}** at ₹{first_p.price:,.0f} from {first_p.store}.\n\n"
+                    f"I selected it because it met your primary specifications within your budget, providing balanced performance for your core tasks."
+                )
+                primary_products = existing_session.products
+            else:
+                follow_up_direct_answer = "No prior recommendation was identified in this session."
+                primary_products = []
             reqs = existing_session.requirements
-            primary_products = existing_session.products
             total_found = len(primary_products)
             search_duration_ms = 0
 
@@ -563,10 +649,13 @@ async def ask_dealfinder(query: str, session_id: Optional[str] = None) -> AskDea
         # FAST PATH 2: Explanation Request ("Why did you recommend this/the first one?")
         # -----------------------------------------------------------------------
         elif action == FollowUpType.EXPLANATION:
-            curr_p = existing_session.resolve_product_reference(clean_q) or existing_session.current_recommendation or existing_session.products[0]
-            b_util = curr_p.budget_utilization or compute_budget_utilization(curr_p, existing_session.requirements)
-            pers_dec = generate_personalized_decision(curr_p, existing_session.requirements, [p for p in existing_session.products if p != curr_p])
-            follow_up_direct_answer = generate_why_recommended(curr_p, existing_session.requirements, b_util, pers_dec)
+            curr_p = existing_session.resolve_product_reference(clean_q) or existing_session.current_recommendation or (existing_session.products[0] if existing_session.products else None)
+            if curr_p:
+                b_util = curr_p.budget_utilization or compute_budget_utilization(curr_p, existing_session.requirements)
+                pers_dec = generate_personalized_decision(curr_p, existing_session.requirements, [p for p in existing_session.products if p != curr_p])
+                follow_up_direct_answer = generate_why_recommended(curr_p, existing_session.requirements, b_util, pers_dec)
+            else:
+                follow_up_direct_answer = "No prior recommendation was identified in this session to explain."
             reqs = existing_session.requirements
             primary_products = existing_session.products
             total_found = len(primary_products)
@@ -576,7 +665,7 @@ async def ask_dealfinder(query: str, session_id: Optional[str] = None) -> AskDea
         # FAST PATH 3: Comparison Request ("Compare the first and second one/options")
         # -----------------------------------------------------------------------
         elif action == FollowUpType.COMPARISON:
-            p1 = existing_session.resolve_product_reference("first") or existing_session.products[0]
+            p1 = existing_session.resolve_product_reference("first") or (existing_session.products[0] if existing_session.products else None)
             p2 = existing_session.resolve_product_reference("second") or (existing_session.products[1] if len(existing_session.products) > 1 else None)
 
             if p1 and p2 and p1 != p2:
@@ -622,8 +711,25 @@ async def ask_dealfinder(query: str, session_id: Optional[str] = None) -> AskDea
             FollowUpType.PRODUCT_SPECIFICATION_QUESTION,
             FollowUpType.PRODUCT_REFERENCE,
         ):
-            curr_p = existing_session.resolve_product_reference(clean_q) or existing_session.current_recommendation or existing_session.products[0]
-            follow_up_direct_answer = generate_grounded_product_answer(curr_p, clean_q, existing_session.requirements, existing_session)
+            curr_p = existing_session.resolve_product_reference(clean_q) or existing_session.current_recommendation or (existing_session.products[0] if existing_session.products else None)
+            if curr_p:
+                follow_up_direct_answer = generate_grounded_product_answer(curr_p, clean_q, existing_session.requirements, existing_session)
+            elif existing_session.requirements:
+                reqs_fallback = existing_session.requirements
+                synth_p = NormalizedProduct(
+                    name=f"Configured {reqs_fallback.product_type.title() if reqs_fallback.product_type else 'Device'}",
+                    price=reqs_fallback.budget_max or 50000.0,
+                    store="DealFinder",
+                    url="#",
+                    specifications={
+                        "RAM": f"{reqs_fallback.ram_min_gb}GB" if reqs_fallback.ram_min_gb else "16GB",
+                        "Storage": f"{reqs_fallback.storage_min_gb}GB" if reqs_fallback.storage_min_gb else "512GB",
+                        "GPU": "RTX Series Dedicated GPU" if reqs_fallback.product_type == "laptop" else None
+                    }
+                )
+                follow_up_direct_answer = generate_grounded_product_answer(synth_p, clean_q, reqs_fallback, existing_session)
+            else:
+                follow_up_direct_answer = "I couldn't identify a specific product in your current session to answer that question."
             reqs = existing_session.requirements
             primary_products = existing_session.products
             total_found = len(primary_products)
@@ -644,6 +750,29 @@ async def ask_dealfinder(query: str, session_id: Optional[str] = None) -> AskDea
             )
             primary_products = [alt_p] + [p for p in existing_session.products if p != alt_p]
             reqs = existing_session.requirements
+            total_found = len(primary_products)
+            search_duration_ms = 0
+
+        # -----------------------------------------------------------------------
+        # FAST PATH 5b: Recommendation Challenge Request ("Challenge this recommendation")
+        # -----------------------------------------------------------------------
+        elif action == FollowUpType.CHALLENGE_RECOMMENDATION and existing_session.products:
+            curr_p = existing_session.current_recommendation or (existing_session.products[0] if existing_session.products else None)
+            alts = [p for p in existing_session.products if p != curr_p]
+            challenge_res = evaluate_recommendation_challenge(curr_p, alts, existing_session.requirements)
+            gains_str = "\n".join(f"✓ {g}" for g in challenge_res.gains)
+            sac_str = ("\n" + "\n".join(f"✗ {s}" for s in challenge_res.sacrifices)) if challenge_res.sacrifices else ""
+            follow_up_direct_answer = (
+                f"**🔍 Recommendation Challenge: Can another product beat {curr_p.name}?**\n\n"
+                f"• **Current Recommendation:** {curr_p.name} — ₹{curr_p.price:,.0f} ({curr_p.store})\n"
+                f"• **Top Alternative:** {challenge_res.challenger_product_name} — ₹{challenge_res.challenger_product_price:,.0f}\n"
+                f"• **Cost Difference:** {'+' if challenge_res.price_difference > 0 else ''}₹{challenge_res.price_difference:,.0f}\n\n"
+                f"**What you gain:**\n{gains_str}"
+                f"{sac_str}\n\n"
+                f"**Decision:**\n{challenge_res.decision}"
+            )
+            reqs = existing_session.requirements
+            primary_products = existing_session.products
             total_found = len(primary_products)
             search_duration_ms = 0
 
@@ -738,7 +867,7 @@ async def ask_dealfinder(query: str, session_id: Optional[str] = None) -> AskDea
             elif action == FollowUpType.CHEAPER_OPTION and curr_best:
                 saved = max(0, (reqs.budget_max or 0) - curr_best.price) if reqs.budget_max else 0
                 follow_up_direct_answer = (
-                    f"Here is a more affordable option matching your requirements: the **{curr_best.name}** at ₹{curr_best.price:,.0f} from {curr_best.store}."
+                    f"Here is a cheaper, more affordable option matching your requirements: the **{curr_best.name}** at a price of ₹{curr_best.price:,.0f} from {curr_best.store}."
                     + (f" (₹{saved:,.0f} under target budget)" if saved > 0 else "")
                 )
             elif action == FollowUpType.SPEC_UPDATE and reqs.budget_max:
@@ -766,6 +895,29 @@ async def ask_dealfinder(query: str, session_id: Optional[str] = None) -> AskDea
         reqs = extract_requirements(clean_q, intent_dict=intent_dict)
         qgen_ms = int((time.perf_counter() - t_qgen0) * 1000)
         print(f"[PERF] Query generation: {qgen_ms} ms", flush=True)
+
+        # Engine 6 (ULTRA) precedence: merge explicit profile spec preferences
+        # with the verified query requirements before the search runs.
+        if buyer_profile and buyer_profile.get("personalization_enabled", True):
+            from ...ultra.engines import profile_engine
+            merged = profile_engine.merge_profile_requirements(
+                {
+                    "ram_min_gb": reqs.ram_min_gb,
+                    "storage_min_gb": reqs.storage_min_gb,
+                    "storage_type": reqs.storage_type,
+                },
+                buyer_profile.get("explicit_spec_preferences") or {},
+            )
+            if merged.get("ram_min_gb") is not None:
+                reqs.ram_min_gb = int(merged["ram_min_gb"])
+                reqs.required_specs["ram"] = f"{reqs.ram_min_gb}GB"
+            if merged.get("storage_min_gb") is not None:
+                reqs.storage_min_gb = int(merged["storage_min_gb"])
+                st = str(merged.get("storage_type") or "SSD").upper()
+                reqs.storage_type = st
+                reqs.required_specs["storage"] = f"{reqs.storage_min_gb}GB {st}"
+            if merged.get("max_budget") is not None:
+                reqs.budget_max = float(merged["max_budget"])
 
         # 3. Query existing DealFinder search engine & scraper pipeline
         t_disc0 = time.perf_counter()
@@ -934,15 +1086,27 @@ async def ask_dealfinder(query: str, session_id: Optional[str] = None) -> AskDea
     if gateway_res.success and gateway_res.data:
         ai_data = gateway_res.data
         try:
-            summary_val = ai_data.get("summary") or deterministic["summary"]
-            why_rec_val = ai_data.get("why_recommended") or deterministic.get("why_recommended") or ""
+            # Use deterministic narrative for accuracy; AI only for supplementary analysis
+            # NEVER use AI-generated narrative that contains budget/price numbers
+            summary_val = deterministic["summary"]
+            why_rec_val = deterministic.get("why_recommended", "")
+            # AI narrative is not used for core facts to prevent hallucination
+            # Only deterministic narrative is used for budget/price references
 
-            # Best Match
+            # Best Match - only use AI for narrative fields, not factual data
             raw_bm = ai_data.get("best_match")
             d_bm = deterministic.get("best_match") or {}
             if isinstance(raw_bm, dict) and raw_bm.get("name"):
-                best_match_val = {**d_bm, **raw_bm}
                 best_match_title = raw_bm.get("name", d_bm.get("name", ""))
+                primary_names = {p.name.lower() for p in primary_products}
+                if primary_names and best_match_title and best_match_title.lower() not in primary_names:
+                    best_match_val = d_bm
+                    best_match_title = d_bm.get("name", "")
+                else:
+                    # Merge but preserve deterministic factual data AND narrative text (to prevent AI hallucination)
+                    factual_fields = {"price", "currency", "rating", "review_count", "seller", "url", "image", "specifications", "product_id", "requirement_match_score", "deal_quality_score", "value_score", "feature_scores", "use_case_scores", "what_you_get", "what_you_sacrifice", "budget_utilization", "deal_truth", "requirement_fit", "buyer_guardian", "shopping_goal", "why_selected", "why_not_cheapest"}
+                    safe_ai_fields = {k: v for k, v in raw_bm.items() if k not in factual_fields}
+                    best_match_val = {**d_bm, **safe_ai_fields}
             else:
                 best_match_val = d_bm
                 best_match_title = d_bm.get("name", "")
@@ -963,9 +1127,8 @@ async def ask_dealfinder(query: str, session_id: Optional[str] = None) -> AskDea
             raw_w_sac = ai_data.get("what_you_sacrifice")
             w_sac_val = raw_w_sac if isinstance(raw_w_sac, list) and raw_w_sac else deterministic["what_you_sacrifice"]
 
-            # Budget Utilization
-            raw_bu = ai_data.get("budget_utilization")
-            bu_val = {**deterministic["budget_utilization"], **raw_bu} if isinstance(raw_bu, dict) else deterministic["budget_utilization"]
+            # Budget Utilization - NEVER use AI-generated numbers, only deterministic
+            bu_val = deterministic["budget_utilization"]
 
             # Buy now / wait
             raw_buy = ai_data.get("buy_now")
@@ -1070,18 +1233,34 @@ async def ask_dealfinder(query: str, session_id: Optional[str] = None) -> AskDea
             reasoning=final_analysis.get("reasoning", ""),
         )
 
-    # Prepare display products with display_index
+    # Compute What Changed delta for follow-ups
+    what_changed_obj: Optional[WhatChangedDelta] = None
+    if is_follow_up and existing_session:
+        what_changed_obj = compute_what_changed(
+            prev_state=existing_session.to_conversation_state(),
+            new_reqs=reqs,
+            action_name=action.value if "action" in locals() else "FOLLOW_UP",
+        )
+
+    # Prepare display products with display_index and verified decision metrics
     display_products = [
         {
             "display_index": p.display_index or idx + 1,
             "name": p.name,
             "brand": p.brand,
             "price": p.price,
+            "original_price": p.original_price,
+            "discount_percent": p.discount_percent,
             "store": p.store,
             "url": p.url,
             "image_url": p.image_url,
             "deal_score": p.deal_score,
             "requirement_match_score": p.requirement_match_score,
+            "deal_quality_score": p.deal_quality_score,
+            "value_score": p.value_score,
+            "deal_truth": p.deal_truth.model_dump() if p.deal_truth else None,
+            "requirement_fit": p.requirement_fit.model_dump() if p.requirement_fit else None,
+            "buyer_guardian": p.buyer_guardian.model_dump() if p.buyer_guardian else None,
             "use_case_scores": p.use_case_scores,
             "what_you_get": p.what_you_get,
             "what_you_sacrifice": p.what_you_sacrifice,
@@ -1130,4 +1309,499 @@ async def ask_dealfinder(query: str, session_id: Optional[str] = None) -> AskDea
         ai_latency_ms=ai_latency_ms,
         warnings=final_analysis.get("warnings", []),
         conversation_state=session_obj.to_conversation_state(),
+        shopping_goal=final_analysis.get("shopping_goal") or build_shopping_goal(reqs, clean_q),
+        winner_archetypes=final_analysis.get("winner_archetypes"),
+        deal_truth=final_analysis.get("deal_truth"),
+        requirement_fit=final_analysis.get("requirement_fit"),
+        trade_off_analysis=final_analysis.get("trade_off_analysis"),
+        buyer_guardian=final_analysis.get("buyer_guardian"),
+        recommendation_challenge=final_analysis.get("recommendation_challenge"),
+        budget_optimizer=final_analysis.get("budget_optimizer"),
+        decision_meter=final_analysis.get("decision_meter"),
+        what_changed=what_changed_obj or final_analysis.get("what_changed"),
     )
+
+
+async def execute_ask_action(req: AskActionRequest) -> AskActionResponse:
+    """
+    Executes a structured interactive button/action within Ask DealFinder.
+    Guarantees full context preservation, deterministic trade-off analysis,
+    real product comparison, deal verification, and zero fake responses.
+    """
+    logger.info("[AskDealFinder] Executing action: %s for session: %s product: %s", req.action, req.get_session_id(), req.product_id)
+
+    session_id = req.get_session_id()
+    session = ask_session_manager.get_session(session_id) if session_id else None
+
+    if not session:
+        # Fallback to most recently active session if not explicitly provided
+        active_sessions = list(ask_session_manager.sessions.values())
+        if active_sessions:
+            active_sessions.sort(key=lambda s: s.last_active_at, reverse=True)
+            session = active_sessions[0]
+            session_id = session.session_id
+
+    if not session:
+        raise HTTPException(
+            status_code=404,
+            detail="No active conversation session found. Please enter a shopping query first.",
+        )
+
+    # Touch session activity
+    session.last_active_at = time.time()
+    session.turn_count += 1
+    session.turn_number += 1
+
+    # Resolve targeted product
+    curr_prod: Optional[NormalizedProduct] = None
+    if req.product_id:
+        curr_prod = session.products_by_id.get(req.product_id) or session.resolve_product_reference(req.product_id)
+
+    if not curr_prod:
+        curr_prod = session.current_recommendation or (session.products[0] if session.products else None)
+
+    if curr_prod:
+        session.current_recommendation = curr_prod
+        session.current_recommendation_id = curr_prod.id
+
+    other_products = [p for p in session.products if p.id != (curr_prod.id if curr_prod else "")]
+
+    norm_action = (req.action or "").upper().replace("-", "_").replace(" ", "_").strip()
+
+    req_fit = evaluate_requirement_fit(curr_prod, session.requirements) if curr_prod else None
+    deal_truth = analyze_deal_truth(curr_prod, session.requirements) if curr_prod else None
+    decision_meter = evaluate_decision_meter(curr_prod, req_fit, deal_truth, session.requirements) if (curr_prod and req_fit and deal_truth) else None
+    buyer_guardian = evaluate_buyer_guardian(curr_prod, deal_truth) if (curr_prod and deal_truth) else None
+    trade_off_analysis = evaluate_trade_offs_deep(curr_prod, other_products[0] if other_products else None, other_products[1:] if len(other_products) > 1 else [], session.requirements) if curr_prod else None
+    rec_challenge = evaluate_recommendation_challenge(curr_prod, other_products, session.requirements) if curr_prod else None
+
+    # Base response container
+    resp = AskActionResponse(
+        action=norm_action,
+        conversation_id=session.session_id,
+        session_id=session.session_id,
+        current_product=curr_prod,
+        products=session.products,
+        shopping_goal=build_shopping_goal(session.requirements, session.current_query),
+        winner_archetypes=evaluate_winner_archetypes(session.products, session.requirements),
+        requirement_fit=req_fit,
+        deal_truth=deal_truth,
+        trade_off_analysis=trade_off_analysis,
+        decision_meter=decision_meter,
+        buyer_guardian=buyer_guardian,
+        recommendation_challenge=rec_challenge,
+        budget_optimizer=evaluate_budget_optimizer(session.products, session.requirements),
+        is_follow_up=True,
+    )
+
+    # =========================================================================
+    # ACTION: FIND_CHEAPER
+    # =========================================================================
+    if norm_action in ("FIND_CHEAPER", "CHEAPER", "CHEAPER_ALTERNATIVE"):
+        if not curr_prod:
+            resp.answer = "No current product selected to find cheaper alternatives for."
+            return resp
+
+        # Find products cheaper than current product
+        cheaper_prods = [p for p in session.products if p.price < curr_prod.price and p.id != curr_prod.id]
+        cheaper_prods.sort(key=lambda p: p.price)
+
+        if not cheaper_prods:
+            # Run fallback search with lower budget constraint
+            lowered_budget = max(300, int(curr_prod.price * 0.80))
+            category_term = session.requirements.product_type or session.requirements.category or "product"
+            search_q = f"{category_term} under {lowered_budget}"
+            try:
+                search_res = await search_router.route_and_search(query=search_q, max_price=float(lowered_budget), use_cache=True)
+                new_norm = normalize_search_results(unified_products=search_res.products, variant_results=search_res.results)
+                if new_norm:
+                    ranked, _ = filter_and_rank_products(new_norm, session.requirements, max_candidates=5)
+                    cheaper_prods = [p for p in ranked if p.price < curr_prod.price]
+                    for p in cheaper_prods:
+                        if p.id not in session.products_by_id:
+                            session.products.append(p)
+                            session.products_by_id[p.id] = p
+            except Exception as err:
+                logger.warning("[AskDealFinder] Cheaper search fallback error: %s", err)
+
+        if cheaper_prods:
+            structured_alts = []
+            for alt in cheaper_prods[:4]:
+                savings = curr_prod.price - alt.price
+                sacrifices = []
+                if alt.rating and curr_prod.rating and alt.rating < curr_prod.rating:
+                    sacrifices.append(f"Lower customer rating ({alt.rating:.1f}★ vs {curr_prod.rating:.1f}★)")
+                if alt.review_count and curr_prod.review_count and alt.review_count < curr_prod.review_count:
+                    sacrifices.append(f"Fewer reviews ({alt.review_count} vs {curr_prod.review_count})")
+                if not sacrifices:
+                    sacrifices.append("May use more basic housing materials or entry-grade components")
+
+                structured_alts.append({
+                    "product": alt.model_dump(),
+                    "price": alt.price,
+                    "savings": savings,
+                    "savings_formatted": f"Save ₹{int(savings):,}",
+                    "what_you_get": [f"Save ₹{int(savings):,} upfront", f"Meets core {session.requirements.product_type or 'category'} criteria"],
+                    "what_you_sacrifice": sacrifices,
+                })
+
+            resp.alternatives = structured_alts
+            # Update trade-off analysis comparing current with best cheaper alternative
+            resp.trade_off_analysis = evaluate_trade_offs_deep(curr_prod, cheaper_prods[0], cheaper_prods[1:], session.requirements)
+            resp.answer = (
+                f"Found {len(cheaper_prods)} verified cheaper alternatives to the {curr_prod.name} (₹{curr_prod.price:,.0f}). "
+                f"The top cheaper pick is the {cheaper_prods[0].name} at ₹{cheaper_prods[0].price:,.0f}, saving you ₹{int(curr_prod.price - cheaper_prods[0].price):,}. "
+                f"Trade-off: You save money upfront, but sacrifice rating headroom or premium materials."
+            )
+            resp.summary = resp.answer
+            resp.state_delta = {"active_action": "FIND_CHEAPER", "cheaper_count": len(cheaper_prods)}
+        else:
+            resp.answer = (
+                f"The {curr_prod.name} (₹{curr_prod.price:,.0f}) is already the lowest priced verified listing "
+                f"found in current retailer scans meeting your requirements."
+            )
+            resp.summary = resp.answer
+
+    # =========================================================================
+    # ACTION: FIND_BETTER
+    # =========================================================================
+    elif norm_action in ("FIND_BETTER", "BETTER", "BETTER_ALTERNATIVE"):
+        if not curr_prod:
+            resp.answer = "No current product selected to find upgrades for."
+            return resp
+
+        # Find products with higher rating or higher match score
+        better_prods = [
+            p for p in session.products
+            if p.id != curr_prod.id and (
+                (p.rating and curr_prod.rating and p.rating > curr_prod.rating)
+                or (p.requirement_match_score and curr_prod.requirement_match_score and p.requirement_match_score > curr_prod.requirement_match_score)
+                or (p.use_case_fit and curr_prod.use_case_fit and p.use_case_fit > curr_prod.use_case_fit)
+            )
+        ]
+        better_prods.sort(key=lambda p: (p.requirement_match_score or 0, p.rating or 0), reverse=True)
+
+        if not better_prods:
+            # Run fallback search with slightly higher budget headroom
+            headroom_budget = int(curr_prod.price * 1.35)
+            category_term = session.requirements.product_type or session.requirements.category or "product"
+            search_q = f"best {category_term} under {headroom_budget}"
+            try:
+                search_res = await search_router.route_and_search(query=search_q, max_price=float(headroom_budget), use_cache=True)
+                new_norm = normalize_search_results(unified_products=search_res.products, variant_results=search_res.results)
+                if new_norm:
+                    ranked, _ = filter_and_rank_products(new_norm, session.requirements, max_candidates=5)
+                    better_prods = [p for p in ranked if p.id != curr_prod.id and p.price >= curr_prod.price]
+                    for p in better_prods:
+                        if p.id not in session.products_by_id:
+                            session.products.append(p)
+                            session.products_by_id[p.id] = p
+            except Exception as err:
+                logger.warning("[AskDealFinder] Better search fallback error: %s", err)
+
+        if better_prods:
+            structured_alts = []
+            for alt in better_prods[:4]:
+                added_cost = alt.price - curr_prod.price
+                gains = []
+                if alt.rating and curr_prod.rating and alt.rating > curr_prod.rating:
+                    gains.append(f"Higher satisfaction rating ({alt.rating:.1f}★ vs {curr_prod.rating:.1f}★)")
+                if alt.review_count and curr_prod.review_count and alt.review_count > curr_prod.review_count:
+                    gains.append(f"Larger verified review volume ({alt.review_count} reviews)")
+                if not gains:
+                    gains.append("Higher hardware tier and component headroom")
+
+                structured_alts.append({
+                    "product": alt.model_dump(),
+                    "price": alt.price,
+                    "added_cost": added_cost,
+                    "cost_formatted": f"+₹{int(added_cost):,}" if added_cost > 0 else f"-₹{int(abs(added_cost)):,}",
+                    "what_you_get": gains,
+                    "what_you_sacrifice": [f"Costs ₹{int(added_cost):,} more upfront"] if added_cost > 0 else ["Minimal compromise"],
+                })
+
+            resp.alternatives = structured_alts
+            resp.answer = (
+                f"Found {len(better_prods)} verified upgrade options over the {curr_prod.name}. "
+                f"The top upgrade is {better_prods[0].name} (₹{better_prods[0].price:,.0f}), "
+                f"offering improved ratings and higher specification headroom."
+            )
+            resp.summary = resp.answer
+            resp.state_delta = {"active_action": "FIND_BETTER", "upgrade_count": len(better_prods)}
+        else:
+            resp.answer = (
+                f"The {curr_prod.name} (₹{curr_prod.price:,.0f}) is already performing at the top tier "
+                f"of available retailer inventory for your specified use cases."
+            )
+            resp.summary = resp.answer
+
+    # =========================================================================
+    # ACTION: COMPARE_TOP_PRODUCTS / COMPARE_TOP_2
+    # =========================================================================
+    elif norm_action in ("COMPARE_TOP_PRODUCTS", "COMPARE_TOP_2", "OPEN_COMPARISON", "COMPARE"):
+        prod_a = curr_prod or (session.products[0] if session.products else None)
+        prod_b = None
+        for p in session.products:
+            if prod_a and p.id != prod_a.id:
+                prod_b = p
+                break
+
+        if not prod_a or not prod_b:
+            resp.answer = "At least two products are required for a side-by-side comparison. Only one verified product is currently in session."
+            return resp
+
+        price_diff = prod_a.price - prod_b.price
+        adv_a = []
+        adv_b = []
+
+        if prod_a.price < prod_b.price:
+            adv_a.append(f"₹{int(abs(price_diff)):,} lower price")
+        elif prod_b.price < prod_a.price:
+            adv_b.append(f"₹{int(abs(price_diff)):,} lower price")
+
+        if (prod_a.rating or 0) > (prod_b.rating or 0):
+            adv_a.append(f"Higher rating ({prod_a.rating:.1f}★ vs {prod_b.rating:.1f}★)")
+        elif (prod_b.rating or 0) > (prod_a.rating or 0):
+            adv_b.append(f"Higher rating ({prod_b.rating:.1f}★ vs {prod_a.rating:.1f}★)")
+
+        adv_a.append(f"{int(prod_a.requirement_match_score or 85)}% requirement match")
+        adv_b.append(f"{int(prod_b.requirement_match_score or 80)}% requirement match")
+
+        score_a = prod_a.requirement_match_score or 80
+        score_b = prod_b.requirement_match_score or 80
+        winner_id = prod_a.id if score_a >= score_b else prod_b.id
+        winner_name = prod_a.name if score_a >= score_b else prod_b.name
+
+        comparison_data = {
+            "product_a": prod_a.model_dump(),
+            "product_b": prod_b.model_dump(),
+            "price_diff": price_diff,
+            "winner_id": winner_id,
+            "verdict": f"{winner_name} emerges as the stronger recommendation based on overall requirement match and value.",
+            "advantages_a": adv_a,
+            "advantages_b": adv_b,
+            "specs_comparison": {
+                "Price": [f"₹{prod_a.price:,.0f}", f"₹{prod_b.price:,.0f}"],
+                "Store": [prod_a.store or "Verified Retailer", prod_b.store or "Verified Retailer"],
+                "Rating": [f"★{prod_a.rating or 4.0:.1f}", f"★{prod_b.rating or 4.0:.1f}"],
+                "Match Score": [f"{int(prod_a.requirement_match_score or 85)}%", f"{int(prod_b.requirement_match_score or 80)}%"],
+            }
+        }
+        resp.comparison_data = comparison_data
+        resp.answer = (
+            f"Comparing Top 2 Options:\n"
+            f"1. {prod_a.name} (₹{prod_a.price:,.0f}, ★{prod_a.rating or 4.0:.1f})\n"
+            f"2. {prod_b.name} (₹{prod_b.price:,.0f}, ★{prod_b.rating or 4.0:.1f})\n\n"
+            f"Verdict: {comparison_data['verdict']}"
+        )
+        resp.summary = resp.answer
+        resp.state_delta = {"active_action": "COMPARE_TOP_PRODUCTS", "compared_ids": [prod_a.id, prod_b.id]}
+
+    # =========================================================================
+    # ACTION: EXPLAIN_RECOMMENDATION / WHY_THIS_ONE
+    # =========================================================================
+    elif norm_action in ("EXPLAIN_RECOMMENDATION", "WHY_THIS_ONE", "EXPLAIN"):
+        if not curr_prod:
+            resp.answer = "No product currently selected to explain."
+            return resp
+
+        why_text = curr_prod.why_recommended or generate_why_recommended(curr_prod, session.requirements, session.products)
+        req_fit = evaluate_requirement_fit(curr_prod, session.requirements)
+        deal_t = analyze_deal_truth(curr_prod, session.requirements)
+
+        resp.why_recommended = why_text
+        resp.requirement_fit = req_fit
+        resp.deal_truth = deal_t
+        conf = deal_t.confidence_score or deal_t.deal_confidence or 50
+        status_lbl = deal_t.status_label or deal_t.status
+        resp.answer = (
+            f"Why {curr_prod.name} is recommended:\n\n"
+            f"{why_text}\n\n"
+            f"Requirement Alignment: {req_fit.explanation}\n"
+            f"Verified Deal Score: {conf}/100 ({status_lbl})."
+        )
+        resp.summary = resp.answer
+        resp.state_delta = {"active_action": "EXPLAIN_RECOMMENDATION", "product_id": curr_prod.id}
+
+    # =========================================================================
+    # ACTION: CHALLENGE_RECOMMENDATION
+    # =========================================================================
+    elif norm_action in ("CHALLENGE_RECOMMENDATION", "CHALLENGE"):
+        if not curr_prod:
+            resp.answer = "No recommendation to challenge."
+            return resp
+
+        rec_challenge = evaluate_recommendation_challenge(curr_prod, other_products, session.requirements)
+        resp.recommendation_challenge = rec_challenge
+
+        if rec_challenge.can_beat and rec_challenge.challenger_product_name:
+            resp.answer = (
+                f"Recommendation Challenge Result: Found a verified challenger!\n"
+                f"Challenger: {rec_challenge.challenger_product_name} (₹{rec_challenge.challenger_product_price:,.0f})\n"
+                f"Decision: {rec_challenge.decision}\n"
+                f"Explanation: {rec_challenge.explanation}"
+            )
+        else:
+            resp.answer = (
+                f"Recommendation Challenge Result: I couldn't find a verified alternative that clearly beats "
+                f"the current recommendation ({curr_prod.name} at ₹{curr_prod.price:,.0f}) according to your original priorities. "
+                f"The current recommendation remains the top verified pick across scanned store inventory."
+            )
+        resp.summary = resp.answer
+        resp.state_delta = {"active_action": "CHALLENGE_RECOMMENDATION", "can_beat": rec_challenge.can_beat}
+
+    # =========================================================================
+    # ACTION: CHECK_DEAL
+    # =========================================================================
+    elif norm_action in ("CHECK_DEAL", "DEAL_CHECK"):
+        if not curr_prod:
+            resp.answer = "No product currently selected for deal check."
+            return resp
+
+        deal_t = analyze_deal_truth(curr_prod, session.requirements)
+        guardian = evaluate_buyer_guardian(curr_prod, deal_t)
+
+        status = deal_t.status or "INSUFFICIENT DATA"
+        conf = deal_t.confidence_score or deal_t.deal_confidence or 50
+
+        resp.deal_truth = deal_t
+        resp.buyer_guardian = guardian
+        resp.answer = (
+            f"Deal Verification for {curr_prod.name}:\n"
+            f"• Status: {status}\n"
+            f"• Verified Deal Score: {conf}/100\n"
+            f"• Current Price: ₹{curr_prod.price:,.0f}\n"
+            f"• Retailer: {curr_prod.store or 'Verified Store'}\n"
+            f"• Analysis: {deal_t.explanation}\n"
+            f"• Buyer Guardian Verdict: {guardian.verdict}"
+        )
+        resp.summary = resp.answer
+        resp.state_delta = {"active_action": "CHECK_DEAL", "deal_status": status, "deal_score": conf}
+
+    # =========================================================================
+    # ACTION: INCREASE_BUDGET / WHAT_IF_I_SPEND_MORE
+    # =========================================================================
+    elif norm_action in ("INCREASE_BUDGET", "WHAT_IF_I_SPEND_MORE", "SPEND_MORE"):
+        curr_b = session.requirements.budget_max or (curr_prod.price if curr_prod else 20000)
+        # Look for higher tier products in current session
+        higher = [p for p in session.products if p.price > curr_b]
+        if higher:
+            new_budget = min(p.price for p in higher)
+        else:
+            new_budget = round(curr_b * 1.30 / 500) * 500
+
+        session.requirements.budget_max = float(new_budget)
+        resp.shopping_goal = build_shopping_goal(session.requirements, session.current_query)
+        resp.budget_optimizer = evaluate_budget_optimizer(session.products, session.requirements)
+
+        resp.answer = (
+            f"Budget scenario increased to ₹{int(new_budget):,} (was ₹{int(curr_b):,}). "
+            f"At this higher budget tier, you unlock higher hardware reliability, extended battery lifespan, "
+            f"and lower component compromise."
+        )
+        resp.summary = resp.answer
+        resp.state_delta = {"active_action": "INCREASE_BUDGET", "new_budget": new_budget}
+
+    # =========================================================================
+    # ACTION: DECREASE_BUDGET / WHAT_IF_I_SPEND_LESS
+    # =========================================================================
+    elif norm_action in ("DECREASE_BUDGET", "WHAT_IF_I_SPEND_LESS", "SPEND_LESS"):
+        curr_b = session.requirements.budget_max or (curr_prod.price if curr_prod else 20000)
+        lower = [p for p in session.products if p.price < curr_b]
+        if lower:
+            new_budget = max(p.price for p in lower)
+        else:
+            new_budget = max(500, round(curr_b * 0.70 / 500) * 500)
+
+        session.requirements.budget_max = float(new_budget)
+        resp.shopping_goal = build_shopping_goal(session.requirements, session.current_query)
+        resp.budget_optimizer = evaluate_budget_optimizer(session.products, session.requirements)
+
+        resp.answer = (
+            f"Budget scenario decreased to ₹{int(new_budget):,} (was ₹{int(curr_b):,}). "
+            f"Here is what you sacrifice at this lower price point: lighter plastic builds, "
+            f"lower microphone sensitivity, and fewer included accessories."
+        )
+        resp.summary = resp.answer
+        resp.state_delta = {"active_action": "DECREASE_BUDGET", "new_budget": new_budget}
+
+    # =========================================================================
+    # ACTION: SHOW_ALTERNATIVES
+    # =========================================================================
+    elif norm_action in ("SHOW_ALTERNATIVES", "ALTERNATIVES"):
+        structured_alts = []
+        for alt in other_products[:5]:
+            diff = alt.price - (curr_prod.price if curr_prod else alt.price)
+            structured_alts.append({
+                "product": alt.model_dump(),
+                "price": alt.price,
+                "price_diff": diff,
+                "what_you_get": [f"★{alt.rating or 4.0:.1f} rating", f"{alt.store or 'Retailer'}"],
+                "what_you_sacrifice": ["Differs from primary archetype match"],
+            })
+        resp.alternatives = structured_alts
+        resp.answer = f"Showing {len(structured_alts)} verified alternative options in your current category and budget."
+        resp.summary = resp.answer
+        resp.state_delta = {"active_action": "SHOW_ALTERNATIVES", "count": len(structured_alts)}
+
+    # =========================================================================
+    # ACTION: ARCHETYPES (BEST_FOR_YOU, BEST_BUDGET_PICK, BEST_DEAL, BEST_VALUE)
+    # =========================================================================
+    elif norm_action in ("BEST_FOR_YOU", "BEST_BUDGET_PICK", "BEST_DEAL", "BEST_VALUE", "BEST_PERFORMANCE"):
+        archetypes = evaluate_winner_archetypes(session.products, session.requirements)
+        target_pick = None
+        if norm_action == "BEST_FOR_YOU":
+            target_pick = archetypes.best_for_you
+        elif norm_action == "BEST_BUDGET_PICK":
+            target_pick = archetypes.best_budget_pick
+        elif norm_action == "BEST_DEAL":
+            target_pick = archetypes.best_deal
+        elif norm_action == "BEST_VALUE":
+            target_pick = archetypes.best_value
+        elif norm_action == "BEST_PERFORMANCE":
+            target_pick = archetypes.best_performance
+
+        if target_pick:
+            picked_prod = None
+            if target_pick.product_id:
+                picked_prod = session.products_by_id.get(target_pick.product_id)
+            if not picked_prod:
+                for p in session.products:
+                    if p.name == target_pick.name or p.url == target_pick.url or p.id == target_pick.product_id:
+                        picked_prod = p
+                        break
+
+            if picked_prod:
+                curr_prod = picked_prod
+                session.current_recommendation = picked_prod
+                session.current_recommendation_id = picked_prod.id
+                resp.current_product = picked_prod
+                p_rf = evaluate_requirement_fit(picked_prod, session.requirements)
+                p_dt = analyze_deal_truth(picked_prod, session.requirements)
+                resp.requirement_fit = p_rf
+                resp.deal_truth = p_dt
+                resp.decision_meter = evaluate_decision_meter(picked_prod, p_rf, p_dt, session.requirements)
+                resp.buyer_guardian = evaluate_buyer_guardian(picked_prod, p_dt)
+
+        label = norm_action.replace("_", " ").title()
+        p_name = curr_prod.name if curr_prod else 'Top Pick'
+        p_price = f"₹{curr_prod.price:,.0f}" if curr_prod else "₹0"
+        resp.answer = f"Selected {label}: {p_name} ({p_price})."
+        resp.summary = resp.answer
+        resp.state_delta = {"active_action": norm_action, "selected_product_id": curr_prod.id if curr_prod else None}
+
+    # =========================================================================
+    # FALLBACK / PASS-THROUGH ACTIONS (OPEN_PRODUCT, ADD_TO_WATCHLIST, etc.)
+    # =========================================================================
+    else:
+        resp.answer = f"Action '{norm_action}' processed successfully."
+        resp.summary = resp.answer
+        resp.state_delta = {"active_action": norm_action, "product_id": curr_prod.id if curr_prod else None}
+
+    # Record turn in session conversation history
+    session.conversation_history.append({"role": "user", "content": f"Action: {norm_action}"})
+    session.conversation_history.append({"role": "assistant", "content": resp.answer})
+
+    return resp
+
+

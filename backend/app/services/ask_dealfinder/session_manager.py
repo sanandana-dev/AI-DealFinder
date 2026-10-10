@@ -53,8 +53,10 @@ class AskSession:
         for idx, p in enumerate(prods, start=1):
             p.display_index = idx
             self.products_by_index[idx] = p
-            p_id = f"prod-{abs(hash(p.url or p.name)) % 10000000}"
+            p_id = p.id or f"prod-{abs(hash(p.url or p.name)) % 10000000}"
             self.products_by_id[p_id] = p
+            if p.id:
+                self.products_by_id[p.id] = p
             self.current_product_ids.append(p_id)
             self.current_product_index_map[str(idx)] = p_id
             if p.variant_key:
@@ -67,8 +69,14 @@ class AskSession:
             self.current_recommendation_id = self.current_product_ids[0] if self.current_product_ids else None
 
     def resolve_product_reference(self, ref_text: str) -> Optional[NormalizedProduct]:
-        """Resolves pronouns, ordinals, brand references, and superlatives against session products."""
-        lowered = ref_text.lower().strip()
+        """Resolves pronouns, ordinals, brand references, product IDs, and superlatives against session products."""
+        raw_ref = (ref_text or "").strip()
+        if raw_ref in self.products_by_id:
+            return self.products_by_id[raw_ref]
+        lowered = raw_ref.lower()
+        if lowered in self.products_by_id:
+            return self.products_by_id[lowered]
+
 
         # 0. Check brand-qualified ordinal references (e.g., "first HP option", "the HP one", "first Samsung option")
         for b in ("hp", "samsung", "lenovo", "acer", "asus", "dell", "apple", "motorola", "infinix", "realme", "redmi", "xiaomi", "oneplus", "sony"):
@@ -124,7 +132,7 @@ class AskSession:
         """Exports complete, structured conversation state matching API specification."""
         prod_summaries = []
         for p in self.products[:8]:
-            p_id = f"prod-{abs(hash(p.url or p.name)) % 10000000}"
+            p_id = p.id or f"prod-{abs(hash(p.url or p.name)) % 10000000}"
             prod_summaries.append({
                 "product_id": p_id,
                 "name": p.name,
@@ -138,7 +146,7 @@ class AskSession:
         curr_rec_dict = None
         if self.current_recommendation:
             cr = self.current_recommendation
-            cr_id = self.current_recommendation_id or f"prod-{abs(hash(cr.url or cr.name)) % 10000000}"
+            cr_id = cr.id or self.current_recommendation_id or f"prod-{abs(hash(cr.url or cr.name)) % 10000000}"
             curr_rec_dict = {
                 "product_id": cr_id,
                 "name": cr.name,

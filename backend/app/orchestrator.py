@@ -14,7 +14,7 @@ import hashlib
 import json
 import logging
 from datetime import datetime, timedelta, timezone
-from typing import List, Optional
+from typing import Dict, List, Optional
 import re
 
 logger = logging.getLogger("dealfinder.orchestrator")
@@ -28,6 +28,7 @@ from .matching import canonical_title, group_offers_into_variants
 from .normalize import is_valid_product_url
 from .models import (
     NormalizedOffer,
+    NormalizedSpecs,
     ParsedIntent,
     PricePoint,
     ScoredOffer,

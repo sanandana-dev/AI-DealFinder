@@ -112,8 +112,10 @@ def test_deals_endpoints_and_filters(client):
     assert slug_res.json()["total"] == 1
 
 
-def test_admin_dashboard_endpoint(client):
-    res = client.get("/api/v1/admin/dashboard")
+def test_admin_dashboard_endpoint(client, monkeypatch):
+    from app.config import settings
+    monkeypatch.setattr(settings, "admin_api_key", "admin-secret")
+    res = client.get("/api/v1/admin/dashboard", headers={"X-Admin-Key": "admin-secret"})
     assert res.status_code == 200
     data = res.json()
     assert "total_products" in data

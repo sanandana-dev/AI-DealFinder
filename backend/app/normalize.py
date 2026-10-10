@@ -295,11 +295,11 @@ def extract_specs_with_provenance(
                 spec_sources["ram"] = "title_inferred"
             elif val >= 128:
                 storage = f"{val}GB"
-                spec_sources["storage"] = "title_inferred"
+                spec_sources["storage"] = "title_labeled"
             elif val == 64:
                 if any(w in lowered for w in ("phone", "iphone", "galaxy", "pixel", "redmi", "realme", "oneplus", "oppo", "vivo", "mobile", "smartphone")):
                     storage = "64GB"
-                    spec_sources["storage"] = "title_inferred"
+                    spec_sources["storage"] = "title_labeled"
                 else:
                     ram = "64GB"
                     spec_sources["ram"] = "title_inferred"
@@ -308,10 +308,11 @@ def extract_specs_with_provenance(
 
 
 def normalize_storage(text: str) -> Optional[str]:
-    m_s = re.search(r"(\d+(?:\.\d+)?)\s*(tb|gb)", str(text).lower())
+    m_s = re.search(r"(\d+(?:\.\d+)?)\s*(?:-|/)?\s*(tb|gb|terabytes?|gigabytes?)", str(text).lower())
     if m_s:
         v_num = _clean_number(m_s.group(1))
-        unit = m_s.group(2).upper()
+        raw_u = m_s.group(2).lower()
+        unit = "TB" if raw_u.startswith("t") else "GB"
         if unit == "TB" or int(float(v_num)) >= 64 or re.search(r"\b(?:ssd|hdd|nvme|emmc|rom|storage|internal)\b", str(text).lower()):
             return f"{v_num}{unit}"
     _, storage, _ = extract_specs_with_provenance(text)
@@ -319,7 +320,7 @@ def normalize_storage(text: str) -> Optional[str]:
 
 
 def normalize_ram(text: str) -> Optional[str]:
-    m_r = re.search(r"\b(\d+)\s*gb\b", str(text).lower())
+    m_r = re.search(r"\b(\d+)\s*(?:-|/)?\s*(?:gb|gigabytes?)\b", str(text).lower())
     if m_r:
         val = int(m_r.group(1))
         if val in (2, 3, 4, 6, 8, 12, 16, 24, 32, 64) and not re.search(r"\b(?:ssd|hdd|nvme|emmc|rom|storage|internal)\b", str(text).lower()):

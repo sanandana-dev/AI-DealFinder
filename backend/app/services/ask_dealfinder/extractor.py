@@ -17,7 +17,9 @@ from .models import ShoppingRequirements
 _ADDITIONAL_USE_CASES = [
     ("gaming", re.compile(r"\b(gaming|gamer|games|esports)\b", re.I)),
     ("coding", re.compile(r"\b(coding|programming|developer|software|code)\b", re.I)),
-    ("ai_ml", re.compile(r"\b(ai/ml|ai|ml|machine\s*learning|deep\s*learning|data\s*science)\b", re.I)),
+    ("ai_ml", re.compile(r"\b(ai/ml|ai|ml|machine\s*learning|deep\s*learning|data\s*science|llm|llms)\b", re.I)),
+    ("instagram_reels", re.compile(r"\b(insta|instagram|reels?|tiktok|shorts|youtube\s*shorts)\b", re.I)),
+    ("video_creation", re.compile(r"\b(video\s*creation|making\s*(?:insta\s*)?videos?|video\s*making|vlog|vlogging|content\s*creation|recording|podcast|interview)\b", re.I)),
     ("camera", re.compile(r"\b(camera|photo|photography|portrait|video|clarity|megapixels?|mp|sensor)\b", re.I)),
     ("battery", re.compile(r"\b(battery|battery\s*life|long\s*lasting|mah|backup)\b", re.I)),
     ("display", re.compile(r"\b(display|screen|oled|amoled|120hz|refresh\s*rate)\b", re.I)),
@@ -162,11 +164,24 @@ def extract_requirements(query: str, intent_dict: Optional[Dict[str, Any]] = Non
             product_type = "monitor"
             accessory_allowed = False
             excluded_product_types = all_accessories
+        elif re.search(r"\b(mic|microphone|microphones|lavalier|collar\s*mic|wireless\s*mic|button\s*mic|condenser\s*mic)\b", lowered):
+            product_type = "microphone"
+            accessory_allowed = False
+            sub_category = "microphones"
+
+    # Explicit accessory filter check: only set if user explicitly requested/excluded accessories
+    explicit_accessory_filter = None
+    if re.search(r"\b(no\s*accessories|without\s*accessories|exclude\s*accessories|only\s*device)\b", lowered):
+        explicit_accessory_filter = False
+    elif re.search(r"\b(with\s*accessories|include\s*accessories|accessories\s*only|only\s*accessories)\b", lowered):
+        explicit_accessory_filter = True
 
     # 3. Detect Primary Requirement & Use Cases
     # Search all use case patterns in text order of appearance
     use_case_patterns = [
-        ("camera", re.compile(r"\b(camera|photo|photography|portrait|(?:video(?![\s_-]*editing))|clarity|megapixels?|mp|sensor)\b", re.I)),
+        ("instagram_reels", re.compile(r"\b(insta|instagram|reels?|tiktok|shorts|youtube\s*shorts)\b", re.I)),
+        ("video_creation", re.compile(r"\b(video\s*creation|making\s*(?:insta\s*)?videos?|video\s*making|vlog|vlogging|content\s*creation|recording|podcast|interview)\b", re.I)),
+        ("camera", re.compile(r"\b(camera|photo|photography|portrait|(?:video(?![\s_-]*(?:editing|creation|making)))|clarity|megapixels?|mp|sensor)\b", re.I)),
         ("gaming", re.compile(r"\b(gaming|gamer|games|esports)\b", re.I)),
         ("battery", re.compile(r"\b(battery|battery\s*life|long\s*lasting|mah|backup)\b", re.I)),
         ("coding", re.compile(r"\b(coding|programming|developer|software|development)\b", re.I)),
@@ -228,6 +243,9 @@ def extract_requirements(query: str, intent_dict: Optional[Dict[str, Any]] = Non
     # Generic or dedicated GPU mentions
     if "gpu" not in required_specs and _GENERIC_GPU_KEYWORDS.search(lowered):
         required_specs["gpu"] = "dedicated"
+    # Gaming use case requires dedicated GPU
+    if "gaming" in use_cases and "gpu" not in required_specs:
+        required_specs["gpu"] = "dedicated"
 
     # Camera / Battery features as specs
     if "camera" in use_cases and "camera" not in required_specs:
@@ -251,7 +269,7 @@ def extract_requirements(query: str, intent_dict: Optional[Dict[str, Any]] = Non
         category_str = "Laptops & PCs"
     elif product_type == "tablet":
         category_str = "Tablets"
-    elif product_type in ("earbuds", "headphones"):
+    elif product_type in ("earbuds", "headphones", "microphone"):
         category_str = "Audio"
     elif product_type in ("smartwatch"):
         category_str = "Smartwatches"
@@ -270,7 +288,11 @@ def extract_requirements(query: str, intent_dict: Optional[Dict[str, Any]] = Non
     clean_terms = []
     brand_prefix = brand_prefs[0] if brand_prefs else ""
 
-    if product_type == "smartphone":
+    if product_type == "microphone":
+        if brand_prefix:
+            clean_terms.append(brand_prefix)
+        clean_terms.append("wireless microphone for phone video reels")
+    elif product_type == "smartphone":
         if brand_prefix and brand_prefix.lower() not in (parsed_base.clean_query or "").lower():
             clean_terms.append(brand_prefix)
         if parsed_base.clean_query and any(w in parsed_base.clean_query.lower() for w in ("iphone", "pixel", "galaxy", "nord", "redmi", "realme", "poco", "iqoo", "motorola", "oneplus", "s23", "s24", "15", "16")):
@@ -288,6 +310,10 @@ def extract_requirements(query: str, intent_dict: Optional[Dict[str, Any]] = Non
             clean_terms.append(brand_prefix)
         if "gpu" in required_specs and required_specs["gpu"] != "dedicated":
             clean_terms.append(required_specs["gpu"])
+        if "ram" in required_specs:
+            clean_terms.append(required_specs["ram"])
+        if "storage" in required_specs:
+            clean_terms.append(str(required_specs["storage"]).replace(" ", ""))
         if "gaming" in use_cases or primary_requirement == "gaming":
             clean_terms.append("gaming laptop")
         else:
@@ -326,18 +352,23 @@ def extract_requirements(query: str, intent_dict: Optional[Dict[str, Any]] = Non
         elif category_str:
             clean_terms.append(category_str)
 
-    # Append key hardware specifications if helpful for targeted non-device queries
-    if product_type not in ("laptop", "smartphone"):
+    # Append key hardware specifications if helpful for targeted queries
+    if product_type not in ("mobile_case", "camera_lens_protector", "screen_protector", "microphone"):
         if "gpu" in required_specs and required_specs["gpu"] != "dedicated":
-            clean_terms.append(required_specs["gpu"])
+            gpu_term = required_specs["gpu"]
+            if gpu_term not in " ".join(clean_terms):
+                clean_terms.append(gpu_term)
         if "ram" in required_specs and required_specs["ram"] not in " ".join(clean_terms):
             clean_terms.append(required_specs["ram"])
+        if "storage" in required_specs and required_specs["storage"] not in " ".join(clean_terms):
+            clean_terms.append(str(required_specs["storage"]).replace(" ", ""))
 
     # Determine effective budget ceiling for retail search queries
     b_max = parsed_base.budget_max or parsed_intent.max_price
+    intent_keys = list(intent_dict.keys()) if intent_dict else None
     if intent_dict and isinstance(intent_dict, dict) and intent_dict.get("budget_max") is not None:
         b_max = intent_dict["budget_max"]
-
+    
     if b_max and b_max > 0:
         budget_keyword = f"under {int(b_max)}"
         if not any(budget_keyword in t for t in clean_terms):
@@ -407,6 +438,12 @@ def extract_requirements(query: str, intent_dict: Optional[Dict[str, Any]] = Non
         if intent_dict.get("explicit_requirements"):
             preferences.extend(intent_dict["explicit_requirements"])
 
+    if re.search(r"\b(budget\s*friendly|budget\s*pick|cheap|affordable|low\s*cost|value\s*for\s*money|economical)\b", lowered):
+        if "value" not in preferences:
+            preferences.append("value")
+        if "budget_friendly" not in preferences:
+            preferences.append("budget_friendly")
+
     clean_query = " ".join(tokens)
 
     final_use_cases = list(use_cases)
@@ -439,6 +476,7 @@ def extract_requirements(query: str, intent_dict: Optional[Dict[str, Any]] = Non
         preferences=preferences,
         brand_preferences=brand_prefs,
         accessory_allowed=accessory_allowed,
+        explicit_accessory_filter=explicit_accessory_filter,
         excluded_product_types=excluded_product_types,
         clean_search_query=clean_query or parsed_intent.clean_query or raw_query,
     )

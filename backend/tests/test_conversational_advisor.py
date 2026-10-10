@@ -12,8 +12,21 @@ from starlette.testclient import TestClient
 
 from app.main import app
 from app.services.ask_dealfinder.session_manager import ask_session_manager
+from app.adapters.mock_store import all_mock_adapters
+from app.orchestrator import run_search
 
 client = TestClient(app)
+
+
+@pytest.fixture(autouse=True)
+def use_mock_search_pipeline(monkeypatch):
+    """Ensure search queries run against the local mock store fixture without live network."""
+    async def _mock_search_fn(query: str, use_cache: bool = True):
+        return await run_search(query, all_mock_adapters(), use_cache=use_cache)
+
+    monkeypatch.setattr("app.main.run_search_with_fallback", _mock_search_fn)
+    monkeypatch.setattr("app.orchestrator.run_search_with_fallback", _mock_search_fn)
+    monkeypatch.setattr("app.services.ask_dealfinder.service.run_search_with_fallback", _mock_search_fn)
 
 
 def test_scenario_1_laptop_multi_turn():

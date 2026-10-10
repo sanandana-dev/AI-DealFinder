@@ -107,7 +107,7 @@ class SelfHostedQwenProvider(BaseAIProvider):
         enabled: Optional[bool] = None,
     ) -> None:
         # Resolve config from environment / settings, with explicit overrides allowed
-        resolved_base_url = base_url or os.environ.get("SELF_HOSTED_QWEN_BASE_URL", "").strip()
+        resolved_base_url = base_url if base_url is not None else os.environ.get("SELF_HOSTED_QWEN_BASE_URL", "").strip()
         resolved_timeout = timeout_seconds if timeout_seconds is not None else float(
             os.environ.get("SELF_HOSTED_QWEN_TIMEOUT_SECONDS", "60")
         )
@@ -118,7 +118,7 @@ class SelfHostedQwenProvider(BaseAIProvider):
             resolved_enabled = enabled
 
         # Try to read from pydantic settings as a fallback
-        if not resolved_base_url:
+        if base_url is None and not resolved_base_url:
             try:
                 from ...config import settings as _settings
                 resolved_base_url = str(getattr(_settings, "self_hosted_qwen_base_url", "") or "").strip()

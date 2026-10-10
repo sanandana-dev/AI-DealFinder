@@ -133,6 +133,38 @@ def _isolate_env(tmp_path, monkeypatch):
     centralized_gateway._user_inflight.clear()
     centralized_gateway._current_queue_depth = 0
 
+    from app.ai import api as ai_api_module
+    async def _default_mock_candidates(query, max_candidates=None):
+        return [
+            {
+                "id": "deal_1",
+                "title": "OnePlus 12 5G (Flowy Emerald, 16GB RAM, 512GB Storage)",
+                "store": "Amazon",
+                "price": 64999.0,
+                "mrp": 69999.0,
+                "discount_percent": 7.14,
+                "availability": "in_stock",
+                "rating": 4.5,
+                "deal_score": 85.0,
+                "url": "https://amazon.in/dp/example1",
+                "image": "https://example.com/oneplus12.jpg",
+            },
+            {
+                "id": "deal_2",
+                "title": "iQOO 12 5G (Legend, 16GB RAM, 512GB Storage)",
+                "store": "Amazon",
+                "price": 52999.0,
+                "mrp": 59999.0,
+                "discount_percent": 11.67,
+                "availability": "in_stock",
+                "rating": 4.4,
+                "deal_score": 82.0,
+                "url": "https://amazon.in/dp/example2",
+                "image": "https://example.com/iqoo12.jpg",
+            },
+        ]
+    monkeypatch.setattr(ai_api_module, "retrieve_grounding_candidates", _default_mock_candidates)
+
     yield fake
 
     centralized_gateway._custom_providers = None

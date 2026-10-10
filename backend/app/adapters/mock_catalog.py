@@ -180,6 +180,72 @@ CATALOG: List[CatalogListing] = [
         raw_specs={"screen_size": '55"'}, gtin_ean="887909000555",
         minutes_ago_checked=50, history_seed_avg=None,
     ),
+
+    # ---- Coding Laptop under 55k ----
+    CatalogListing(
+        product_key="laptop-hp-pavilion-15-55k", store_id="techbazaar",
+        title="HP 15s Laptop Core i5 16GB RAM 512GB SSD 15.6 inch",
+        brand="HP", current_price=48999, mrp=61999,
+        availability=Availability.IN_STOCK, seller_name="TB Retail",
+        seller_rating=4.5, extraction_method=ExtractionMethod.STRUCTURED_DATA,
+        raw_specs={"cpu": "Core i5", "ram": "16GB", "storage": "512GB", "screen_size": '15.6"'},
+        gtin_ean="887654000333",
+        minutes_ago_checked=5, history_seed_avg=52000, history_volatility=0.03,
+    ),
+    CatalogListing(
+        product_key="laptop-hp-pavilion-15-55k", store_id="clickmart",
+        title="HP 15s 15.6 inch Laptop (Core i5, 16GB RAM, 512GB SSD)",
+        brand="HP", current_price=49499, mrp=61999,
+        availability=Availability.IN_STOCK, seller_name="ClickMart Retail",
+        seller_rating=4.4, extraction_method=ExtractionMethod.CSS_SELECTOR,
+        raw_specs={"cpu": "Core i5", "ram": "16GB", "storage": "512GB", "screen_size": '15.6"'},
+        gtin_ean="887654000333",
+        minutes_ago_checked=15, history_seed_avg=52000, history_volatility=0.03,
+    ),
+
+    # ---- Phone under 25k ----
+    CatalogListing(
+        product_key="samsung-galaxy-m34-5g", store_id="techbazaar",
+        title="Samsung Galaxy M34 5G (128GB, 6GB RAM, 50MP Camera, 6000mAh Battery)",
+        brand="Samsung", current_price=18999, mrp=24999,
+        availability=Availability.IN_STOCK, seller_name="TB Retail",
+        seller_rating=4.4, extraction_method=ExtractionMethod.STRUCTURED_DATA,
+        raw_specs={"storage": "128GB", "ram": "6GB"},
+        gtin_ean="887654000444",
+        minutes_ago_checked=10, history_seed_avg=20000, history_volatility=0.03,
+    ),
+    CatalogListing(
+        product_key="samsung-galaxy-m34-5g", store_id="clickmart",
+        title="Samsung Galaxy M34 5G 128GB Black Smartphone with 6000mAh Battery",
+        brand="Samsung", current_price=19499, mrp=24999,
+        availability=Availability.IN_STOCK, seller_name="ClickMart Retail",
+        seller_rating=4.3, extraction_method=ExtractionMethod.CSS_SELECTOR,
+        raw_specs={"storage": "128GB", "ram": "6GB"},
+        gtin_ean="887654000444",
+        minutes_ago_checked=25, history_seed_avg=20000, history_volatility=0.03,
+    ),
+
+    # ---- Boy's shirt under 500 ----
+    CatalogListing(
+        product_key="boys-cotton-shirt-9-10y", store_id="techbazaar",
+        title="Boys Cotton Casual Shirt 9-10 Years Black",
+        brand="Hopscotch", current_price=399, mrp=799,
+        availability=Availability.IN_STOCK, seller_name="TB Retail",
+        seller_rating=4.2, extraction_method=ExtractionMethod.STRUCTURED_DATA,
+        raw_specs={"color": "black", "size": "9-10 years"},
+        gtin_ean="887654000555",
+        minutes_ago_checked=8, history_seed_avg=450, history_volatility=0.02,
+    ),
+    CatalogListing(
+        product_key="boys-cotton-shirt-9-10y", store_id="shopnova",
+        title="Hopscotch Boys Regular Fit Shirt for 9-10 Year Old Boy (Black)",
+        brand="Hopscotch", current_price=429, mrp=799,
+        availability=Availability.IN_STOCK, seller_name="ShopNova Direct",
+        seller_rating=4.1, extraction_method=ExtractionMethod.FALLBACK_TEXT,
+        raw_specs={"color": "black", "size": "9-10 years"},
+        gtin_ean="887654000555",
+        minutes_ago_checked=50, history_seed_avg=450, history_volatility=0.02,
+    ),
 ]
 
 

@@ -1243,6 +1243,7 @@ def category_deals(
     subcategory: Optional[str] = Query(None, description="Optional subcategory slug filter"),
     page: int = Query(1, ge=1),
     per_page: int = Query(20, ge=1, le=100),
+    max_age_hours: Optional[int] = Query(None, description="Max deal age in hours"),
 ):
     cache_key = f"{slug}:{subcategory or ''}:{page}:{per_page}"
     now = time.time()
@@ -1251,8 +1252,8 @@ def category_deals(
         return cached[1]
 
     try:
-        rows = db.get_deals_paginated(page, per_page, primary_category=slug, subcategory=subcategory)
-        total = db.count_deals(primary_category=slug, subcategory=subcategory)
+        rows = db.get_deals_paginated(page, per_page, primary_category=slug, subcategory=subcategory, max_age_hours=max_age_hours)
+        total = db.count_deals(primary_category=slug, subcategory=subcategory, max_age_hours=max_age_hours)
         result = {
             "category": slug,
             "subcategory": subcategory,

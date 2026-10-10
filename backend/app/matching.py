@@ -54,12 +54,15 @@ def specs_conflict(a: NormalizedSpecs, b: NormalizedSpecs) -> Optional[str]:
 
     # (c) Strict fields check including screen_size and cpu
     for field in STRICT_FIELDS:
+        if field == "bundle":
+            a_b = (getattr(a, "bundle", None) or "").lower().strip()
+            b_b = (getattr(b, "bundle", None) or "").lower().strip()
+            if (a_b or b_b) and a_b != b_b:
+                return f"bundle mismatch: {getattr(a, 'bundle', None)} vs {getattr(b, 'bundle', None)}"
+            continue
         av, bv = getattr(a, field, None), getattr(b, field, None)
         if not av or not bv:
             continue
-        if field == "bundle":
-            if str(av).lower() != str(bv).lower():
-                return f"bundle mismatch: {av} vs {bv}"
         elif field == "screen_size":
             try:
                 s_a = float(re.sub(r"[^\d\.]", "", str(av)))

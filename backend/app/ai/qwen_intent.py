@@ -281,6 +281,38 @@ def _extract_amounts_from_query(query: str) -> List[Tuple[float, int, int]]:
     return amounts
 
 
+_MAX_BUDGET_WORD_RE = re.compile(
+    r"(under|below|within|upto|up to|budget|max(?:imum)?|less than|not more than|limit)",
+    re.I,
+)
+_GPU_TOKEN_RE = re.compile(r"\b(?:rtx|gtx|rx|radeon|ryzen|quadro|firepro)\b", re.I)
+
+
+def _pick_max_budget_amount(
+    amounts: List[Tuple[float, int, int]], lowered_query: str
+) -> Optional[float]:
+    """Choose the amount that explicitly reads as a maximum budget.
+
+    Prefers an amount whose preceding window contains a budget keyword and is
+    not adjacent to a GPU/model token. Returns the first amount on ambiguity.
+    """
+    best: Optional[float] = None
+    best_anchor = -1
+    for val, start, end in amounts:
+        prefix = lowered_query[max(0, start - 40):start]
+        matches = list(_MAX_BUDGET_WORD_RE.finditer(prefix))
+        if not matches:
+            continue
+        anchor = matches[-1]
+        between = lowered_query[anchor.end():start]
+        if _GPU_TOKEN_RE.search(between):
+            continue
+        if anchor.start() > best_anchor:
+            best_anchor = anchor.start()
+            best = val
+    return best if best is not None else amounts[0][0]
+
+
 def _deterministic_extract_intent(query: str) -> Dict[str, Any]:
     """
     Deterministic rule-based intent extractor adhering strictly to the schema.
@@ -359,7 +391,10 @@ def _deterministic_extract_intent(query: str) -> Dict[str, Any]:
         amounts = _extract_amounts_from_query(query)
         if amounts:
             intent["budget_min"] = None
-            intent["budget_max"] = amounts[0][0]
+            # Prefer an amount that follows an explicit budget keyword
+            # ("under 60000") so GPU/model tokens like "RTX 4050" are never
+            # mistaken for a price. Falls back to the first amount otherwise.
+            intent["budget_max"] = _pick_max_budget_amount(amounts, lowered)
         else:
             intent["budget_min"] = None
             intent["budget_max"] = None

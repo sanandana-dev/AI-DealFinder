@@ -35,6 +35,7 @@ class FollowUpType(str, Enum):
     CHEAPER_OPTION = "CHEAPER_OPTION"                              # "Show me a cheaper one", "Can I get a cheaper one?"
     SAME_REQUIREMENTS = "SAME_REQUIREMENTS"                        # "Same requirements but HP"
     FIRST_RECOMMENDATION = "FIRST_RECOMMENDATION"                  # "Which one did you recommend first?"
+    CHALLENGE_RECOMMENDATION = "CHALLENGE_RECOMMENDATION"          # "Challenge this recommendation", "Can another product beat this?"
     BRAND_FILTER = "BRAND_FILTER"                                  # Backwards compatibility
     SPEC_UPDATE = "SPEC_UPDATE"                                    # Backwards compatibility
     REMOVE_CONSTRAINT = "REMOVE_CONSTRAINT"                        # "Forget the ₹60,000 limit"
@@ -103,6 +104,12 @@ def classify_follow_up(query: str, session: AskSession) -> FollowUpType:
     # -------------------------------------------------------------------------
     if re.search(r"\b(which (?:one )?did you recommend first|what was (?:the|your) first recommendation|first one you recommended)\b", lowered):
         return FollowUpType.FIRST_RECOMMENDATION
+
+    # -------------------------------------------------------------------------
+    # 2b. RECOMMENDATION CHALLENGE
+    # -------------------------------------------------------------------------
+    if re.search(r"\b(challenge (?:this )?recommendation|can (?:another|any) product beat this|challenge recommendation|beat this recommendation)\b", lowered):
+        return FollowUpType.CHALLENGE_RECOMMENDATION
 
     # -------------------------------------------------------------------------
     # 3. EXPLANATION REQUEST
@@ -258,6 +265,21 @@ def update_requirements_from_follow_up(
                 reqs.clean_search_query = f"{reqs.brand_preferences[0]} gaming {cat_token}".strip()
             else:
                 reqs.clean_search_query = f"gaming {cat_token}".strip()
+        elif re.search(r"\b(ai|ml|machine\s*learning|deep\s*learning|data\s*science|llm|llms)\b", lowered):
+            reqs.priority_weights["ai_ml"] = "high"
+            if "ai_ml" not in reqs.use_case:
+                reqs.use_case.append("ai_ml")
+            reqs.priority_order = ["ai_ml"]
+            reqs.primary_requirement = "ai_ml"
+            reqs.required_specs["gpu"] = "dedicated"
+            reqs.required_specs["ram"] = "16GB"
+            reqs.ram_min_gb = 16
+            intent_update["changes"]["priority_weights"] = {"ai_ml": "high"}
+            intent_update["changes"]["priority_order"] = ["ai_ml"]
+            intent_update["changes"]["primary_requirement"] = "ai_ml"
+            cat_token = reqs.product_type or reqs.category or "laptop"
+            b_str = f"under {int(reqs.budget_max)}" if reqs.budget_max else ""
+            reqs.clean_search_query = f"{cat_token} RTX dedicated graphics 16GB {b_str}".strip()
         elif "coding" in lowered:
             reqs.priority_weights["coding"] = "high"
             if "coding" not in reqs.use_case:

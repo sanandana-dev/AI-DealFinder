@@ -10,7 +10,7 @@ from app.config import settings
 from app import db as db_module
 
 
-@pytest.fixture
+@pytest.fixture(autouse=True)
 def isolated_db(tmp_path, monkeypatch):
     """Provide a pristine isolated SQLite database for tests touching the DB."""
     db_file = tmp_path / "test_isolated.db"

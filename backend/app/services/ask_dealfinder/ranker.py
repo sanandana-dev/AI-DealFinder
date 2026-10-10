@@ -530,7 +530,7 @@ def generate_why_recommended(
 ) -> str:
     """Generates the prominent 🧠 WHY I RECOMMENDED THIS narrative dynamically."""
     name = product.name
-    price_str = f"₹{product.price:,.0f}"
+    price_str = f"Rs.{product.price:,.0f}"
     b_max = reqs.budget_max
     unused = budget_util.get("unused_budget")
     use_scores = compute_use_case_scores(product)
@@ -542,7 +542,7 @@ def generate_why_recommended(
     goals_str = " and ".join(goals_list) if len(goals_list) <= 2 else ", ".join(goals_list)
 
     if b_max:
-        parts.append(f"You told me you need a {product.product_type or 'device'} for {goals_str} with a maximum budget of ₹{b_max:,.0f}.")
+        parts.append(f"You told me you need a {product.product_type or 'device'} for {goals_str} with a maximum budget of Rs.{b_max:,.0f}.")
     else:
         parts.append(f"You told me you need a {product.product_type or 'device'} for {goals_str}.")
 
@@ -558,9 +558,9 @@ def generate_why_recommended(
 
     # 3. Budget utilization reasoning
     if b_max and unused and unused > 0:
-        parts.append(f"That leaves ₹{unused:,.0f} of your ₹{b_max:,.0f} budget unused.")
+        parts.append(f"That leaves Rs.{unused:,.0f} of your Rs.{b_max:,.0f} budget unused.")
         if has_gaming and use_scores.get("gaming", 0) < 6.0:
-            parts.append(f"However, gaming is the main compromise. If gaming is a major priority, I recommend using more of your available ₹{b_max:,.0f} budget for a model with dedicated graphics performance.")
+            parts.append(f"However, gaming is the main compromise. If gaming is a major priority, I recommend using more of your available Rs.{b_max:,.0f} budget for a model with dedicated graphics performance.")
         else:
             parts.append("This provides strong financial value while preserving your budget.")
 
@@ -610,8 +610,14 @@ def score_product_multidimensional(
             req_match += 2.0
 
     elif primary == "gaming":
-        if re.search(r"\b(rtx\s*40\d0|rtx\s*30\d0|dedicated\s*gpu|snapdragon\s*8|dimensity\s*9\d00)\b", text):
+        gpu_spec = product.specifications.get("GPU", "").upper()
+        has_dedicated_gpu = bool(re.search(r"\b(rtx\s*40\d0|rtx\s*30\d0|dedicated\s*gpu|snapdragon\s*8|dimensity\s*9\d00)\b", text))
+        has_integrated_gpu = gpu_spec == "INTEGRATED" or "INTEGRATED" in text.upper()
+        
+        if has_dedicated_gpu:
             req_match += 35.0
+        elif has_integrated_gpu:
+            req_match += 2.0  # Heavy penalty for integrated graphics when gaming is primary
         elif re.search(r"\b(144hz|120hz|gaming|snapdragon\s*7)\b", text):
             req_match += 28.0
         elif re.search(r"\b(dedicated|discrete)\b", text):
@@ -767,7 +773,7 @@ def score_product_multidimensional(
 
 
 def filter_and_rank_products(
-    products: List[NormalizedProduct],
+        products: List[NormalizedProduct],
     reqs: ShoppingRequirements,
     max_candidates: int = 8,
 ) -> Tuple[List[NormalizedProduct], List[NormalizedProduct]]:
@@ -778,8 +784,21 @@ def filter_and_rank_products(
     3. EXPLANATION GENERATION (Why This Matches You, Why Not The Cheapest)
     4. SELECTION & ALTERNATIVES
     """
-    if not products:
-        return [], []
+
+    def filter_and_rank_products(
+        products: List[NormalizedProduct],
+        reqs: ShoppingRequirements,
+        max_candidates: int = 8,
+    ) -> Tuple[List[NormalizedProduct], List[NormalizedProduct]]:
+        """
+        Executes complete filtering and ranking pipeline:
+        1. HARD ELIGIBILITY FILTER (Discards accessories for device queries)
+        2. MULTI-FACTOR SCORING (Requirement Match, Deal Quality, Value, Availability)
+        3. EXPLANATION GENERATION (Why This Matches You, Why Not The Cheapest)
+        4. SELECTION & ALTERNATIVES
+"""
+        if not products:
+            return [], []
 
     # ---------------------------------------------------------------------------
     # STEP 1: Hard Eligibility Filtering
@@ -832,65 +851,73 @@ def filter_and_rank_products(
     # ---------------------------------------------------------------------------
     # STEP 3: Separate Primary Matches vs Alternatives
     # ---------------------------------------------------------------------------
+    from ...requirements import evaluate_product_requirements, normalize_requirements
+
+    mandatory_reqs = normalize_requirements(
+        reqs.required_specs or None,
+        ram_min_gb=reqs.ram_min_gb,
+        storage_min_gb=reqs.storage_min_gb,
+        storage_type=reqs.storage_type,
+        max_budget=getattr(reqs, "budget_max", None),
+        min_budget=getattr(reqs, "budget_min", None),
+    )
+
     primary: List[NormalizedProduct] = []
     alternatives: List[NormalizedProduct] = []
+    violating: List[NormalizedProduct] = []
 
     for score, prod in scored_items:
         text_p = f"{prod.name} {' '.join(str(v) for v in prod.specifications.values())}".lower()
 
-        # Hard violation check for budget
-        is_over_budget = (
-            reqs.budget_max is not None
-            and reqs.budget_max > 0
-            and prod.price > reqs.budget_max
+        # Deterministic mandatory-requirement evaluation for this exact SKU.
+        # Missing specs -> UNVERIFIED (never a pass, never a drop).
+        evaluation = evaluate_product_requirements(
+            mandatory_reqs,
+            product_specs=dict(prod.specifications or {}),
+            product_text=text_p,
+            price=prod.price,
         )
+        prod.requirement_evaluation = evaluation.as_dict()
 
-        # Hard violation check for RAM (when minimum required RAM is specified, e.g. 16GB)
-        violates_ram = False
-        target_ram = reqs.ram_min_gb
-        if not target_ram and reqs.required_specs and "ram" in reqs.required_specs:
-            m_r = re.search(r"(\d+)\s*gb", str(reqs.required_specs["ram"]).lower())
-            if m_r:
-                target_ram = int(m_r.group(1))
+        meets_mandatory = evaluation.eligible
+        meets_threshold = score >= 35.0
+        prod.is_match = bool(meets_mandatory and meets_threshold)
+        if not meets_mandatory:
+            prod.match_status = "VIOLATION"
+        elif not meets_threshold:
+            prod.match_status = "BELOW_THRESHOLD"
+        else:
+            prod.match_status = "MATCH"
 
-        if target_ram and target_ram > 8 and prod.product_type == "laptop":
-            found_rams = [int(x) for x in re.findall(r"\b(\d+)\s*gb\s*(?:ram|lpddr|ddr|memory)\b", text_p)]
-            if not found_rams:
-                for m_ram in re.finditer(r"\b(\d+)\s*gb\b", text_p):
-                    sub_after = text_p[m_ram.end():m_ram.end()+15]
-                    if not re.search(r"^\s*(?:ssd|hdd|storage|rom|emmc|nvme|card)\b", sub_after):
-                        val = int(m_ram.group(1))
-                        if val in (4, 8, 12, 16, 24, 32, 64):
-                            found_rams.append(val)
-            if found_rams and max(found_rams) < target_ram:
-                violates_ram = True
-
-        # Hard violation check for Storage (when minimum required SSD/storage is specified, e.g. 512GB)
-        violates_storage = False
-        target_storage = reqs.storage_min_gb
-        if not target_storage and reqs.required_specs and "storage" in reqs.required_specs:
-            m_s = re.search(r"(\d+)\s*(?:gb|tb)", str(reqs.required_specs["storage"]).lower())
-            if m_s:
-                target_storage = int(m_s.group(1))
-
-        if target_storage and target_storage > 256 and prod.product_type == "laptop":
-            found_storages = [int(x) for x in re.findall(r"\b(\d+)\s*(?:gb|tb)\s*(?:ssd|hdd|storage|rom|nvme|emmc)\b", text_p)]
-            if found_storages and max(found_storages) < target_storage:
-                violates_storage = True
-
-        if not is_over_budget and not violates_ram and not violates_storage and score >= 35.0:
+        if prod.is_match:
             if len(primary) < max_candidates:
                 primary.append(prod)
             elif len(alternatives) < 4:
                 alternatives.append(prod)
         else:
-            if len(alternatives) < 4:
-                alternatives.append(prod)
+            violating.append(prod)
 
-    # If no primary passed threshold, promote top scored eligible items
-    if not primary and scored_items:
-        primary = [p for _, p in scored_items[:max_candidates]]
-        alternatives = [p for _, p in scored_items[max_candidates : max_candidates + 3]]
+    # Fallback: nothing cleared the score threshold. Promote compliant items
+    # only - products that violate a mandatory requirement are NEVER promoted
+    # into `primary`; they stay in `alternatives` flagged `is_match=False`.
+    if not primary:
+        compliant = [p for p in (p for _, p in scored_items)
+                     if p.match_status != "VIOLATION"]
+        primary = compliant[:max_candidates]
+        for p in compliant[max_candidates:]:
+            if len(alternatives) < 4:
+                alternatives.append(p)
+
+    # Violating products are still surfaced (clearly flagged) so the UI never
+    # renders a blank screen, but they can never become the recommendation.
+    selected_ids = {id(p) for p in primary} | {id(p) for p in alternatives}
+    for p in violating:
+        if id(p) in selected_ids:
+            continue
+        if len(alternatives) >= 4:
+            break
+        alternatives.append(p)
+        selected_ids.add(id(p))
 
     # ---------------------------------------------------------------------------
     # STEP 4: Formulate Explanations ("Why This Matches You" & "Why Not Cheapest")

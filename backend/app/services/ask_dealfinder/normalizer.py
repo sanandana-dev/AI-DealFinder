@@ -244,13 +244,20 @@ def normalize_variant_result(variant: VariantResult) -> NormalizedProduct:
         else str(offer.checked_at)
     )
 
+    if (not clean_name or len(clean_name.split()) <= 1) and offer.source_title:
+        alt_clean, _, _ = clean_product_title_and_specs(offer.source_title, raw_specs, brand)
+        if alt_clean and len(alt_clean.split()) > len((clean_name or "").split()):
+            clean_name = alt_clean
+
     prod_type, is_acc = classify_product_type(
-        title=clean_name or raw_title,
+        title=clean_name or raw_title or offer.source_title,
         brand=brand or (variant.specs.brand if variant.specs else None),
         category=variant.category,
         price=float(offer.final_price),
         specs=specs,
     )
+    if (not prod_type or prod_type == "general") and variant.specs and variant.specs.product_type:
+        prod_type = variant.specs.product_type
 
     return NormalizedProduct(
         name=clean_name,

@@ -2161,16 +2161,8 @@ def get_deals_paginated(
     clauses = ["current_price > 0"]
     params: List[object] = []
 
-    effective_max_age = max_age_hours
-    if effective_max_age is None:
-        try:
-            from .config import settings
-            effective_max_age = getattr(settings, "deal_max_age_hours", 24)
-        except Exception:
-            effective_max_age = 24
-
-    if effective_max_age and effective_max_age > 0:
-        cutoff = (datetime.now(timezone.utc) - timedelta(hours=effective_max_age)).isoformat()
+    if max_age_hours is not None and max_age_hours > 0:
+        cutoff = (datetime.now(timezone.utc) - timedelta(hours=max_age_hours)).isoformat()
         clauses.append("last_seen_at >= ?")
         params.append(cutoff)
 
@@ -2229,16 +2221,8 @@ def count_deals(
     clauses = ["current_price > 0"]
     params: List[object] = []
 
-    effective_max_age = max_age_hours
-    if effective_max_age is None:
-        try:
-            from .config import settings
-            effective_max_age = getattr(settings, "deal_max_age_hours", 24)
-        except Exception:
-            effective_max_age = 24
-
-    if effective_max_age and effective_max_age > 0:
-        cutoff = (datetime.now(timezone.utc) - timedelta(hours=effective_max_age)).isoformat()
+    if max_age_hours is not None and max_age_hours > 0:
+        cutoff = (datetime.now(timezone.utc) - timedelta(hours=max_age_hours)).isoformat()
         clauses.append("last_seen_at >= ?")
         params.append(cutoff)
 
