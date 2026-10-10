@@ -341,6 +341,40 @@ CREATE TABLE IF NOT EXISTS tracked_products (
 CREATE INDEX IF NOT EXISTS idx_tracked_user ON tracked_products(user_id);
 CREATE INDEX IF NOT EXISTS idx_tracked_variant ON tracked_products(variant_key);
 
+-- Tracked product price refresh scheduling (Tier-based: Free 24h, Pro 8h, Ultra 3h)
+CREATE TABLE IF NOT EXISTS tracked_product_schedules (
+    variant_key TEXT PRIMARY KEY,
+    effective_tier TEXT NOT NULL DEFAULT 'free',
+    refresh_interval_hours REAL NOT NULL DEFAULT 24.0,
+    last_attempt_at TEXT,
+    last_successful_refresh_at TEXT,
+    next_eligible_refresh_at TEXT NOT NULL,
+    last_observed_price REAL,
+    last_observed_store_id TEXT,
+    last_observed_url TEXT,
+    refresh_status TEXT NOT NULL DEFAULT 'fresh',
+    consecutive_failures INTEGER NOT NULL DEFAULT 0,
+    last_error TEXT,
+    updated_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_sched_next_refresh ON tracked_product_schedules(next_eligible_refresh_at);
+CREATE INDEX IF NOT EXISTS idx_sched_status ON tracked_product_schedules(refresh_status);
+
+CREATE TABLE IF NOT EXISTS tracked_retailer_observations (
+    variant_key TEXT NOT NULL,
+    store_id TEXT NOT NULL,
+    last_successful_refresh_at TEXT,
+    next_eligible_refresh_at TEXT,
+    last_observed_price REAL,
+    availability TEXT DEFAULT 'in_stock',
+    status TEXT NOT NULL DEFAULT 'fresh',
+    consecutive_failures INTEGER NOT NULL DEFAULT 0,
+    last_error TEXT,
+    updated_at TEXT NOT NULL,
+    PRIMARY KEY (variant_key, store_id)
+);
+CREATE INDEX IF NOT EXISTS idx_retailer_obs_variant ON tracked_retailer_observations(variant_key);
+
 -- Pending price notifications queue (Phase 3.2)
 CREATE TABLE IF NOT EXISTS pending_notifications (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -890,6 +924,43 @@ def _init_db_once() -> None:
             conn.execute("CREATE INDEX IF NOT EXISTS idx_watchlist_lookup ON watchlist(session_id, product_id)")
             conn.execute("CREATE INDEX IF NOT EXISTS idx_tracked_user_variant ON tracked_products(user_id, variant_key)")
             conn.execute("CREATE INDEX IF NOT EXISTS idx_tracked_priority ON tracked_products(priority)")
+
+            conn.execute("""
+            CREATE TABLE IF NOT EXISTS tracked_product_schedules (
+                variant_key TEXT PRIMARY KEY,
+                effective_tier TEXT NOT NULL DEFAULT 'free',
+                refresh_interval_hours REAL NOT NULL DEFAULT 24.0,
+                last_attempt_at TEXT,
+                last_successful_refresh_at TEXT,
+                next_eligible_refresh_at TEXT NOT NULL,
+                last_observed_price REAL,
+                last_observed_store_id TEXT,
+                last_observed_url TEXT,
+                refresh_status TEXT NOT NULL DEFAULT 'fresh',
+                consecutive_failures INTEGER NOT NULL DEFAULT 0,
+                last_error TEXT,
+                updated_at TEXT NOT NULL
+            )
+            """)
+            conn.execute("CREATE INDEX IF NOT EXISTS idx_sched_next_refresh ON tracked_product_schedules(next_eligible_refresh_at)")
+            conn.execute("CREATE INDEX IF NOT EXISTS idx_sched_status ON tracked_product_schedules(refresh_status)")
+
+            conn.execute("""
+            CREATE TABLE IF NOT EXISTS tracked_retailer_observations (
+                variant_key TEXT NOT NULL,
+                store_id TEXT NOT NULL,
+                last_successful_refresh_at TEXT,
+                next_eligible_refresh_at TEXT,
+                last_observed_price REAL,
+                availability TEXT DEFAULT 'in_stock',
+                status TEXT NOT NULL DEFAULT 'fresh',
+                consecutive_failures INTEGER NOT NULL DEFAULT 0,
+                last_error TEXT,
+                updated_at TEXT NOT NULL,
+                PRIMARY KEY (variant_key, store_id)
+            )
+            """)
+            conn.execute("CREATE INDEX IF NOT EXISTS idx_retailer_obs_variant ON tracked_retailer_observations(variant_key)")
 
             conn.execute("""
             CREATE TABLE IF NOT EXISTS price_daily (
@@ -3056,9 +3127,15 @@ def update_user_tier(user_id: str, tier: str) -> bool:
         try:
             cur = conn.execute("UPDATE users SET tier = ? WHERE user_id = ?", (clean_tier, user_id))
             conn.commit()
-            return cur.rowcount > 0
+            updated = cur.rowcount > 0
         finally:
             conn.close()
+    if updated:
+        try:
+            recalculate_all_user_schedules(user_id)
+        except Exception:
+            pass
+    return updated
 
 
 def delete_user(user_id: str) -> bool:
@@ -3172,6 +3249,12 @@ def add_tracked_product(
             conn.commit()
         finally:
             conn.close()
+
+    try:
+        recalculate_tracked_product_schedule(variant_key)
+    except Exception:
+        pass
+
     return {
         "user_id": user_id,
         "variant_key": variant_key,
@@ -3191,9 +3274,16 @@ def remove_tracked_product(user_id: str, variant_key: str) -> bool:
                 (user_id, variant_key),
             )
             conn.commit()
-            return cur.rowcount > 0
+            removed = cur.rowcount > 0
         finally:
             conn.close()
+
+    if removed:
+        try:
+            recalculate_tracked_product_schedule(variant_key)
+        except Exception:
+            pass
+    return removed
 
 
 def update_tracked_alert(user_id: str, variant_key: str, alerted_price: float) -> None:
@@ -3221,13 +3311,496 @@ def get_tracked_products_by_user(user_id: str) -> List[dict]:
         try:
             cur = conn.execute(
                 """
-                SELECT id, user_id, variant_key, target_price, created_at,
-                       last_alerted_price, last_alerted_at, cooldown_minutes, priority
-                FROM tracked_products
-                WHERE user_id = ?
-                ORDER BY created_at DESC
+                SELECT tp.id, tp.user_id, tp.variant_key, tp.target_price, tp.created_at,
+                       tp.last_alerted_price, tp.last_alerted_at, tp.cooldown_minutes, tp.priority,
+                       tps.effective_tier, tps.refresh_interval_hours,
+                       tps.last_successful_refresh_at, tps.next_eligible_refresh_at,
+                       tps.last_observed_price, tps.refresh_status, tps.consecutive_failures, tps.last_error
+                FROM tracked_products tp
+                LEFT JOIN tracked_product_schedules tps ON tp.variant_key = tps.variant_key
+                WHERE tp.user_id = ?
+                ORDER BY tp.created_at DESC
                 """,
                 (user_id,),
+            )
+            rows = [dict(r) for r in cur.fetchall()]
+        finally:
+            conn.close()
+
+    now_dt = datetime.now(timezone.utc)
+    for r in rows:
+        next_at = r.get("next_eligible_refresh_at")
+        if next_at:
+            try:
+                next_dt = datetime.fromisoformat(next_at)
+                if next_dt.tzinfo is None:
+                    next_dt = next_dt.replace(tzinfo=timezone.utc)
+                r["is_stale"] = bool(now_dt > next_dt or (r.get("consecutive_failures") or 0) > 0)
+            except Exception:
+                r["is_stale"] = False
+        else:
+            r["is_stale"] = False
+    return rows
+
+
+# ===========================================================================
+# Tier-Based Product Price Refresh Scheduling (FREE: 24h, PRO: 8h, ULTRA: 3h)
+# ===========================================================================
+
+def get_effective_tier_for_variant(variant_key: str) -> tuple[str, float]:
+    """Calculate the effective tier and refresh interval (in hours) for a tracked variant key
+    based on the highest tier of all users tracking it.
+    ULTRA = 3h, PRO = 8h, FREE = 24h.
+    """
+    from .plans import PLAN_FREE, PLAN_PRO, PLAN_ULTRA, get_tier_refresh_interval_hours
+    with _lock:
+        conn = get_conn()
+        try:
+            cur = conn.execute(
+                """
+                SELECT u.tier
+                FROM tracked_products tp
+                JOIN users u ON tp.user_id = u.user_id
+                WHERE tp.variant_key = ?
+                """,
+                (variant_key,),
+            )
+            tiers = [r["tier"].lower().strip() for r in cur.fetchall() if r["tier"]]
+        finally:
+            conn.close()
+
+    if PLAN_ULTRA in tiers:
+        best_tier = PLAN_ULTRA
+    elif PLAN_PRO in tiers:
+        best_tier = PLAN_PRO
+    else:
+        best_tier = PLAN_FREE
+    return best_tier, get_tier_refresh_interval_hours(best_tier)
+
+
+def recalculate_tracked_product_schedule(variant_key: str, now_dt: Optional[datetime] = None) -> Optional[dict]:
+    """Recalculate or initialize the refresh schedule for a variant key.
+    If no users are tracking this variant, remove schedule and return None.
+    If a user downgraded, pushes next_eligible_refresh_at to reflect the slower interval.
+    """
+    if now_dt is None:
+        now_dt = datetime.now(timezone.utc)
+    now_iso = now_dt.isoformat()
+
+    with _lock:
+        conn = get_conn()
+        try:
+            # Check if any user is still tracking it
+            cur_count = conn.execute(
+                "SELECT COUNT(*) as cnt FROM tracked_products WHERE variant_key = ?",
+                (variant_key,),
+            ).fetchone()
+            if not cur_count or cur_count["cnt"] == 0:
+                conn.execute(
+                    "DELETE FROM tracked_product_schedules WHERE variant_key = ?",
+                    (variant_key,),
+                )
+                conn.commit()
+                return None
+
+            # Get tiers of tracking users
+            cur_tiers = conn.execute(
+                """
+                SELECT u.tier
+                FROM tracked_products tp
+                JOIN users u ON tp.user_id = u.user_id
+                WHERE tp.variant_key = ?
+                """,
+                (variant_key,),
+            )
+            tiers = [r["tier"].lower().strip() for r in cur_tiers.fetchall() if r["tier"]]
+            from .plans import PLAN_FREE, PLAN_PRO, PLAN_ULTRA, get_tier_refresh_interval_hours
+            if PLAN_ULTRA in tiers:
+                best_tier = PLAN_ULTRA
+            elif PLAN_PRO in tiers:
+                best_tier = PLAN_PRO
+            else:
+                best_tier = PLAN_FREE
+            interval_hours = get_tier_refresh_interval_hours(best_tier)
+
+            # Check existing schedule
+            cur_exist = conn.execute(
+                "SELECT * FROM tracked_product_schedules WHERE variant_key = ?",
+                (variant_key,),
+            ).fetchone()
+
+            last_success = cur_exist["last_successful_refresh_at"] if cur_exist else None
+            last_price = cur_exist["last_observed_price"] if cur_exist else None
+            last_store = cur_exist["last_observed_store_id"] if cur_exist else None
+            last_url = cur_exist["last_observed_url"] if cur_exist else None
+            failures = cur_exist["consecutive_failures"] if cur_exist else 0
+            last_err = cur_exist["last_error"] if cur_exist else None
+
+            if last_success:
+                try:
+                    last_s_dt = datetime.fromisoformat(last_success)
+                    if last_s_dt.tzinfo is None:
+                        last_s_dt = last_s_dt.replace(tzinfo=timezone.utc)
+                    next_dt = last_s_dt + timedelta(hours=interval_hours)
+                    next_iso = next_dt.isoformat()
+                except Exception:
+                    next_iso = now_iso
+            else:
+                next_iso = now_iso
+
+            # Dynamic status
+            status = cur_exist["refresh_status"] if cur_exist else "fresh"
+            try:
+                n_dt = datetime.fromisoformat(next_iso)
+                if n_dt.tzinfo is None:
+                    n_dt = n_dt.replace(tzinfo=timezone.utc)
+                if now_dt > n_dt + timedelta(hours=1):
+                    if status not in ("refreshing", "unavailable"):
+                        status = "stale"
+            except Exception:
+                pass
+
+            conn.execute(
+                """
+                INSERT INTO tracked_product_schedules (
+                    variant_key, effective_tier, refresh_interval_hours,
+                    last_successful_refresh_at, next_eligible_refresh_at,
+                    last_observed_price, last_observed_store_id, last_observed_url,
+                    refresh_status, consecutive_failures, last_error, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(variant_key) DO UPDATE SET
+                    effective_tier = excluded.effective_tier,
+                    refresh_interval_hours = excluded.refresh_interval_hours,
+                    next_eligible_refresh_at = excluded.next_eligible_refresh_at,
+                    refresh_status = excluded.refresh_status,
+                    updated_at = excluded.updated_at
+                """,
+                (
+                    variant_key, best_tier, interval_hours,
+                    last_success, next_iso,
+                    last_price, last_store, last_url,
+                    status, failures, last_err, now_iso,
+                ),
+            )
+            conn.commit()
+
+            cur_res = conn.execute(
+                "SELECT * FROM tracked_product_schedules WHERE variant_key = ?",
+                (variant_key,),
+            ).fetchone()
+            return dict(cur_res) if cur_res else None
+        finally:
+            conn.close()
+
+
+def recalculate_all_user_schedules(user_id: str) -> None:
+    """Recalculate schedules for all variants tracked by a user when their tier changes."""
+    with _lock:
+        conn = get_conn()
+        try:
+            cur = conn.execute(
+                "SELECT DISTINCT variant_key FROM tracked_products WHERE user_id = ?",
+                (user_id,),
+            )
+            keys = [r["variant_key"] for r in cur.fetchall()]
+        finally:
+            conn.close()
+
+    for k in keys:
+        recalculate_tracked_product_schedule(k)
+
+
+def get_tracked_product_schedule(variant_key: str) -> Optional[dict]:
+    with _lock:
+        conn = get_conn()
+        try:
+            cur = conn.execute(
+                "SELECT * FROM tracked_product_schedules WHERE variant_key = ?",
+                (variant_key,),
+            )
+            row = cur.fetchone()
+            if not row:
+                return None
+            data = dict(row)
+            now_dt = datetime.now(timezone.utc)
+            try:
+                next_dt = datetime.fromisoformat(data["next_eligible_refresh_at"])
+                if next_dt.tzinfo is None:
+                    next_dt = next_dt.replace(tzinfo=timezone.utc)
+                data["is_stale"] = bool(now_dt > next_dt or data["consecutive_failures"] > 0)
+            except Exception:
+                data["is_stale"] = False
+            return data
+        finally:
+            conn.close()
+
+
+def get_all_tracked_product_schedules() -> List[dict]:
+    with _lock:
+        conn = get_conn()
+        try:
+            cur = conn.execute("SELECT * FROM tracked_product_schedules ORDER BY next_eligible_refresh_at ASC")
+            return [dict(r) for r in cur.fetchall()]
+        finally:
+            conn.close()
+
+
+def get_due_tracked_product_schedules(now_iso: Optional[str] = None, limit: int = 50) -> List[dict]:
+    if now_iso is None:
+        now_iso = datetime.now(timezone.utc).isoformat()
+    with _lock:
+        conn = get_conn()
+        try:
+            cur = conn.execute(
+                """
+                SELECT * FROM tracked_product_schedules
+                WHERE next_eligible_refresh_at <= ?
+                ORDER BY next_eligible_refresh_at ASC
+                LIMIT ?
+                """,
+                (now_iso, limit),
+            )
+            return [dict(r) for r in cur.fetchall()]
+        finally:
+            conn.close()
+
+
+def record_successful_refresh(
+    variant_key: str,
+    price: float,
+    store_id: Optional[str] = None,
+    url: Optional[str] = None,
+    retailer_observations: Optional[List[dict]] = None,
+    now_iso: Optional[str] = None,
+) -> dict:
+    if price <= 0:
+        return record_failed_refresh(variant_key, "Price <= 0 is invalid", now_iso=now_iso)
+
+    if now_iso is None:
+        now_iso = datetime.now(timezone.utc).isoformat()
+    now_dt = datetime.fromisoformat(now_iso)
+    if now_dt.tzinfo is None:
+        now_dt = now_dt.replace(tzinfo=timezone.utc)
+
+    with _lock:
+        conn = get_conn()
+        try:
+            row = conn.execute(
+                "SELECT refresh_interval_hours, effective_tier FROM tracked_product_schedules WHERE variant_key = ?",
+                (variant_key,),
+            ).fetchone()
+            interval_hours = float(row["refresh_interval_hours"]) if row else 24.0
+            tier = row["effective_tier"] if row else "free"
+            next_eligible = (now_dt + timedelta(hours=interval_hours)).isoformat()
+
+            conn.execute(
+                """
+                INSERT INTO tracked_product_schedules (
+                    variant_key, effective_tier, refresh_interval_hours,
+                    last_attempt_at, last_successful_refresh_at, next_eligible_refresh_at,
+                    last_observed_price, last_observed_store_id, last_observed_url,
+                    refresh_status, consecutive_failures, last_error, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'fresh', 0, NULL, ?)
+                ON CONFLICT(variant_key) DO UPDATE SET
+                    last_attempt_at = excluded.last_attempt_at,
+                    last_successful_refresh_at = excluded.last_successful_refresh_at,
+                    next_eligible_refresh_at = excluded.next_eligible_refresh_at,
+                    last_observed_price = excluded.last_observed_price,
+                    last_observed_store_id = excluded.last_observed_store_id,
+                    last_observed_url = excluded.last_observed_url,
+                    refresh_status = 'fresh',
+                    consecutive_failures = 0,
+                    last_error = NULL,
+                    updated_at = excluded.updated_at
+                """,
+                (
+                    variant_key, tier, interval_hours,
+                    now_iso, now_iso, next_eligible,
+                    price, store_id, url, now_iso,
+                ),
+            )
+
+            if store_id:
+                conn.execute(
+                    """
+                    INSERT INTO tracked_retailer_observations (
+                        variant_key, store_id, last_successful_refresh_at,
+                        next_eligible_refresh_at, last_observed_price, availability,
+                        status, consecutive_failures, last_error, updated_at
+                    ) VALUES (?, ?, ?, ?, ?, 'in_stock', 'fresh', 0, NULL, ?)
+                    ON CONFLICT(variant_key, store_id) DO UPDATE SET
+                        last_successful_refresh_at = excluded.last_successful_refresh_at,
+                        next_eligible_refresh_at = excluded.next_eligible_refresh_at,
+                        last_observed_price = excluded.last_observed_price,
+                        status = 'fresh',
+                        consecutive_failures = 0,
+                        last_error = NULL,
+                        updated_at = excluded.updated_at
+                    """,
+                    (variant_key, store_id, now_iso, next_eligible, price, now_iso),
+                )
+
+            if retailer_observations:
+                for obs in retailer_observations:
+                    s_id = obs.get("store_id")
+                    s_p = obs.get("price")
+                    if s_id and s_p and s_p > 0:
+                        conn.execute(
+                            """
+                            INSERT INTO tracked_retailer_observations (
+                                variant_key, store_id, last_successful_refresh_at,
+                                next_eligible_refresh_at, last_observed_price, availability,
+                                status, consecutive_failures, last_error, updated_at
+                            ) VALUES (?, ?, ?, ?, ?, ?, 'fresh', 0, NULL, ?)
+                            ON CONFLICT(variant_key, store_id) DO UPDATE SET
+                                last_successful_refresh_at = excluded.last_successful_refresh_at,
+                                next_eligible_refresh_at = excluded.next_eligible_refresh_at,
+                                last_observed_price = excluded.last_observed_price,
+                                availability = excluded.availability,
+                                status = 'fresh',
+                                consecutive_failures = 0,
+                                last_error = NULL,
+                                updated_at = excluded.updated_at
+                            """,
+                            (variant_key, s_id, now_iso, next_eligible, s_p, obs.get("availability", "in_stock"), now_iso),
+                        )
+
+            conn.commit()
+            cur_r = conn.execute("SELECT * FROM tracked_product_schedules WHERE variant_key = ?", (variant_key,))
+            return dict(cur_r.fetchone())
+        finally:
+            conn.close()
+
+
+def record_failed_refresh(
+    variant_key: str,
+    error: str,
+    retailer_observations: Optional[List[dict]] = None,
+    now_iso: Optional[str] = None,
+) -> dict:
+    if now_iso is None:
+        now_iso = datetime.now(timezone.utc).isoformat()
+    now_dt = datetime.fromisoformat(now_iso)
+    if now_dt.tzinfo is None:
+        now_dt = now_dt.replace(tzinfo=timezone.utc)
+
+    with _lock:
+        conn = get_conn()
+        try:
+            row = conn.execute(
+                "SELECT * FROM tracked_product_schedules WHERE variant_key = ?",
+                (variant_key,),
+            ).fetchone()
+
+            failures = (row["consecutive_failures"] if row else 0) + 1
+            interval_hours = float(row["refresh_interval_hours"]) if row else 24.0
+            tier = row["effective_tier"] if row else "free"
+            last_price = row["last_observed_price"] if row else None
+            last_store = row["last_observed_store_id"] if row else None
+            last_url = row["last_observed_url"] if row else None
+            last_success = row["last_successful_refresh_at"] if row else None
+
+            backoff_mins = min(15 * (2 ** (failures - 1)), int(interval_hours * 60))
+            next_eligible = (now_dt + timedelta(minutes=backoff_mins)).isoformat()
+
+            err_lower = error.lower()
+            status = "unavailable" if ("rate limit" in err_lower or "blocked" in err_lower or "429" in err_lower or "unavailable" in err_lower) else "stale"
+
+            conn.execute(
+                """
+                INSERT INTO tracked_product_schedules (
+                    variant_key, effective_tier, refresh_interval_hours,
+                    last_attempt_at, last_successful_refresh_at, next_eligible_refresh_at,
+                    last_observed_price, last_observed_store_id, last_observed_url,
+                    refresh_status, consecutive_failures, last_error, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(variant_key) DO UPDATE SET
+                    last_attempt_at = excluded.last_attempt_at,
+                    next_eligible_refresh_at = excluded.next_eligible_refresh_at,
+                    refresh_status = excluded.refresh_status,
+                    consecutive_failures = excluded.consecutive_failures,
+                    last_error = excluded.last_error,
+                    updated_at = excluded.updated_at
+                """,
+                (
+                    variant_key, tier, interval_hours,
+                    now_iso, last_success, next_eligible,
+                    last_price, last_store, last_url,
+                    status, failures, error, now_iso,
+                ),
+            )
+
+            if retailer_observations:
+                for obs in retailer_observations:
+                    s_id = obs.get("store_id")
+                    if s_id:
+                        conn.execute(
+                            """
+                            INSERT INTO tracked_retailer_observations (
+                                variant_key, store_id, next_eligible_refresh_at,
+                                status, consecutive_failures, last_error, updated_at
+                            ) VALUES (?, ?, ?, ?, 1, ?, ?)
+                            ON CONFLICT(variant_key, store_id) DO UPDATE SET
+                                next_eligible_refresh_at = excluded.next_eligible_refresh_at,
+                                status = excluded.status,
+                                consecutive_failures = tracked_retailer_observations.consecutive_failures + 1,
+                                last_error = excluded.last_error,
+                                updated_at = excluded.updated_at
+                            """,
+                            (variant_key, s_id, next_eligible, status, error, now_iso),
+                        )
+
+            conn.commit()
+            cur_r = conn.execute("SELECT * FROM tracked_product_schedules WHERE variant_key = ?", (variant_key,))
+            return dict(cur_r.fetchone())
+        finally:
+            conn.close()
+
+
+def record_price_refresh_observation(
+    variant_key: str,
+    price: float,
+    store_id: Optional[str] = None,
+    url: Optional[str] = None,
+    is_success: bool = True,
+    error: Optional[str] = None,
+    retailer_observations: Optional[List[dict]] = None,
+    now_iso: Optional[str] = None,
+) -> dict:
+    if is_success and price > 0:
+        sched = record_successful_refresh(
+            variant_key=variant_key,
+            price=price,
+            store_id=store_id,
+            url=url,
+            retailer_observations=retailer_observations,
+            now_iso=now_iso,
+        )
+        return {"success": True, "schedule": sched}
+    else:
+        err = error or (f"Invalid price {price}" if price <= 0 else "Refresh failed")
+        sched = record_failed_refresh(
+            variant_key=variant_key,
+            error=err,
+            retailer_observations=retailer_observations,
+            now_iso=now_iso,
+        )
+        return {"success": False, "schedule": sched, "error": err}
+
+
+def get_tracked_retailer_observations(variant_key: str) -> List[dict]:
+    with _lock:
+        conn = get_conn()
+        try:
+            cur = conn.execute(
+                """
+                SELECT variant_key, store_id, last_successful_refresh_at,
+                       next_eligible_refresh_at, last_observed_price, availability,
+                       status, consecutive_failures, last_error, updated_at
+                FROM tracked_retailer_observations
+                WHERE variant_key = ?
+                """,
+                (variant_key,),
             )
             return [dict(r) for r in cur.fetchall()]
         finally:

@@ -363,24 +363,20 @@ async def _gather_candidate_deals() -> tuple[list[VariantResult], int, int, int,
     except Exception:
         logger.exception("category matrix sweep encountered an error")
 
-    # 1b. High Priority: User-Tracked Products (Phase 8 scan priority)
+    # 1b. High Priority: User-Tracked Products (Tier-based intervals: FREE 24h, PRO 8h, ULTRA 3h)
     try:
-        tracked_keys = db.get_tracked_variant_keys()
-        for tk in tracked_keys[:10]:
-            q = tk.replace(":", " ").replace("-", " ")
-            try:
-                t_resp = await run_search_with_fallback(q, use_cache=False)
-                stores_checked += t_resp.sources_checked
-                stores_successful += t_resp.sources_successful
-                for err in t_resp.source_errors:
-                    if "rate limited" in err.lower() or "429" in err:
+        from .tier_scheduler import refresh_due_tracked_products
+        tier_res = await refresh_due_tracked_products()
+        for r_item in tier_res.get("results", []):
+            if r_item.get("schedule"):
+                stores_checked += 1
+                if r_item.get("success"):
+                    stores_successful += 1
+                else:
+                    if r_item.get("rate_limited"):
                         stores_rate_limited += 1
                     else:
                         stores_failed += 1
-                for r in t_resp.results:
-                    all_results[r.variant_key] = r
-            except Exception:
-                pass
     except Exception:
         logger.exception("user tracked products scan encountered an error")
 
@@ -706,6 +702,12 @@ def start_app_scheduler(bot: Optional[Bot] = None) -> AsyncIOScheduler:
     if _scheduler_instance is not None and getattr(_scheduler_instance, "running", False):
         logger.info("[DEALFINDER SCHEDULER] Already running")
         return _scheduler_instance
+
+    try:
+        loop = asyncio.get_event_loop()
+    except RuntimeError:
+        loop = asyncio.new_event_loop()
+        asyncio.set_event_loop(loop)
 
     _scheduler_instance = build_scheduler(bot)
     _scheduler_instance.start()

@@ -16,6 +16,20 @@ PLAN_PRO = "pro"
 PLAN_ULTRA = "ultra"
 ALL_PLANS = [PLAN_FREE, PLAN_PRO, PLAN_ULTRA]
 
+# Tier-based Tracked Product Price Refresh Intervals (Hours)
+# FREE: 24h, PRO: 8h, ULTRA: 3h
+TIER_REFRESH_INTERVALS_HOURS: Dict[str, float] = {
+    PLAN_FREE: 24.0,
+    PLAN_PRO: 8.0,
+    PLAN_ULTRA: 3.0,
+}
+
+
+def get_tier_refresh_interval_hours(raw_tier: Optional[str]) -> float:
+    """Return refresh interval in hours for a tier (FREE: 24h, PRO: 8h, ULTRA: 3h)."""
+    norm = normalize_plan(raw_tier)
+    return TIER_REFRESH_INTERVALS_HOURS.get(norm, 24.0)
+
 # Demo Accounts for Testing/Evaluation (Passwordless local bypass)
 DEMO_ACCOUNTS: Dict[str, str] = {
     "free@gmail.com": PLAN_FREE,

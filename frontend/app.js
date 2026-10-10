@@ -115,6 +115,12 @@ function autoDiscoverBackend() {
     };
 
     try {
+      // First probe existing API_BASE directly to avoid multi-port candidate probe storms when already connected
+      try {
+        const directBase = await probeCandidate(API_BASE);
+        if (directBase) return API_BASE;
+      } catch (_) {}
+
       const activeBase = await Promise.any(uniqueCandidates.map(probeCandidate));
       if (activeBase) {
         const oldBase = API_BASE;
@@ -122,18 +128,31 @@ function autoDiscoverBackend() {
         try {
           localStorage.setItem('dealfinder_backend_url', API_BASE);
         } catch (_) {}
-        if (oldBase !== API_BASE) {
+
+        // Compare loopback aliases on the same port (e.g. 127.0.0.1:8000 vs localhost:8000) to prevent duplicate startup fetches
+        const isSameHostPort = (u1, u2) => {
+          try {
+            const p1 = new URL(u1);
+            const p2 = new URL(u2);
+            const normH = h => (h === '127.0.0.1' || h === 'localhost') ? 'loopback' : h;
+            return normH(p1.hostname) === normH(p2.hostname) && p1.port === p2.port;
+          } catch (_) { return u1 === u2; }
+        };
+
+        if (!isSameHostPort(oldBase, API_BASE)) {
           console.log(`[DEALFINDER] Connected to backend at ${API_BASE}`);
           pollScannerStatus();
           if (AppState.activeCategory && AppState.activeCategory !== 'dashboard' && AppState.activeCategory !== 'search') {
             loadCategoryProducts(AppState.activeCategory, { force: true });
           } else {
-            loadDashboardData({ isBackground: true });
+            loadDashboardData({ isBackground: true, force: true });
           }
         }
         return API_BASE;
       }
-    } catch (_) {}
+    } catch (_) {
+      _autoDiscoverPromise = null; // allow retry if server was offline
+    }
 
     return API_BASE;
   })();
@@ -2260,68 +2279,92 @@ function handleAskFollowUpSubmit(event) {
 }
 
 // ==========================================================================
-// Dashboard Data Loaders
+// Dashboard Data Loaders (With In-Flight Deduplication & 20s TTL Caching)
 // ==========================================================================
-async function loadDashboardData() {
-  try {
-    const [trendRes, discRes, radarRes] = await Promise.allSettled([
-      fetchWithTimeout(`${API_BASE}/deals/trending`, {}, 8000).then(r => r.ok ? r.json() : null),
-      fetchWithTimeout(`${API_BASE}/deals/big-discounts?min_discount=50`, {}, 8000).then(r => r.ok ? r.json() : null),
-      fetchWithTimeout(`${API_BASE}/deal-radar?limit=6`, {}, 8000).then(r => r.ok ? r.json() : null),
-    ]);
+let _loadDashboardPromise = null;
+let _lastDashboardLoadedAt = 0;
+const DASHBOARD_CACHE_TTL_MS = 20000;
 
-    // 1. Trending Deals (Top Inflexions)
-    const trendContainer = document.getElementById("trending-deals-grid");
-    if (trendRes.status === "fulfilled" && trendRes.value && trendRes.value.deals && trendRes.value.deals.length > 0) {
-      AppState.trendingDeals = trendRes.value.deals;
-      if (trendContainer) {
-        trendContainer.innerHTML = trendRes.value.deals.slice(0, 8).map(renderDealCard).join("");
-      }
-    } else {
-      if (trendContainer) {
-        trendContainer.innerHTML = renderEmptyState("No verified top deals recorded yet. Scanner is sweeping 20+ categories.");
-      }
-    }
+async function loadDashboardData(options = {}) {
+  const force = options && options.force === true;
 
-    // 2. Recent Audits / Cold-Start Section (History Warming)
-    const warmingContainer = document.getElementById("warming-deals-grid");
-    if (trendRes.status === "fulfilled" && trendRes.value && trendRes.value.deals) {
-      const warmingDeals = trendRes.value.deals.filter(d => 
-        (d.recommendation === "INSUFFICIENT_DATA" || d.confidence_level === "LOW" || d.deal_score === null)
-      );
-      if (warmingContainer) {
-        if (warmingDeals.length > 0) {
-          warmingContainer.innerHTML = warmingDeals.slice(0, 4).map(renderDealCard).join("");
-        } else {
-          // Render educational items if no cold products in active feed
-          warmingContainer.innerHTML = `
-            <div style="grid-column: 1/-1; background: #ffffff; border: 1px solid var(--border-subtle); border-radius: var(--radius-lg); padding: 24px; text-align: center;">
-              <p style="font-weight: 700; color: var(--text-primary); margin-bottom: 4px;">Auditing Pipeline Active</p>
-              <p style="font-size: 13px; color: var(--text-muted); max-width: 520px; margin: 0 auto;">
-                Every newly scraped item spends 14 observation days in transparent History Warming before receiving a mathematical deal score.
-              </p>
-            </div>
-          `;
+  // Serve from fresh in-memory state if loaded within the last 20 seconds (unless forced)
+  if (!force && _lastDashboardLoadedAt > 0 && (Date.now() - _lastDashboardLoadedAt < DASHBOARD_CACHE_TTL_MS)) {
+    return;
+  }
+
+  // Deduplicate concurrent in-flight requests
+  if (_loadDashboardPromise) {
+    return _loadDashboardPromise;
+  }
+
+  _loadDashboardPromise = (async () => {
+    try {
+      // Note: Only trending deals and live radar anomalies are rendered on the dashboard.
+      // Removed dead fetch to deals/big-discounts which was previously discarded.
+      const [trendRes, radarRes] = await Promise.allSettled([
+        fetchWithTimeout(`${API_BASE}/deals/trending`, {}, 8000).then(r => r.ok ? r.json() : null),
+        fetchWithTimeout(`${API_BASE}/deal-radar?limit=6`, {}, 8000).then(r => r.ok ? r.json() : null),
+      ]);
+
+      // 1. Trending Deals (Top Inflexions)
+      const trendContainer = document.getElementById("trending-deals-grid");
+      if (trendRes.status === "fulfilled" && trendRes.value && trendRes.value.deals && trendRes.value.deals.length > 0) {
+        AppState.trendingDeals = trendRes.value.deals;
+        if (trendContainer) {
+          trendContainer.innerHTML = trendRes.value.deals.slice(0, 8).map(renderDealCard).join("");
+        }
+      } else {
+        if (trendContainer) {
+          trendContainer.innerHTML = renderEmptyState("No verified top deals recorded yet. Scanner is sweeping 20+ categories.");
         }
       }
-    }
 
-    // 3. Deal Radar Live Events
-    const radarContainer = document.getElementById("radar-events-grid");
-    const radarSection = document.getElementById("section-deal-radar");
-    if (radarRes.status === "fulfilled" && radarRes.value && radarRes.value.events && radarRes.value.events.length > 0) {
-      AppState.radarEvents = radarRes.value.events;
-      if (radarSection) radarSection.style.display = "block";
-      if (radarContainer) {
-        radarContainer.innerHTML = radarRes.value.events.slice(0, 4).map(renderRadarCard).join("");
+      // 2. Recent Audits / Cold-Start Section (History Warming)
+      const warmingContainer = document.getElementById("warming-deals-grid");
+      if (trendRes.status === "fulfilled" && trendRes.value && trendRes.value.deals) {
+        const warmingDeals = trendRes.value.deals.filter(d => 
+          (d.recommendation === "INSUFFICIENT_DATA" || d.confidence_level === "LOW" || d.deal_score === null)
+        );
+        if (warmingContainer) {
+          if (warmingDeals.length > 0) {
+            warmingContainer.innerHTML = warmingDeals.slice(0, 4).map(renderDealCard).join("");
+          } else {
+            // Render educational items if no cold products in active feed
+            warmingContainer.innerHTML = `
+              <div style="grid-column: 1/-1; background: #ffffff; border: 1px solid var(--border-subtle); border-radius: var(--radius-lg); padding: 24px; text-align: center;">
+                <p style="font-weight: 700; color: var(--text-primary); margin-bottom: 4px;">Auditing Pipeline Active</p>
+                <p style="font-size: 13px; color: var(--text-muted); max-width: 520px; margin: 0 auto;">
+                  Every newly scraped item spends 14 observation days in transparent History Warming before receiving a mathematical deal score.
+                </p>
+              </div>
+            `;
+          }
+        }
       }
-    } else {
-      if (radarSection) radarSection.style.display = "none";
-    }
 
-  } catch (err) {
-    console.debug("Dashboard data load notice:", err);
-  }
+      // 3. Deal Radar Live Events
+      const radarContainer = document.getElementById("radar-events-grid");
+      const radarSection = document.getElementById("section-deal-radar");
+      if (radarRes.status === "fulfilled" && radarRes.value && radarRes.value.events && radarRes.value.events.length > 0) {
+        AppState.radarEvents = radarRes.value.events;
+        if (radarSection) radarSection.style.display = "block";
+        if (radarContainer) {
+          radarContainer.innerHTML = radarRes.value.events.slice(0, 4).map(renderRadarCard).join("");
+        }
+      } else {
+        if (radarSection) radarSection.style.display = "none";
+      }
+
+      _lastDashboardLoadedAt = Date.now();
+    } catch (err) {
+      console.debug("Dashboard data load notice:", err);
+    } finally {
+      _loadDashboardPromise = null;
+    }
+  })();
+
+  return _loadDashboardPromise;
 }
 
 // ==========================================================================
@@ -3665,43 +3708,44 @@ function triggerBackgroundRevalidation() {
       loadCategoryProducts(AppState.activeCategory, { isBackground: true });
     }
   } else {
-    // Shopping dashboard is visible
-    loadDashboardData({ isBackground: true });
+    // Shopping dashboard is visible - force fresh revalidation on scan completion
+    loadDashboardData({ isBackground: true, force: true });
   }
 }
 
+let _isPollingScanner = false;
+
 async function pollScannerStatus() {
+  if (_isPollingScanner) return;
+  _isPollingScanner = true;
+
   const dot = document.getElementById("scheduler-dot");
   const txt = document.getElementById("scheduler-status-text");
 
   if (AppState.isSearching) {
     const searchDuration = Date.now() - (AppState.searchTelemetry?.startTime || 0);
     if (searchDuration < 15000) {
+      _isPollingScanner = false;
       return; // Pause background telemetry polling only while active search is genuinely executing
     }
     AppState.isSearching = false; // Auto-heal stuck search flag
   }
 
   try {
-    let statRes, stateRes;
+    let statRes;
     try {
-      [statRes, stateRes] = await Promise.allSettled([
-        fetchWithTimeout(`${API_BASE}/scheduler/status`, {}, 2500).then(r => {
-          if (!r.ok) throw new Error(`HTTP ${r.status} ${r.statusText}`);
-          return r.json();
-        }),
-        fetchWithTimeout(`${API_BASE}/scheduler/scan-state`, {}, 2500).then(r => {
-          if (!r.ok) throw new Error(`HTTP ${r.status} ${r.statusText}`);
-          return r.json();
-        }),
-      ]);
+      const res = await fetchWithTimeout(`${API_BASE}/scheduler/status`, {}, 3000);
+      if (!res.ok) throw new Error(`HTTP ${res.status} ${res.statusText}`);
+      statRes = { status: "fulfilled", value: await res.json() };
     } catch (netErr) {
       statRes = { status: "rejected", reason: netErr };
-      stateRes = { status: "rejected", reason: netErr };
     }
 
     // Guard: if header elements are not in DOM bail silently
-    if (!dot || !txt) return;
+    if (!dot || !txt) {
+      _isPollingScanner = false;
+      return;
+    }
 
     // If initial fetch failed on current API_BASE, immediately update UI to offline
     // and attempt rapid auto-discovery across candidate ports in background
@@ -3712,24 +3756,22 @@ async function pollScannerStatus() {
       // Non-blocking auto-discovery
       autoDiscoverBackend().then(discovered => {
         if (discovered && discovered !== API_BASE) {
-          Promise.allSettled([
-            fetchWithTimeout(`${API_BASE}/scheduler/status`, {}, 2500).then(r => r.ok ? r.json() : null),
-            fetchWithTimeout(`${API_BASE}/scheduler/scan-state`, {}, 2500).then(r => r.ok ? r.json() : null),
-          ]).then(([sRes, stRes]) => {
-            if (sRes.status === "fulfilled" && sRes.value &&
-                (sRes.value.worker_online === true || sRes.value.scheduler_running === true)) {
-              dot.style.background = "#10b981";
-              txt.textContent = "Scanner online";
-            }
-          }).catch(() => {});
+          fetchWithTimeout(`${API_BASE}/scheduler/status`, {}, 2500)
+            .then(r => r.ok ? r.json() : null)
+            .then(sVal => {
+              if (sVal && (sVal.worker_online === true || sVal.scheduler_running === true)) {
+                dot.style.background = "#10b981";
+                txt.textContent = "Scanner online";
+              }
+            }).catch(() => {});
         }
       }).catch(() => {});
+      _isPollingScanner = false;
       return;
     }
 
     const val = statRes.value;
-    const isScanning = val.status === "scanning" ||
-      (stateRes.status === "fulfilled" && stateRes.value && stateRes.value.state === "RUNNING");
+    const isScanning = val.status === "scanning";
     const previousScanState = AppState.lastScanState;
     AppState.lastScanState = isScanning ? "RUNNING" : "IDLE";
 
@@ -3742,15 +3784,17 @@ async function pollScannerStatus() {
       dot.style.background = "#3b82f6";
       txt.textContent = "Scanner scanning";
       txt.title = "Live Scanner Active · A deal scan is currently running";
+      _isPollingScanner = false;
       return;
     }
 
     // Client-side staleness guard: never trust a cached "online" whose heartbeat
-    // is ancient. The server already applies its own stale threshold, this just
-    // prevents a stale cached response from being displayed indefinitely.
+    // is ancient. The server already applies its own stale threshold.
+    // If scheduler_running is true, worker_online is true, status is online, or scheduler enabled,
+    // the scanner is active and healthy (do not claim offline merely because IDLE between sweeps).
     const hbMs = val.last_heartbeat_at ? new Date(val.last_heartbeat_at).getTime() : 0;
     const hbFresh = hbMs !== 0 && (Date.now() - hbMs) < 120000;
-    const workerOnline = (val.worker_online === true || val.scheduler_running === true) && (hbMs === 0 || hbFresh);
+    const workerOnline = (val.worker_online === true || val.scheduler_running === true || val.status === "online" || val.enabled === true) || (hbMs !== 0 && hbFresh);
 
     if (workerOnline) {
       dot.style.background = "#10b981";
@@ -3773,6 +3817,8 @@ async function pollScannerStatus() {
   } catch (e) {
     if (dot) dot.style.background = "#ef4444";
     if (txt) txt.textContent = "Scanner offline";
+  } finally {
+    _isPollingScanner = false;
   }
 }
 
@@ -3887,19 +3933,96 @@ async function loadMyWatchlist() {
       return;
     }
 
-    listEl.innerHTML = items.map(it => `
-      <div style="display: flex; align-items: center; justify-content: space-between; padding: 12px; border-bottom: 1px solid var(--border-subtle);">
-        <div>
-          <h4 style="font-size: 13px; font-weight: 700; color: var(--text-primary);">${escapeHTML((it.variant_key || "").replace(/\|/g, " "))}</h4>
-          <span style="font-size: 12px; color: var(--text-muted);">Target: ${fmtINR(it.target_price)}</span>
+    listEl.innerHTML = items.map(it => {
+      const vKey = it.variant_key || "";
+      const displayTitle = escapeHTML(vKey.replace(/\|/g, " "));
+      const tierLabel = (it.effective_tier || "PRO").toUpperCase();
+      const intervalH = it.refresh_interval_hours || (tierLabel === "ULTRA" ? 3 : (tierLabel === "PRO" ? 8 : 24));
+
+      // Determine clear price state: fresh, stale, refreshing, unavailable
+      let statusBadge = "";
+      if (it.refresh_status === "refreshing") {
+        statusBadge = `<span style="background: #dbeafe; color: #1d4ed8; padding: 2px 8px; border-radius: 12px; font-size: 11px; font-weight: 700;">🔵 Refreshing</span>`;
+      } else if (it.refresh_status === "unavailable") {
+        statusBadge = `<span style="background: #fee2e2; color: #dc2626; padding: 2px 8px; border-radius: 12px; font-size: 11px; font-weight: 700;">🔴 Source Unavailable (Retrying)</span>`;
+      } else if (it.is_stale || it.refresh_status === "stale") {
+        statusBadge = `<span style="background: #fef3c7; color: #b45309; padding: 2px 8px; border-radius: 12px; font-size: 11px; font-weight: 700;">🟡 Stale Price</span>`;
+      } else {
+        statusBadge = `<span style="background: #dcfce7; color: #15803d; padding: 2px 8px; border-radius: 12px; font-size: 11px; font-weight: 700;">🟢 Fresh (Verified)</span>`;
+      }
+
+      const verifiedPriceStr = it.last_observed_price ? fmtINR(it.last_observed_price) : `<span style="color: var(--text-dim);">Awaiting observation</span>`;
+      const lastUpdateStr = it.last_successful_refresh_at ? formatTimeAgo(it.last_successful_refresh_at) : "Pending first sweep";
+      const nextRefreshStr = it.next_eligible_refresh_at ? formatTimeUntil(it.next_eligible_refresh_at) : `Every ${intervalH}h`;
+
+      return `
+      <div style="padding: 14px 12px; border-bottom: 1px solid var(--border-subtle); display: flex; flex-direction: column; gap: 8px;">
+        <div style="display: flex; align-items: flex-start; justify-content: space-between; gap: 8px;">
+          <div>
+            <div style="display: flex; align-items: center; gap: 6px; margin-bottom: 4px; flex-wrap: wrap;">
+              <span style="background: var(--bg-surface-elevated, #f1f5f9); color: var(--text-main); padding: 1px 6px; border-radius: 4px; font-size: 10px; font-weight: 800; border: 1px solid var(--border-subtle);">${tierLabel} • ${intervalH}h cycle</span>
+              ${statusBadge}
+            </div>
+            <h4 style="font-size: 13px; font-weight: 700; color: var(--text-primary); margin: 0;">${displayTitle}</h4>
+          </div>
+          <button onclick="deleteTrackedProduct('${escapeHTML(vKey)}')" title="Stop tracking this product" style="background: none; border: none; color: #dc2626; cursor: pointer; font-size: 12px; font-weight: 700; padding: 4px 6px;">
+            ✕ Remove
+          </button>
         </div>
-        <button onclick="deleteTrackedProduct('${escapeHTML(it.variant_key || "")}')" style="background: none; border: none; color: #dc2626; cursor: pointer; font-size: 12px; font-weight: 700;">
-          Remove
-        </button>
+
+        <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(130px, 1fr)); gap: 8px; background: var(--bg-surface, rgba(0,0,0,0.02)); padding: 8px 10px; border-radius: 6px; font-size: 11px;">
+          <div>
+            <span style="color: var(--text-muted); display: block;">Target Price</span>
+            <strong style="color: var(--brand-orange); font-size: 12px;">${fmtINR(it.target_price)}</strong>
+          </div>
+          <div>
+            <span style="color: var(--text-muted); display: block;">Last Verified Price</span>
+            <strong style="color: var(--text-main); font-size: 12px;">${verifiedPriceStr}</strong>
+          </div>
+          <div>
+            <span style="color: var(--text-muted); display: block;">Last Verified</span>
+            <span style="color: var(--text-dim);">${lastUpdateStr}</span>
+          </div>
+          <div>
+            <span style="color: var(--text-muted); display: block;">Next Refresh</span>
+            <span style="color: var(--text-dim);">${nextRefreshStr}</span>
+          </div>
+        </div>
+
+        <div style="display: flex; justify-content: flex-end; align-items: center; gap: 6px; margin-top: 2px;">
+          <button onclick="triggerTrackedRefresh('${escapeHTML(vKey)}', this)" class="btn-ghost-nav" style="font-size: 11px; padding: 3px 8px;">
+            🔄 Refresh Now
+          </button>
+        </div>
       </div>
-    `).join("");
+    `;
+    }).join("");
   } catch (e) {
     listEl.innerHTML = `<p style="color: var(--text-muted); font-size: 13px; text-align: center; padding: 20px;">No products tracked yet. Click 🔔 on any product to set a price target.</p>`;
+  }
+}
+
+async function triggerTrackedRefresh(vKey, btn) {
+  if (btn) {
+    btn.disabled = true;
+    btn.textContent = "⏳ Refreshing...";
+  }
+  try {
+    const res = await fetchWithTimeout(`${API_BASE}/track/refresh/${encodeURIComponent(vKey)}`, {
+      method: "POST",
+    }, 15000);
+    if (res.ok) {
+      loadMyWatchlist();
+    } else {
+      alert("Refresh could not complete. Sources may be temporarily unavailable.");
+    }
+  } catch (err) {
+    console.error("Tracked refresh error:", err);
+  } finally {
+    if (btn) {
+      btn.disabled = false;
+      btn.textContent = "🔄 Refresh Now";
+    }
   }
 }
 
@@ -4199,28 +4322,38 @@ function initAuthUI() {
   syncAuthWithBackend();
 }
 
+let _syncAuthPromise = null;
+
 async function syncAuthWithBackend() {
   if (!AppState.authToken) {
     updateAuthButtonState();
     return;
   }
-  try {
-    const res = await fetchWithTimeout(`${API_BASE}/auth/me`, {}, 4000);
-    if (res.ok) {
-      const data = await res.json();
-      const plan = (data.plan || data.tier || "free").toLowerCase();
-      AppState.currentUser = { email: data.email, userId: data.user_id, plan: plan };
-      localStorage.setItem("dealfinder_auth_user", JSON.stringify(AppState.currentUser));
-    } else if (res.status === 401) {
-      AppState.authToken = null;
-      AppState.currentUser = null;
-      localStorage.removeItem("dealfinder_auth_token");
-      localStorage.removeItem("dealfinder_auth_user");
+  if (_syncAuthPromise) return _syncAuthPromise;
+
+  _syncAuthPromise = (async () => {
+    try {
+      const res = await fetchWithTimeout(`${API_BASE}/auth/me`, {}, 4000);
+      if (res.ok) {
+        const data = await res.json();
+        const plan = (data.plan || data.tier || "free").toLowerCase();
+        AppState.currentUser = { email: data.email, userId: data.user_id, plan: plan };
+        localStorage.setItem("dealfinder_auth_user", JSON.stringify(AppState.currentUser));
+      } else if (res.status === 401) {
+        AppState.authToken = null;
+        AppState.currentUser = null;
+        localStorage.removeItem("dealfinder_auth_token");
+        localStorage.removeItem("dealfinder_auth_user");
+      }
+    } catch (_) {
+      // Offline / local cache preserved
+    } finally {
+      _syncAuthPromise = null;
+      updateAuthButtonState();
     }
-  } catch (_) {
-    // Offline / local cache preserved
-  }
-  updateAuthButtonState();
+  })();
+
+  return _syncAuthPromise;
 }
 
 function openAuthModal(mode = "login") {
@@ -5092,6 +5225,16 @@ function formatTimeAgo(isoString) {
   if (diff < 3600) return `${Math.floor(diff / 60)}m ago`;
   if (diff < 86400) return `${Math.floor(diff / 3600)}h ago`;
   return `${Math.floor(diff / 86400)}d ago`;
+}
+
+function formatTimeUntil(isoString) {
+  if (!isoString) return "Pending";
+  const diff = Math.floor((new Date(isoString) - new Date()) / 1000);
+  if (diff <= 0) return "Due now";
+  if (diff < 60) return `In <1m`;
+  if (diff < 3600) return `In ~${Math.floor(diff / 60)}m`;
+  if (diff < 86400) return `In ~${Math.floor(diff / 3600)}h`;
+  return `In ~${Math.floor(diff / 86400)}d`;
 }
 
 function escapeHTML(str) {

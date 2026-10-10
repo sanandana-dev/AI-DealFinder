@@ -559,10 +559,11 @@ def track_product(req: UserTrackRequest, current_user: dict = Depends(require_fe
         variant_key=req.variant_key,
         target_price=req.target_price,
     )
-    return {"status": "tracked", "data": res}
+    sched = db.get_tracked_product_schedule(req.variant_key)
+    return {"status": "tracked", "data": res, "schedule": sched}
 
 
-@app.delete("/api/v1/track/{variant_key}")
+@app.delete("/api/v1/track/{variant_key:path}")
 def untrack_product(variant_key: str, current_user: dict = Depends(require_feature("watchlist"))):
     removed = db.remove_tracked_product(
         user_id=current_user["user_id"],
@@ -577,6 +578,26 @@ def untrack_product(variant_key: str, current_user: dict = Depends(require_featu
 def get_my_tracked_products(current_user: dict = Depends(require_feature("watchlist"))):
     items = db.get_tracked_products_by_user(user_id=current_user["user_id"])
     return {"tracked": items, "total": len(items)}
+
+
+@app.post("/api/v1/track/refresh/{variant_key:path}")
+async def refresh_tracked_product_now(
+    variant_key: str,
+    current_user: dict = Depends(require_feature("watchlist")),
+):
+    from .services.tier_scheduler import refresh_variant_price
+    result = await refresh_variant_price(variant_key, force=True)
+    return result
+
+
+@app.get("/api/v1/track/schedule/{variant_key:path}")
+def get_variant_schedule_and_sources(
+    variant_key: str,
+    current_user: dict = Depends(require_feature("watchlist")),
+):
+    sched = db.get_tracked_product_schedule(variant_key)
+    retailers = db.get_tracked_retailer_observations(variant_key)
+    return {"schedule": sched, "retailers": retailers}
 
 
 # ---------------------------------------------------------------------------
