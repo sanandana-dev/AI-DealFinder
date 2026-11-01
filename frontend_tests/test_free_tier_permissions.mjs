@@ -141,14 +141,12 @@ test('Free Tier Gating & Permission Matrix Test Suite', async (t) => {
     assert.equal(app.canUseFeature('price_prediction'), false, 'Free cannot access price_prediction');
     assert.equal(app.canUseFeature('deal_score'), false, 'Free cannot access deal_score');
     assert.equal(app.canUseFeature('verdict'), false, 'Free cannot access verdict');
-    assert.equal(app.canUseFeature('ai_deal_analysis'), false, 'Free cannot access ai_deal_analysis');
     assert.equal(app.canUseFeature('fake_discount_detection'), false, 'Free cannot access fake_discount_detection');
     assert.equal(app.canUseFeature('cheaper_elsewhere'), false, 'Free cannot access cheaper_elsewhere');
     assert.equal(app.canUseFeature('compare'), false, 'Free cannot access compare');
     assert.equal(app.canUseFeature('product_comparison'), false, 'Free cannot access product_comparison');
     assert.equal(app.canUseFeature('watchlist'), false, 'Free cannot access watchlist');
     assert.equal(app.canUseFeature('price_alerts'), false, 'Free cannot access price_alerts');
-    assert.equal(app.canUseFeature('ai_assistant'), false, 'Free cannot access ai_assistant');
     assert.equal(app.canUseFeature('deal_radar'), false, 'Free cannot access deal_radar');
     assert.equal(app.canUseFeature('deal_checker'), false, 'Free cannot access deal_checker');
     assert.equal(app.canUseFeature('investigate'), false, 'Free cannot access investigate');
@@ -162,7 +160,6 @@ test('Free Tier Gating & Permission Matrix Test Suite', async (t) => {
     assert.equal(appPro.canUseFeature('deal_score'), true);
     assert.equal(appPro.canUseFeature('compare'), true);
     assert.equal(appPro.canUseFeature('watchlist'), true);
-    assert.equal(appPro.canUseFeature('ai_assistant'), true);
     assert.equal(appPro.canUseFeature('deal_radar'), true);
     assert.equal(appPro.canUseFeature('deal_checker'), true);
     assert.equal(appPro.canUseFeature('investigate'), true);
@@ -203,28 +200,29 @@ test('Free Tier Gating & Permission Matrix Test Suite', async (t) => {
     assert.match(html, /Deal Score: 🔒 <span class="badge-lock-text">Pro<\/span>/);
     assert.match(html, /verdict-locked/);
     assert.match(html, /🔒 Locked/);
-    assert.match(html, /openPlanUpgradeModal\('deal_score'\)/);
+    assert.match(html, /data-action="upgrade-plan"/);
+    assert.match(html, /data-feature="deal_score"/);
 
     // 3. Fake Discount Detector MUST appear locked
     assert.match(html, /discount-detector-locked/);
     assert.match(html, /🔒 Verified Discount \(Pro\)/);
-    assert.match(html, /openPlanUpgradeModal\('fake_discount_detection'\)/);
+    assert.match(html, /data-feature="fake_discount_detection"/);
 
     // 4. Cheaper Elsewhere alert MUST appear locked
     assert.match(html, /cheaper-banner-locked/);
     assert.match(html, /Store Arbitrage Alert 🔒 \(Pro\)/);
-    assert.match(html, /openPlanUpgradeModal\('cheaper_elsewhere'\)/);
+    assert.match(html, /data-feature="cheaper_elsewhere"/);
 
     // 5. Card Footer action buttons MUST display lock icons and call upgrade modal
     assert.match(html, /📈<span class="btn-lock-mini">🔒<\/span>/);
-    assert.match(html, /openPlanUpgradeModal\('price_history'\)/);
+    assert.match(html, /data-feature="price_history"/);
 
     assert.match(html, /🔔<span class="btn-lock-mini">🔒<\/span>/);
-    assert.match(html, /openPlanUpgradeModal\('price_alerts'\)/);
+    assert.match(html, /data-feature="price_alerts"/);
 
     assert.match(html, /btn-compare-locked/);
     assert.match(html, /\+ Compare 🔒/);
-    assert.match(html, /openPlanUpgradeModal\('compare'\)/);
+    assert.match(html, /data-feature="compare"/);
   });
 
   await t.test('Card Renderer: PRO user sees completely unlocked deal score and action buttons', () => {
@@ -253,7 +251,7 @@ test('Free Tier Gating & Permission Matrix Test Suite', async (t) => {
     assert.doesNotMatch(html, /🔒 Locked/);
 
     // Regular buttons without locks
-    assert.match(html, /openPriceHistoryModal/);
+    assert.match(html, /data-action="open-history"/);
     assert.doesNotMatch(html, /btn-icon-locked/);
     assert.match(html, /\+ Compare/);
     assert.doesNotMatch(html, /\+ Compare 🔒/);
@@ -266,7 +264,8 @@ test('Free Tier Gating & Permission Matrix Test Suite', async (t) => {
 
     assert.match(html, /radar-card-locked/);
     assert.match(html, /🔒/);
-    assert.match(html, /openPlanUpgradeModal\('deal_radar'\)/);
+    assert.match(html, /data-action="upgrade-plan"/);
+    assert.match(html, /data-feature="deal_radar"/);
     assert.match(html, /Unlock Deal Radar \(Pro\)/);
   });
 
@@ -295,9 +294,6 @@ test('Free Tier Gating & Permission Matrix Test Suite', async (t) => {
     const app = createSandbox('free');
     app.syncPlanUI();
 
-    const navAsk = app.elements['nav-link-ask'];
-    assert.match(navAsk.innerHTML, /🧠 Ask DealFinder <span class="nav-lock">🔒<\/span>/);
-
     const navRadar = app.elements['nav-link-radar'];
     assert.match(navRadar.innerHTML, /Deal Radar <span class="nav-lock">🔒<\/span>/);
 
@@ -311,7 +307,6 @@ test('Free Tier Gating & Permission Matrix Test Suite', async (t) => {
     app.setPlan('pro');
     app.syncPlanUI();
 
-    assert.equal(navAsk.innerHTML, '🧠 Ask DealFinder');
     assert.equal(navRadar.innerHTML, 'Deal Radar');
     assert.equal(navWatchlist.innerHTML, 'Watchlist');
     assert.equal(navCompare.innerHTML, 'Compare');

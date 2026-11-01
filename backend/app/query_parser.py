@@ -185,6 +185,10 @@ _PRODUCT_TYPE_PATTERNS = [
     ("smartwatch", re.compile(r"\b(?:smartwatches?|smart\s*watch(?:es)?|fitness\s*bands?|fitness\s*trackers?)\b", re.I), "smartwatches", "smartwatches"),
     ("tablet", re.compile(r"\b(?:tablets?|ipads?|tabs?)\b", re.I), "tablets", "tablets"),
     ("television", re.compile(r"\b(?:televisions?|tvs?|smart\s*tvs?|monitors?)\b", re.I), "television", "tvs-displays"),
+    ("bluetooth keyboard", re.compile(r"\b(?:bluetooth\s+keyboards?|wireless\s+keyboards?)\b", re.I), "electronics", "keyboards"),
+    ("mechanical keyboard", re.compile(r"\b(?:mechanical\s+keyboards?)\b", re.I), "electronics", "keyboards"),
+    ("keyboard", re.compile(r"\b(?:keyboards?)\b", re.I), "electronics", "keyboards"),
+    ("mouse", re.compile(r"\b(?:mouses?|mice|gaming\s+mouse|wireless\s+mouse)\b", re.I), "electronics", "mice"),
 
     # Fashion
     ("running shoes", re.compile(r"\b(?:running\s*shoes?)\b", re.I), "fashion", "shoes"),
@@ -607,6 +611,12 @@ def parse_query(raw_query: str) -> ParsedIntent:
         intent.requested_product_type = "laptop"
         intent.category = NormalizedCategory("laptops")
         intent.category_confidence = 0.98
+
+    if not intent.accessory_allowed:
+        if intent.product_type == "laptop" or intent.requested_product_type == "laptop":
+            intent.excluded_product_types = ["laptop_bag", "laptop_stand", "laptop_cooler", "peripheral", "laptop_accessory"]
+        elif intent.product_type in ("mobile phone", "smartphone") or intent.requested_product_type == "smartphone":
+            intent.excluded_product_types = ["mobile_case", "screen_protector", "accessory"]
     elif pt in ("laptop", "notebook") or req_pt == "laptop":
         intent.subcategory = "laptops"
         intent.sub_category = "laptops"
@@ -614,6 +624,12 @@ def parse_query(raw_query: str) -> ParsedIntent:
         intent.requested_product_type = "laptop"
         intent.category = NormalizedCategory("laptops")
         intent.category_confidence = 0.98
+
+    if not intent.accessory_allowed:
+        if intent.product_type == "laptop" or intent.requested_product_type == "laptop":
+            intent.excluded_product_types = ["laptop_bag", "laptop_stand", "laptop_cooler", "peripheral", "laptop_accessory"]
+        elif intent.product_type in ("mobile phone", "smartphone") or intent.requested_product_type == "smartphone":
+            intent.excluded_product_types = ["mobile_case", "screen_protector", "accessory"]
 
     # 5. Use Case Extraction (Strict allow-list per S2.1)
     ALLOWED_USE_CASES = {"gaming", "coding", "video editing", "engineering", "ai/ml", "camera", "battery"}
@@ -915,6 +931,7 @@ def parse_query(raw_query: str) -> ParsedIntent:
         primary_requirement=intent.primary_requirement,
     )
     intent.clean_query = clean_q
+    intent.clean_search_query = clean_q
     intent.generated_store_queries = store_qs
 
     # 15. Structured Constraints Map
@@ -948,3 +965,8 @@ def parse_query(raw_query: str) -> ParsedIntent:
     intent.constraints = constraints
 
     return intent
+
+
+# Backward compatibility alias for test suites
+extract_requirements = parse_query
+

@@ -307,9 +307,19 @@ class SearchRouter:
         best_price = min((p.price for p in products), default=None)
         stores_compared = len({so.store_id for p in products for so in p.all_store_offers}) if products else 0
 
+        status_val = response.status
+        if status_val != "timeout":
+            if response.sources_checked > 0 and response.sources_successful == 0:
+                status_val = "all_failed"
+            elif results:
+                status_val = "partial" if response.sources_successful < response.sources_checked else "success"
+            else:
+                status_val = "partial" if (response.sources_successful < response.sources_checked and response.sources_successful > 0) else "no_results"
+
         # Create enriched clone
         enriched = response.model_copy(
             update={
+                "status": status_val,
                 "results": results,
                 "total_matches": len(results),
                 "products": products,

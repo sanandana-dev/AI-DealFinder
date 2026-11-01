@@ -22,6 +22,20 @@ logger = logging.getLogger("dealfinder.adapters.meesho")
 BASE_URL = "https://www.meesho.com"
 
 
+def _normalize_image_url(url: Optional[str]) -> Optional[str]:
+    """Normalize extracted image URL, upgrading http:// to https:// and resolving protocol-relative URLs."""
+    if not url or not isinstance(url, str):
+        return None
+    url = url.strip().replace('\\"', '').replace('\\/', '/').strip('"\'')
+    if not url:
+        return None
+    if url.startswith("//"):
+        return "https:" + url
+    if url.startswith("http://"):
+        return "https://" + url[7:]
+    return url
+
+
 def parse_meesho_search_html(html: str, max_results: int = 10) -> List[RawOffer]:
     soup = BeautifulSoup(html, "lxml")
     offers: List[RawOffer] = []
@@ -52,7 +66,8 @@ def parse_meesho_search_html(html: str, max_results: int = 10) -> List[RawOffer]
 
                 p_url = f"{BASE_URL}/s/p/{slug}" if not str(slug).startswith("http") else str(slug)
                 images = p.get("images", []) or []
-                img_url = images[0] if (images and isinstance(images, list)) else p.get("image")
+                raw_img = images[0] if (images and isinstance(images, list)) else p.get("image")
+                img_url = _normalize_image_url(raw_img)
 
                 offers.append(
                     RawOffer(
@@ -65,7 +80,7 @@ def parse_meesho_search_html(html: str, max_results: int = 10) -> List[RawOffer]
                         mrp=mrp if (mrp and mrp > price) else None,
                         currency="INR",
                         availability=Availability.IN_STOCK,
-                        image_url=img_url if isinstance(img_url, str) else None,
+                        image_url=img_url,
                         extraction_method=ExtractionMethod.STRUCTURED_DATA,
                     )
                 )

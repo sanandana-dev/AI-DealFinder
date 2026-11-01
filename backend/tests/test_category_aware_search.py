@@ -9,11 +9,8 @@ Tests:
 4. Hard retrieval constraint & zero accessory leakage in Ask DealFinder
 """
 import pytest
-from app.query_parser import parse_query, NormalizedCategory
+from app.query_parser import parse_query, extract_requirements, NormalizedCategory
 from app.taxonomy import classify_product_type, is_accessory, _LAPTOP_NEGATIVE_RE
-from app.services.ask_dealfinder.extractor import extract_requirements
-from app.services.ask_dealfinder.ranker import is_product_eligible, filter_and_rank_products
-from app.services.ask_dealfinder.models import NormalizedProduct, ShoppingRequirements
 
 
 class TestBenchmarkQueries:
@@ -161,95 +158,3 @@ class TestNegativeCategoryProtection:
         assert pt == "laptop"
         assert is_accessory(pt) is False
         assert _LAPTOP_NEGATIVE_RE.search(title) is None
-
-
-class TestHardCategoryGuardrailAndZeroLeakage:
-    """Category-aware search must NEVER return laptop bags or accessories for a laptop query."""
-
-    def test_category_guard_rejects_accessories_and_unrelated(self):
-        reqs = extract_requirements("gaming laptop under 60000 with 16GB RAM")
-
-        bad_products = [
-            NormalizedProduct(
-                name="Walrus 8 Ltrs Grey Laptop Bags",
-                price=899.0,
-                store="Amazon.in",
-                url="https://amazon.in/dp/B01",
-                category="laptops",  # Mislabelled in catalog!
-            ),
-            NormalizedProduct(
-                name="New Travel Laptop Backpack 35L",
-                price=519.0,
-                store="Flipkart",
-                url="https://flipkart.com/p/1",
-                category="laptops",
-            ),
-            NormalizedProduct(
-                name="Stealodeal Rotating Laptop Stand",
-                price=1159.0,
-                store="Amazon.in",
-                url="https://amazon.in/dp/B02",
-                category="accessories",
-            ),
-            NormalizedProduct(
-                name="Fortune Sunlite Refined Sunflower Oil 1L",
-                price=145.0,
-                store="DesiDime",
-                url="https://desidime.com/deals/1",
-                category="grocery",
-            ),
-            NormalizedProduct(
-                name="Amazon Pay Gift Card INR 500",
-                price=500.0,
-                store="Amazon.in",
-                url="https://amazon.in/dp/B03",
-                category="gift_cards",
-            ),
-        ]
-
-        valid_laptop = NormalizedProduct(
-            name="Acer Aspire Lite AMD Ryzen 5 5500U Gaming Laptop 16GB RAM 512GB SSD",
-            price=47990.0,
-            store="Amazon.in",
-            url="https://amazon.in/dp/B04",
-            product_type="laptop",
-            specifications={"RAM": "16GB", "Storage": "512GB SSD"},
-        )
-
-        all_products = bad_products + [valid_laptop]
-
-        primary, alts = filter_and_rank_products(all_products, reqs)
-        all_returned = primary + alts
-
-        assert len(all_returned) >= 1
-        for p in all_returned:
-            assert p.product_type == "laptop", f"Non-laptop returned: {p.name}"
-            assert not p.is_accessory, f"Accessory returned: {p.name}"
-            assert _LAPTOP_NEGATIVE_RE.search(p.name) is None, f"Negative category item returned: {p.name}"
-            assert "bag" not in p.name.lower()
-            assert "backpack" not in p.name.lower()
-            assert "stand" not in p.name.lower()
-            assert "oil" not in p.name.lower()
-
-    @pytest.mark.live
-    @pytest.mark.asyncio
-    async def test_live_ask_dealfinder_returns_zero_bags(self):
-        """End-to-end test of the real ask_dealfinder service."""
-        from app.services.ask_dealfinder import ask_dealfinder
-        query = (
-            "I need a gaming laptop for engineering and coding, under ₹60,000, "
-            "with at least 16GB RAM and 512GB SSD. Show me the best deals and "
-            "tell me whether I should buy now or wait."
-        )
-        resp = await ask_dealfinder(query)
-        assert resp is not None
-        assert len(resp.products) > 0
-
-        for p in resp.products:
-            assert p.product_type == "laptop", f"Expected laptop, got {p.product_type} ({p.name})"
-            assert not p.is_accessory, f"Expected non-accessory, got {p.name}"
-            assert _LAPTOP_NEGATIVE_RE.search(p.name) is None, f"Leakage found: {p.name}"
-            assert "bag" not in p.name.lower()
-            assert "sleeve" not in p.name.lower()
-            assert "backpack" not in p.name.lower()
-            assert "stand" not in p.name.lower()

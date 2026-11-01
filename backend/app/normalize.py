@@ -90,7 +90,8 @@ KNOWN_BRANDS = {
     "acer", "msi", "oneplus", "xiaomi", "realme", "lg", "google", "nothing",
     "motorola", "vivo", "oppo", "poco", "philips", "noise", "canon", "nikon",
     "logitech", "panasonic", "whirlpool", "bosch", "tcl", "nintendo", "xbox",
-    "gopro", "kindle",
+    "gopro", "kindle", "portronics", "zebronics", "redragon", "corsair", "razer",
+    "keychron", "hyperx", "boult", "mivi", "ambrane", "ptron",
     # Appliances & Kitchen
     "prestige", "pigeon", "bajaj", "havells", "crompton", "morphy richards", "kent",
     # Fashion & Footwear
@@ -172,6 +173,69 @@ def extract_cpu(text: str) -> Optional[str]:
     return None
 
 
+def _strip_ram_tokens(text: str) -> str:
+    """Remove RAM-tagged tokens so storage extraction is not confused by RAM capacities."""
+    t = str(text or "")
+    # Remove "16GB RAM", "16 GB DDR5", "16 GB LPDDR4X", "16 GB Memory"
+    t = re.sub(
+        r"\b(\d+)\s*(?:-|/)?\s*(?:gb|gigabytes?)\s*(?:ram|ddr\d*|lpddr\d*|memory)\b",
+        " ",
+        t,
+        flags=re.I,
+    )
+    # Remove "RAM 16GB", "Memory: 16 GB"
+    t = re.sub(
+        r"\b(?:ram|memory)\s*(?:of\s*|:\s*)?(\d+)\s*(?:-|/)?\s*(?:gb|gigabytes?)\b",
+        " ",
+        t,
+        flags=re.I,
+    )
+    # Phone combo "8GB + 128GB" -> keep only storage part " 128GB"
+    t = re.sub(
+        r"\b(\d{1,2})\s*gb\s*(?:\+|/|,|\s*\+\s*|\s*/\s*)\s*(\d{2,4}\s*gb)\b",
+        r" \2",
+        t,
+        flags=re.I,
+    )
+    # Two adjacent numbers without labels where first is RAM e.g. "8GB 128GB", "16GB 512GB"
+    t = re.sub(
+        r"\b(2|3|4|6|8|12|16|24|32)\s*gb\s+(?=(\d{2,4}\s*(?:gb|tb)))",
+        " ",
+        t,
+        flags=re.I,
+    )
+    return t
+
+
+def _strip_storage_tokens(text: str) -> str:
+    """Remove storage-tagged tokens so RAM extraction is not confused by storage capacities."""
+    t = str(text or "")
+    # Remove any TB token
+    t = re.sub(r"\b(\d+(?:\.\d+)?)\s*(?:-|/)?\s*(?:tb|terabytes?)\b", " ", t, flags=re.I)
+    # Remove "512GB SSD", "128GB ROM", "256 GB NVMe", etc.
+    t = re.sub(
+        r"\b(\d+(?:\.\d+)?)\s*(?:-|/)?\s*(?:gb|gigabytes?)\s*(?:ssd|hdd|nvme|emmc|ufs|rom|storage|internal)\b",
+        " ",
+        t,
+        flags=re.I,
+    )
+    # Remove "SSD 512GB", "ROM: 128GB"
+    t = re.sub(
+        r"\b(?:ssd|hdd|nvme|emmc|rom|storage|internal)\s*(?:of\s*|:\s*)?(\d+(?:\.\d+)?)\s*(?:-|/)?\s*(?:gb|tb)\b",
+        " ",
+        t,
+        flags=re.I,
+    )
+    # Phone combo "8GB + 128GB" -> keep only RAM part "8GB"
+    t = re.sub(
+        r"\b(\d{1,2}\s*gb)\s*(?:\+|/|,|\s*\+\s*|\s*/\s*)\s*\d{2,4}\s*gb\b",
+        r"\1",
+        t,
+        flags=re.I,
+    )
+    return t
+
+
 def extract_specs_with_provenance(
     text: str,
     raw_specs: Optional[Dict[str, str]] = None,
@@ -180,11 +244,15 @@ def extract_specs_with_provenance(
     Label-aware extraction of RAM and storage with provenance tracking (S2.2).
     Returns (ram, storage, spec_sources).
     Sources: 'structured' | 'raw_specs' | 'title_labeled' | 'title_inferred'.
+    Populates storage_type, secondary_storage, secondary_storage_type inside spec_sources.
     """
     raw_specs = raw_specs or {}
     spec_sources: Dict[str, str] = {}
     ram: Optional[str] = None
     storage: Optional[str] = None
+    storage_type: Optional[str] = None
+    secondary_storage: Optional[str] = None
+    secondary_storage_type: Optional[str] = None
 
     # 1. From raw_specs if present
     if raw_specs.get("ram"):
@@ -198,11 +266,76 @@ def extract_specs_with_provenance(
             v_num = _clean_number(m_s.group(1))
             storage = f"{v_num}{m_s.group(2).upper()}"
             spec_sources["storage"] = "raw_specs"
-
-    if ram and storage:
-        return ram, storage, spec_sources
+            raw_stor_str = str(raw_specs["storage"]).lower()
+            if "ssd" in raw_stor_str or "nvme" in raw_stor_str:
+                storage_type = "SSD"
+            elif "hdd" in raw_stor_str:
+                storage_type = "HDD"
+            elif "emmc" in raw_stor_str:
+                storage_type = "eMMC"
 
     lowered = (text or "").lower()
+
+    # Detect multi-storage in title e.g. "256GB SSD + 1TB HDD" or "1TB HDD + 256GB SSD"
+    # Must have explicit dual storage keywords or TB + SSD/HDD, avoiding phone RAM+Storage combos
+    has_dual_storage_hint = bool(
+        (re.search(r"\b(?:ssd|nvme)\b", lowered) and re.search(r"\b(?:hdd|hard\s*disk)\b", lowered))
+        or (re.search(r"\b\d+(?:\.\d+)?\s*tb\b", lowered) and re.search(r"\b\d+\s*gb\s*(?:ssd|hdd|nvme)\b", lowered))
+        or re.search(r"\b\d+\s*(?:gb|tb)\s*(?:ssd|hdd|nvme)\s*(?:\+|/|,|and)\s*\d+\s*(?:gb|tb)\s*(?:ssd|hdd|nvme)\b", lowered)
+    )
+    multi_stor_m = (
+        re.findall(
+            r"(\d+(?:\.\d+)?)\s*(tb|gb)\s*(ssd|nvme|hdd|emmc|ufs|rom|hard\s*disk)?\b",
+            lowered,
+        )
+        if has_dual_storage_hint
+        else []
+    )
+    if len(multi_stor_m) >= 2:
+        # Check if one is SSD and one is HDD or if both are distinct storage specs
+        stor_candidates = []
+        for v_str, u_str, st_str in multi_stor_m:
+            v_clean = _clean_number(v_str)
+            u_clean = u_str.upper()
+            st_clean = None
+            if st_str:
+                if st_str in ("ssd", "nvme"):
+                    st_clean = "SSD"
+                elif st_str in ("hdd", "hard disk"):
+                    st_clean = "HDD"
+                elif st_str == "emmc":
+                    st_clean = "eMMC"
+                elif st_str == "ufs":
+                    st_clean = "UFS"
+                elif st_str == "rom":
+                    st_clean = "ROM"
+            stor_candidates.append((f"{v_clean}{u_clean}", st_clean))
+
+        # Filter out RAM candidates if labeled as RAM in original text
+        valid_candidates = []
+        for sc, stype in stor_candidates:
+            # Check if this candidate is explicitly labeled as RAM
+            is_ram_candidate = bool(re.search(rf"\b{re.escape(sc.lower())}\s*(?:ram|ddr|memory)\b", lowered))
+            if not is_ram_candidate:
+                valid_candidates.append((sc, stype))
+
+        if len(valid_candidates) >= 2:
+            # Prefer SSD as primary
+            ssd_idx = next((i for i, c in enumerate(valid_candidates) if c[1] == "SSD"), None)
+            if ssd_idx is not None and ssd_idx > 0:
+                pri = valid_candidates[ssd_idx]
+                sec = valid_candidates[0]
+            else:
+                pri = valid_candidates[0]
+                sec = valid_candidates[1]
+
+            if not storage:
+                storage = pri[0]
+                storage_type = pri[1]
+                spec_sources["storage"] = "title_labeled"
+            secondary_storage = sec[0]
+            secondary_storage_type = sec[1]
+            spec_sources["secondary_storage"] = "title_labeled"
 
     # 2. Phone patterns: "A GB + B GB", "A/B GB", "A+B GB", "A GB / B GB", "(A GB, B GB)"
     m_phone = re.search(
@@ -222,7 +355,6 @@ def extract_specs_with_provenance(
             if not storage:
                 storage = f"{b_val}GB"
                 spec_sources["storage"] = "title_labeled"
-            return ram, storage, spec_sources
 
     # 3. Label-aware RAM in title (adjacent to ram|ddr|lpddr|memory)
     if not ram:
@@ -240,23 +372,35 @@ def extract_specs_with_provenance(
             except (ValueError, TypeError):
                 pass
 
-    # 4. Label-aware Storage in title
+    # 4. Label-aware Storage in title (use _strip_ram_tokens so 16GB RAM doesn't match)
     if not storage:
+        stripped_for_storage = _strip_ram_tokens(lowered)
         # Check TB first (any TB value is storage)
-        m_tb = re.search(r"\b(\d+(?:\.\d+)?)\s*tb\b", lowered)
+        m_tb = re.search(r"\b(\d+(?:\.\d+)?)\s*tb\b", stripped_for_storage)
         if m_tb:
             v_tb = _clean_number(m_tb.group(1))
             storage = f"{v_tb}TB"
             spec_sources["storage"] = "title_labeled"
+            if re.search(r"\b(?:ssd|nvme)\b", stripped_for_storage):
+                storage_type = "SSD"
+            elif re.search(r"\bhdd\b", stripped_for_storage):
+                storage_type = "HDD"
         else:
             m_ssd = re.search(
-                r"(\d+)\s*gb\s*(?:ssd|hdd|nvme|emmc|ufs|rom|storage|internal)\b|\b(?:ssd|hdd|nvme|emmc|storage|rom)\s*(?:of\s*|:\s*)?(\d+)\s*(?:gb)?\b",
-                lowered,
+                r"(\d+)\s*gb\s*(ssd|hdd|nvme|emmc|ufs|rom|storage|internal)\b|\b(ssd|hdd|nvme|emmc|storage|rom)\s*(?:of\s*|:\s*)?(\d+)\s*(?:gb)?\b",
+                stripped_for_storage,
             )
             if m_ssd:
-                val = m_ssd.group(1) or m_ssd.group(2)
+                val = m_ssd.group(1) or m_ssd.group(4)
+                st_kw = (m_ssd.group(2) or m_ssd.group(3) or "").lower()
                 storage = f"{val}GB"
                 spec_sources["storage"] = "title_labeled"
+                if st_kw in ("ssd", "nvme"):
+                    storage_type = "SSD"
+                elif st_kw == "hdd":
+                    storage_type = "HDD"
+                elif st_kw in ("emmc", "rom"):
+                    storage_type = st_kw.upper()
 
     # 5. After RAM is claimed, check leftover GB tokens: only storage if labelled or >= 64GB
     if ram and not storage:
@@ -270,6 +414,8 @@ def extract_specs_with_provenance(
                 after = lowered[m.end():m.end() + 15]
                 has_label = bool(re.search(r"^\s*(?:ssd|hdd|nvme|emmc|ufs|rom|storage|internal)\b", after))
                 spec_sources["storage"] = "title_labeled" if has_label else "title_labeled"
+                if re.search(r"\b(?:ssd|nvme)\b", after):
+                    storage_type = "SSD"
                 break
 
     # 6. Ambiguous pattern with NO labels at all: e.g. "8GB 128GB"
@@ -304,28 +450,96 @@ def extract_specs_with_provenance(
                     ram = "64GB"
                     spec_sources["ram"] = "title_inferred"
 
+    if storage and not storage_type:
+        if re.search(r"\b(?:ssd|nvme)\b", lowered):
+            storage_type = "SSD"
+        elif re.search(r"\bhdd\b", lowered):
+            storage_type = "HDD"
+        elif re.search(r"\bemmc\b", lowered):
+            storage_type = "eMMC"
+
+    if storage_type:
+        spec_sources["storage_type_val"] = storage_type
+        spec_sources["storage_type"] = "title_labeled"
+    if secondary_storage:
+        spec_sources["secondary_storage"] = secondary_storage
+    if secondary_storage_type:
+        spec_sources["secondary_storage_type"] = secondary_storage_type
+
     return ram, storage, spec_sources
 
 
 def normalize_storage(text: str) -> Optional[str]:
-    m_s = re.search(r"(\d+(?:\.\d+)?)\s*(?:-|/)?\s*(tb|gb|terabytes?|gigabytes?)", str(text).lower())
-    if m_s:
-        v_num = _clean_number(m_s.group(1))
-        raw_u = m_s.group(2).lower()
-        unit = "TB" if raw_u.startswith("t") else "GB"
-        if unit == "TB" or int(float(v_num)) >= 64 or re.search(r"\b(?:ssd|hdd|nvme|emmc|rom|storage|internal)\b", str(text).lower()):
-            return f"{v_num}{unit}"
-    _, storage, _ = extract_specs_with_provenance(text)
+    raw_str = str(text or "")
+    # Strip RAM tokens first to avoid matching RAM capacity
+    stripped = _strip_ram_tokens(raw_str)
+    lowered = stripped.lower()
+
+    # 1. Look for explicit SSD/NVMe/ROM/Storage/HDD labeled tokens: prefer SSD/NVMe
+    ssd_matches = list(re.finditer(
+        r"(\d+(?:\.\d+)?)\s*(?:-|/)?\s*(tb|gb)\s*(?:ssd|nvme|pcie|m\.2)\b|\b(?:ssd|nvme|pcie|m\.2)\s*(?:of\s*|:\s*)?(\d+(?:\.\d+)?)\s*(?:-|/)?\s*(tb|gb)\b",
+        lowered,
+    ))
+    if ssd_matches:
+        m = ssd_matches[0]
+        v_num = _clean_number(m.group(1) or m.group(3))
+        u = (m.group(2) or m.group(4)).lower()
+        unit = "TB" if u.startswith("t") else "GB"
+        return f"{v_num}{unit}"
+
+    other_matches = list(re.finditer(
+        r"(\d+(?:\.\d+)?)\s*(?:-|/)?\s*(tb|gb)\s*(?:hdd|emmc|ufs|rom|storage|internal|hard\s*drive|hard\s*disk)\b|\b(?:hdd|emmc|ufs|rom|storage|internal|hard\s*drive|hard\s*disk)\s*(?:of\s*|:\s*)?(\d+(?:\.\d+)?)\s*(?:-|/)?\s*(tb|gb)\b",
+        lowered,
+    ))
+    if other_matches:
+        m = other_matches[0]
+        v_num = _clean_number(m.group(1) or m.group(3))
+        u = (m.group(2) or m.group(4)).lower()
+        unit = "TB" if u.startswith("t") else "GB"
+        return f"{v_num}{unit}"
+
+    # 2. Check for TB tokens
+    m_tb = re.search(r"\b(\d+(?:\.\d+)?)\s*(?:-|/)?\s*(tb|terabytes?)\b", lowered)
+    if m_tb:
+        v_num = _clean_number(m_tb.group(1))
+        return f"{v_num}TB"
+
+    # 3. Standalone sizes >= 64GB in stripped text
+    for m in re.finditer(r"\b(\d+(?:\.\d+)?)\s*(?:-|/)?\s*(gb|gigabytes?)\b", lowered):
+        try:
+            val = float(m.group(1))
+            if val >= 64:
+                v_num = _clean_number(m.group(1))
+                return f"{v_num}GB"
+        except (ValueError, TypeError):
+            continue
+
+    _, storage, _ = extract_specs_with_provenance(raw_str)
     return storage
 
 
 def normalize_ram(text: str) -> Optional[str]:
-    m_r = re.search(r"\b(\d+)\s*(?:-|/)?\s*(?:gb|gigabytes?)\b", str(text).lower())
-    if m_r:
-        val = int(m_r.group(1))
-        if val in (2, 3, 4, 6, 8, 12, 16, 24, 32, 64) and not re.search(r"\b(?:ssd|hdd|nvme|emmc|rom|storage|internal)\b", str(text).lower()):
+    raw_str = str(text or "")
+    stripped = _strip_storage_tokens(raw_str)
+    lowered = stripped.lower()
+
+    # 1. Label-aware RAM: "16GB RAM", "16 GB DDR5"
+    m_ram = re.search(
+        r"(\d+)\s*(?:-|/)?\s*gb\s*(?:ram|ddr\d*|lpddr\d*|memory)\b|\b(?:ram|memory)\s*(?:of\s*|:\s*)?(\d+)\s*(?:-|/)?\s*gb\b|\bram\s+(\d+)\s*(?:-|/)?\s*gb\b",
+        lowered,
+    )
+    if m_ram:
+        val = int(m_ram.group(1) or m_ram.group(2) or m_ram.group(3))
+        if val <= 128:
             return f"{val}GB"
-    ram, _, _ = extract_specs_with_provenance(text)
+
+    # 2. Common RAM sizes in stripped text
+    for m in re.finditer(r"\b(\d+)\s*(?:-|/)?\s*(?:gb|gigabytes?)\b", lowered):
+        val = int(m.group(1))
+        if val in (2, 3, 4, 6, 8, 12, 16, 24, 32, 64):
+            return f"{val}GB"
+
+    ram, _, _ = extract_specs_with_provenance(raw_str)
     return ram
 
 
@@ -548,10 +762,17 @@ def normalize_offer_specs(offer: RawOffer, hint_brand: Optional[str] = None) -> 
     m_sz = re.search(r"\bsize\s*([smlxl]{1,4}|\d{1,2})\b", lowered_title)
     fashion_size = m_sz.group(1).upper() if m_sz else offer.raw_specs.get("size")
 
+    storage_type = spec_sources.get("storage_type_val")
+    secondary_storage = spec_sources.get("secondary_storage")
+    secondary_storage_type = spec_sources.get("secondary_storage_type")
+
     return NormalizedSpecs(
         brand=brand,
         model=extract_model(title, brand),
         storage=storage,
+        storage_type=storage_type,
+        secondary_storage=secondary_storage,
+        secondary_storage_type=secondary_storage_type,
         ram=ram,
         color=color_group,
         color_raw=color_raw,

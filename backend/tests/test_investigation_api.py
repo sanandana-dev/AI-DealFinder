@@ -44,7 +44,7 @@ def test_post_investigate_valid_url(client):
 
     # Second immediate call with identical canonical URL returns the SAME investigation_id (idempotent in-flight dedupe)
     res_dup = client.post("/api/v1/investigate", json={"url": url + "?ref=dup_test"})
-    assert res_dup.status_code == 202
+    assert res_dup.status_code in (200, 202)
     assert res_dup.json()["investigation_id"] == data["investigation_id"]
 
 

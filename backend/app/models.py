@@ -112,6 +112,9 @@ class NormalizedSpecs(BaseModel):
     brand: Optional[str] = None
     model: Optional[str] = None
     storage: Optional[str] = None       # "128GB"
+    storage_type: Optional[str] = None  # "SSD" | "HDD" | "eMMC" | "UFS" | "ROM"
+    secondary_storage: Optional[str] = None
+    secondary_storage_type: Optional[str] = None
     ram: Optional[str] = None           # "16GB"
     color: Optional[str] = None         # normalized color family
     color_raw: Optional[str] = None     # original marketing name, e.g. "Midnight"
@@ -298,6 +301,13 @@ class ScoredOffer(BaseModel):
     age_match: Optional[str] = None
     gender_match: Optional[str] = None
 
+    def __getattr__(self, name: str) -> Any:
+        # Delegate unknown attribute lookups to nested offer for backward compatibility
+        offer = object.__getattribute__(self, "__dict__").get("offer")
+        if offer is not None and hasattr(offer, name):
+            return getattr(offer, name)
+        raise AttributeError(f"'{type(self).__name__}' object has no attribute '{name}'")
+
 
 class SpecRequirement(BaseModel):
     field: str
@@ -363,6 +373,8 @@ class ParsedIntent(BaseModel):
     required_specs: Dict[str, str] = Field(default_factory=dict)  # storage/ram/gpu/screen
     requirements: List[SpecRequirement] = Field(default_factory=list)
     excluded_brands: List[str] = Field(default_factory=list)
+    excluded_product_types: List[str] = Field(default_factory=list)
+    clean_search_query: Optional[str] = None
     parse_warnings: List[str] = Field(default_factory=list)
     ram_min_gb: Optional[int] = None
     storage_min_gb: Optional[int] = None
@@ -629,6 +641,8 @@ class SourceHealthDetail(BaseModel):
     circuit_breaker_state: str = "CLOSED"
     is_paused: bool = False
     pause_until: Optional[str] = None
+    pause_reason: Optional[str] = None
+    last_error: Optional[str] = None
 
 
 class CategoryInfo(BaseModel):

@@ -18,6 +18,7 @@ from .engines import (
     negotiation,
     policy_guard,
     profile_engine,
+    savings_advisor,
 )
 
 
@@ -55,6 +56,10 @@ def build_product_intelligence(
     )
     alternatives = alternative_finder.find_alternatives(
         product_row, offer_row, requirements=requirements
+    )
+    all_offers = store.list_offers_for_product(product_id)
+    savings = savings_advisor.build_savings_advice(
+        product_row, offer_row, all_offers=all_offers, costs_row=costs_row
     )
     levers = negotiation.negotiation_levers(
         cost, policy=policy, product_row=product_row
@@ -155,12 +160,45 @@ def build_product_intelligence(
         "policy_guard": policy,
         "alternative_finder": alternatives,
         "negotiation_intel": levers,
+        "savings_intel": savings,
+        "how_can_i_pay_less": savings,
         "buyer_profile_signal": profile_signal,
         "recommendations": recommendations,
         "citations": citations[:14],
         "verified_specs": verification["flags"]["verified_fields"],
         "generated_at": datetime.now(timezone.utc).isoformat(),
     }
+
+
+def build_savings_advice(
+    product_ref: str,
+    offer_ref: Optional[str] = None,
+) -> Dict[str, Any]:
+    """Assemble the dedicated 'How Can I Pay Less?' savings advice report."""
+    product_row = store.resolve_product(product_ref)
+    if not product_row:
+        return {
+            "status": "DATA_UNAVAILABLE",
+            "message": f"No catalog product matches reference '{product_ref}'.",
+            "guaranteed_savings": [],
+            "total_guaranteed_savings": 0.0,
+            "potential_savings": [],
+            "total_potential_savings": 0.0,
+            "checked_sources": [],
+            "generated_at": datetime.now(timezone.utc).isoformat(),
+        }
+
+    offer_row = store.resolve_offer(offer_ref, product_row["product_id"])
+    all_offers = store.list_offers_for_product(product_row["product_id"])
+    offer_id = offer_row["offer_id"] if offer_row else None
+    costs_row = store.get_offer_costs(offer_id) if offer_id else None
+
+    return savings_advisor.build_savings_advice(
+        product_row,
+        offer_row,
+        all_offers=all_offers,
+        costs_row=costs_row,
+    )
 
 
 def build_cart_optimization(

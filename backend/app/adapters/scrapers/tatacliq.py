@@ -21,6 +21,102 @@ logger = logging.getLogger("dealfinder.adapters.tatacliq")
 
 BASE_URL = "https://www.tatacliq.com"
 SEARCH_URL = BASE_URL + "/search/"
+SEARCH_BFF_URL = "https://searchbff.tatacliq.com/products/mpl/search"
+
+
+def parse_tatacliq_searchbff_json(data: dict, max_results: int = 5) -> List[RawOffer]:
+    offers: List[RawOffer] = []
+    items = data.get("searchresult", [])
+    if not isinstance(items, list):
+        return offers
+
+    for item in items:
+        if len(offers) >= max_results:
+            break
+        if not isinstance(item, dict):
+            continue
+        title = item.get("productname") or item.get("productTitle")
+        if not title:
+            continue
+
+        web_url = item.get("webURL")
+        if not web_url:
+            continue
+        product_url = urljoin(BASE_URL, web_url)
+
+        price_data = item.get("price") or {}
+        selling_price = None
+        mrp_price = None
+
+        if isinstance(price_data, dict):
+            selling_obj = price_data.get("sellingPrice")
+            if isinstance(selling_obj, dict):
+                selling_price = float(selling_obj.get("doubleValue") or 0.0)
+            elif isinstance(selling_obj, (int, float)):
+                selling_price = float(selling_obj)
+
+            mrp_obj = price_data.get("mrpPrice")
+            if isinstance(mrp_obj, dict):
+                mrp_price = float(mrp_obj.get("doubleValue") or 0.0)
+            elif isinstance(mrp_obj, (int, float)):
+                mrp_price = float(mrp_obj)
+
+        if not selling_price or selling_price <= 0:
+            continue
+
+        if mrp_price is not None and mrp_price < selling_price:
+            mrp_price = None
+
+        raw_img = item.get("imageURL")
+        image_url = None
+        if raw_img and isinstance(raw_img, str):
+            if raw_img.startswith("//"):
+                raw_img = "https:" + raw_img
+            elif not raw_img.startswith("http"):
+                raw_img = urljoin(BASE_URL, raw_img)
+            if validate_image_url(raw_img, store_id="tatacliq"):
+                image_url = raw_img
+
+        in_stock = item.get("inStockFlag")
+        availability = Availability.IN_STOCK if in_stock is not False else Availability.OUT_OF_STOCK
+
+        rating = None
+        avg_r = item.get("averageRating")
+        if avg_r is not None:
+            try:
+                rating = float(avg_r)
+            except (ValueError, TypeError):
+                rating = None
+
+        review_count = None
+        rev_c = item.get("totalNoOfReviews") or item.get("ratingCount")
+        if rev_c is not None:
+            try:
+                review_count = int(rev_c)
+            except (ValueError, TypeError):
+                review_count = None
+
+        sku = item.get("productId") or item.get("styleCode")
+
+        offers.append(
+            RawOffer(
+                store_id="tatacliq",
+                store_name="Tata CLiQ",
+                source_title=title.strip(),
+                url=product_url,
+                raw_price=selling_price,
+                mrp=mrp_price,
+                currency="INR",
+                availability=availability,
+                rating=rating,
+                product_rating=rating,
+                review_count=review_count,
+                sku=str(sku) if sku else None,
+                image_url=image_url,
+                extraction_method=ExtractionMethod.STRUCTURED_DATA,
+            )
+        )
+    return offers
 
 
 def parse_tatacliq_search_html(html: str, max_results: int = 5) -> List[RawOffer]:
@@ -165,6 +261,32 @@ class TataCliqAdapter(BaseStoreAdapter):
     store_name = "Tata CLiQ"
 
     async def search(self, query: str, max_results: int = 5) -> ScrapeResult:
+        # 1. Primary: SearchBFF API used by Tata CLiQ Web app
+        bff_params = {
+            "searchText": f"{query}:relevance",
+            "isKeywordRedirect": "false",
+            "isKeywordRedirectEnabled": "false",
+            "channel": "WEB",
+            "isMDE": "true",
+        }
+        raw_res, status = await base_scraper.fetch_html(
+            SEARCH_BFF_URL,
+            cache_prefix="tatacliq_bff_search",
+            params=bff_params,
+            referer=BASE_URL,
+        )
+
+        if raw_res and status == 200:
+            try:
+                data = json.loads(raw_res)
+                if isinstance(data, dict) and data.get("searchresult"):
+                    offers = parse_tatacliq_searchbff_json(data, max_results=max_results)
+                    if offers:
+                        return ScrapeResult(store_id=self.store_id, status=StoreStatus.SUCCESS, offers=offers)
+            except Exception:
+                pass
+
+        # 2. Fallback: Search HTML page
         params = {"searchCategory": "all", "text": query}
         html, status = await base_scraper.fetch_html(
             SEARCH_URL,

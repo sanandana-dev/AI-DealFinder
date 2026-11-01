@@ -22,7 +22,6 @@ from app.plans import (
     can_access,
     get_user_plan,
 )
-from app.ai.provider_manager import provider_manager
 from app.services.scheduler import get_scheduler_status
 
 
@@ -40,7 +39,6 @@ def test_plans_feature_matrix():
     assert can_access("free", "product_details") is True
     assert can_access("free", "24h_updates") is True
     assert can_access("free", "30min_updates") is False
-    assert can_access("free", "ai_assistant") is False
     assert can_access("free", "compare") is False
     assert can_access("free", "watchlist") is False
 
@@ -48,14 +46,12 @@ def test_plans_feature_matrix():
     assert can_access("pro", "deal_finder") is True
     assert can_access("pro", "deal_search") is True
     assert can_access("pro", "30min_updates") is True
-    assert can_access("pro", "ai_assistant") is True
     assert can_access("pro", "compare") is True
     assert can_access("pro", "watchlist") is True
 
     # Ultra Plan
     assert can_access("ultra", "deal_finder") is True
     assert can_access("ultra", "30min_updates") is True
-    assert can_access("ultra", "ai_assistant") is True
     assert can_access("ultra", "compare") is True
     assert can_access("ultra", "watchlist") is True
 
@@ -119,14 +115,6 @@ def test_feature_gating_free_user_blocked(client):
     assert err_track["error"] == "feature_locked"
     assert err_track["feature"] == "watchlist"
 
-    # 3. AI Shopping Assistant is locked on Free
-    ask_res = client.post("/api/v1/ask", json={"query": "Find me a laptop under 50000"}, headers=headers)
-    assert ask_res.status_code == 403
-    err_ask = ask_res.json()["detail"]
-    assert err_ask["error"] == "feature_locked"
-    assert err_ask["feature"] == "ai_assistant"
-
-
 def test_anti_spoofing_security(client):
     """
     Test that a Free user cannot unlock Pro/Ultra by modifying query params,
@@ -143,10 +131,6 @@ def test_anti_spoofing_security(client):
     # Attempt 2: Body spoofing ({"plan": "ultra"})
     res2 = client.post("/api/v1/compare", json={"variant_keys": ["v1", "v2"], "plan": "ultra"}, headers=headers)
     assert res2.status_code == 403
-
-    # Attempt 3: AI Assistant with plan override
-    res3 = client.post("/api/v1/ask?plan=pro", json={"query": "best phone", "plan": "pro"}, headers=headers)
-    assert res3.status_code == 403
 
 
 def test_feature_gating_pro_user_allowed(client):
@@ -179,13 +163,3 @@ def test_scheduler_observability_fields():
     assert hasattr(status, "failures")
     assert status.pro_interval_minutes == 30
     assert status.free_interval_hours == 24
-
-
-def test_ai_provider_chain_configuration():
-    """Verify AI provider chain contains NVIDIA, Groq, OpenCode, and OpenRouter in ordered fallback."""
-    chain = provider_manager.build_chain_for_role("reasoning")
-    provider_names = [p.provider_name for p in chain]
-    assert "nvidia" in provider_names
-    assert "groq" in provider_names
-    assert "opencode" in provider_names
-    assert "openrouter" in provider_names

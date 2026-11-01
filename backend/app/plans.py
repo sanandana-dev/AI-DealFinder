@@ -49,7 +49,6 @@ PLAN_FEATURES: Dict[str, Dict[str, bool]] = {
         "30min_updates": False,
         "new_deal_discovery": True,
         "price_updates": True,
-        "ai_assistant": False,
         "compare": False,
         "watchlist": False,
     },
@@ -62,7 +61,6 @@ PLAN_FEATURES: Dict[str, Dict[str, bool]] = {
         "30min_updates": True,
         "new_deal_discovery": True,
         "price_updates": True,
-        "ai_assistant": True,
         "compare": True,
         "watchlist": True,
     },
@@ -75,14 +73,12 @@ PLAN_FEATURES: Dict[str, Dict[str, bool]] = {
         "30min_updates": True,
         "new_deal_discovery": True,
         "price_updates": True,
-        "ai_assistant": True,
         "compare": True,
         "watchlist": True,
     },
 }
 
 FEATURE_LOCKED_MESSAGES: Dict[str, str] = {
-    "ai_assistant": "AI Shopping Assistant is available with Pro and Ultra.",
     "compare": "Compare is available on Pro and Ultra.",
     "watchlist": "Watchlist is available on Pro and Ultra.",
     "30min_updates": "30-minute automated updates are available on Pro and Ultra.",
@@ -157,38 +153,4 @@ def require_feature(feature: str) -> Callable:
     return dependency
 
 
-# ==============================================================================
-# Capability-Based Access Control (AI Assistant Architecture - Step 1 & 2)
-# ==============================================================================
-PLAN_CAPABILITIES: Dict[str, Dict[str, bool]] = PLAN_FEATURES
-
-
-def require_capability(capability: str) -> Callable:
-    """FastAPI dependency requiring an authenticated user with the specified capability.
-    Validates strictly against the canonical database user record.
-    """
-    from .auth import get_current_user, get_user_plan_from_db
-
-    def dependency(user: dict = Depends(get_current_user)) -> dict:
-        plan = get_user_plan_from_db(user)
-        caps = PLAN_CAPABILITIES.get(plan, PLAN_CAPABILITIES[PLAN_FREE])
-        if not caps.get(capability, False):
-            try:
-                from .ai.metrics import ai_metrics
-                ai_metrics.record_rejected_free(user.get("user_id", "anonymous"))
-            except Exception:
-                pass
-            logger.info(
-                "[CAPABILITY GATING] Denied capability '%s' on canonical DB plan '%s' (user: %s)",
-                capability,
-                plan,
-                user.get("email", "anonymous"),
-            )
-            raise HTTPException(
-                status_code=403,
-                detail=get_feature_locked_detail(capability, plan),
-            )
-        return user
-
-    return dependency
 

@@ -11,6 +11,7 @@ import re
 from pathlib import Path
 
 from fastapi import Depends, FastAPI, HTTPException, Query, Request, Response
+from collections import OrderedDict
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
@@ -34,6 +35,21 @@ app = FastAPI(
     description="Search engine focused on finding genuinely-verified best deals across stores.",
     version="0.1.0",
 )
+
+
+@app.middleware("http")
+async def add_security_headers(request: Request, call_next):
+    response = await call_next(request)
+    response.headers["Referrer-Policy"] = "strict-origin-when-cross-origin"
+    response.headers["Content-Security-Policy"] = (
+        "default-src 'self'; "
+        "img-src 'self' data: https:; "
+        "script-src 'self' 'unsafe-inline'; "
+        "style-src 'self' 'unsafe-inline'; "
+        "font-src 'self' data: https:; "
+        "connect-src 'self' https: ws: wss:;"
+    )
+    return response
 
 
 @app.on_event("startup")
@@ -162,30 +178,15 @@ from .plans import (
     require_feature,
 )
 app.include_router(auth_router)
-from .ai.api import ai_api_router, admin_ai_router
-from .ai.gateway import GatewayServiceUnavailable
-app.include_router(ai_api_router)
-app.include_router(admin_ai_router)
 
 # ULTRA Buyer Intelligence Engine pipeline (gated endpoints + 403 contract)
 from .ultra.gating import register_ultra_handlers
-from .ultra.router import router as ultra_router
+from .ultra.router import router as ultra_router, v1_router as ultra_v1_router
 register_ultra_handlers(app)
 app.include_router(ultra_router)
+app.include_router(ultra_v1_router)
 
 
-@app.exception_handler(GatewayServiceUnavailable)
-async def gateway_service_unavailable_handler(request: Request, exc: GatewayServiceUnavailable):
-    logger.warning("[API] GatewayServiceUnavailable caught at application layer: %s", exc)
-    return JSONResponse(
-        status_code=503,
-        content={
-            "error": "ai_unavailable",
-            "code": "AI_SERVICE_UNAVAILABLE",
-            "message": str(exc) or "AI Shopping Assistant is temporarily unavailable. You can still search products normally.",
-            "retryable": True,
-        },
-    )
 
 
 @app.get("/api/v1/plans")
@@ -232,11 +233,26 @@ def validate_product_url(url: str) -> str:
         raise HTTPException(status_code=400, detail="Domain not supported for verification")
     return url
 
-# Simple in-memory index of the last search's variant results, keyed by
-# variant_key, so the detail endpoints (/products/{id}, /offers, /history)
-# have something to look up in this single-process demo. A production
-# deployment would back this with the `products`/`offers` tables directly.
-_last_results_index: Dict[str, VariantResult] = {}
+class LRUDict(OrderedDict):
+    """Bounded LRU dictionary for variant results caching."""
+    def __init__(self, capacity: int = 1000, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.capacity = capacity
+
+    def __setitem__(self, key, value):
+        if key in self:
+            self.move_to_end(key)
+        super().__setitem__(key, value)
+        if len(self) > self.capacity:
+            self.popitem(last=False)
+
+    def get(self, key, default=None):
+        if key in self:
+            self.move_to_end(key)
+            return super().__getitem__(key)
+        return default
+
+_last_results_index: LRUDict = LRUDict(capacity=1000)
 
 
 
@@ -372,123 +388,6 @@ async def search(
         return Response(status_code=499, content="Client Closed Request")
 
 
-# ---------------------------------------------------------------------------
-# Ask DealFinder — Natural-Language AI Shopping Assistant
-# ---------------------------------------------------------------------------
-from .services.ask_dealfinder import (
-    ask_dealfinder as _ask_service,
-    execute_ask_action as _ask_action_service,
-    AskDealFinderRequest,
-    AskDealFinderResponse,
-    AskActionRequest,
-    AskActionResponse,
-)
-
-# ULTRA enrichment helpers (never break the ask response if they fail)
-from .ultra import service as _ultra_service
-from .ultra import store as _ultra_store
-
-
-def _attach_ultra_intelligence(
-    response: Any, current_user: dict
-) -> Any:
-    """Server-side enrichment of Ask DealFinder responses for ULTRA buyers.
-
-    Adds verified spec/cost/policy intelligence for the top recommendation
-    and the buyer-profile ordering signal. Best-effort: any failure leaves the
-    normal response untouched.
-    """
-    plan = get_user_plan(current_user)
-    if plan != PLAN_ULTRA:
-        return response
-    try:
-        products = getattr(response, "products", None) or []
-        if not products:
-            return response
-        top = products[0]
-        ref = top.variant_key or top.id
-        profile = _ultra_store.get_profile(current_user.get("user_id"))
-        intelligence = _ultra_service.build_product_intelligence(
-            ref, requirements=None, profile=profile
-        )
-        if intelligence.get("error"):
-            return response
-        intelligence["source_product"] = {
-            "id": top.id,
-            "name": top.name,
-            "price": top.price,
-            "store": top.store,
-        }
-        try:
-            response.ultra_intelligence = intelligence
-        except Exception:
-            pass
-    except Exception:
-        pass
-    return response
-
-
-@app.post("/api/v1/ask", response_model=AskDealFinderResponse)
-@app.post("/api/ask", response_model=AskDealFinderResponse)
-@app.post("/api/v1/ask-dealfinder", response_model=AskDealFinderResponse)
-@app.post("/api/ask-dealfinder", response_model=AskDealFinderResponse)
-async def ask_endpoint(
-    req: AskDealFinderRequest,
-    current_user: dict = Depends(require_feature("ai_assistant")),
-):
-    """
-    Ask DealFinder: Submit conversational shopping requirements.
-    Searches live stores via existing scrapers, normalizes and filters items,
-    and returns verified deals accompanied by AI trade-off analysis.
-    """
-    query = req.get_query()
-    if len(query) < 2:
-        raise HTTPException(status_code=400, detail="Query must be at least 2 characters long")
-    profile = None
-    if get_user_plan(current_user) == PLAN_ULTRA:
-        profile = _ultra_store.get_profile(current_user.get("user_id"))
-    response = await _ask_service(
-        query=query, session_id=req.get_session_id(), buyer_profile=profile
-    )
-    return _attach_ultra_intelligence(response, current_user)
-
-
-@app.post("/api/v1/ask/action", response_model=AskActionResponse)
-@app.post("/api/ask/action", response_model=AskActionResponse)
-@app.post("/api/v1/ask-dealfinder/action", response_model=AskActionResponse)
-@app.post("/api/ask-dealfinder/action", response_model=AskActionResponse)
-async def ask_action_endpoint(
-    req: AskActionRequest,
-    current_user: dict = Depends(require_feature("ai_assistant")),
-):
-    """
-    Execute structured Ask DealFinder button actions (e.g., FIND_CHEAPER, COMPARE_TOP_2, etc.).
-    Preserves active shopping session context and executes grounded decision logic.
-    """
-    if not req.action:
-        raise HTTPException(status_code=400, detail="Action must be specified")
-    return await _ask_action_service(req)
-
-
-@app.get("/api/v1/ask", response_model=AskDealFinderResponse)
-@app.get("/api/ask", response_model=AskDealFinderResponse)
-@app.get("/api/v1/ask-dealfinder", response_model=AskDealFinderResponse)
-@app.get("/api/ask-dealfinder", response_model=AskDealFinderResponse)
-async def ask_endpoint_get(
-    q: str = Query(..., min_length=2, description="Natural language shopping query"),
-    session_id: Optional[str] = Query(None, description="Optional conversation session ID"),
-    conversation_id: Optional[str] = Query(None, description="Optional conversation ID alias"),
-    current_user: dict = Depends(require_feature("ai_assistant")),
-):
-    """GET convenience interface for Ask DealFinder."""
-    effective_session_id = session_id or conversation_id
-    profile = None
-    if get_user_plan(current_user) == PLAN_ULTRA:
-        profile = _ultra_store.get_profile(current_user.get("user_id"))
-    response = await _ask_service(
-        query=q.strip(), session_id=effective_session_id, buyer_profile=profile
-    )
-    return _attach_ultra_intelligence(response, current_user)
 
 
 @app.get("/api/v1/check", response_model=SearchResponse)
@@ -960,17 +859,25 @@ def get_offers(variant_key: str):
             o = so.offer if hasattr(so, "offer") else so
             avail = o.availability.value if hasattr(o.availability, "value") else str(o.availability)
             p = getattr(o, "final_price", getattr(o, "price", getattr(o, "current_price", 0.0)))
-            flat_offers.append({
+            flat_dict = {
                 "store_id": o.store_id,
                 "store_name": o.store_name,
                 "url": o.url,
                 "affiliate_url": getattr(o, "affiliate_url", None),
+                "price": p,
                 "current_price": p,
+                "final_price": p,
                 "mrp": o.mrp,
                 "availability": avail,
                 "seller_name": o.seller_name,
                 "seller_rating": o.seller_rating,
-            })
+                "deal_score": getattr(so, "deal_score", None),
+                "verdict": getattr(so, "verdict", None),
+                "extraction_method": getattr(o, "extraction_method", "fallback_text"),
+            }
+            # Provide nested offer copy for backward compatibility
+            flat_dict["offer"] = dict(flat_dict)
+            flat_offers.append(flat_dict)
         return {"variant_key": variant_key, "offers": flat_offers}
     prod = db.get_product_by_id(variant_key) or db.get_product_by_variant_key(variant_key)
     if prod:
@@ -982,17 +889,22 @@ def get_offers(variant_key: str):
             if hasattr(avail, "value"):
                 avail = avail.value
             p = d.get("current_price") if d.get("current_price") is not None else d.get("price", 0.0)
-            flat_offers.append({
+            flat_dict = {
                 "store_id": d.get("store_id"),
                 "store_name": d.get("store_name"),
                 "url": d.get("url"),
                 "affiliate_url": d.get("affiliate_url"),
+                "price": p,
                 "current_price": p,
+                "final_price": p,
                 "mrp": d.get("mrp"),
                 "availability": avail,
                 "seller_name": d.get("seller_name"),
                 "seller_rating": d.get("seller_rating"),
-            })
+                "extraction_method": d.get("extraction_method", "fallback_text"),
+            }
+            flat_dict["offer"] = dict(flat_dict)
+            flat_offers.append(flat_dict)
         return {"variant_key": variant_key, "offers": flat_offers}
     raise HTTPException(status_code=404, detail="Unknown variant_key, or it wasn't part of a recent search.")
 
@@ -1372,7 +1284,8 @@ def delete_price_alert(
 @app.get("/api/v1/source-health", response_model=List[SourceHealthDetail])
 def get_source_health_public():
     """Return persistent scraper health status for all retailers."""
-    rows = db.get_source_health_all()
+    from .services import circuit_breaker
+    rows = circuit_breaker.get_all_health()
     return [SourceHealthDetail.model_validate(r) for r in rows]
 
 
@@ -1387,7 +1300,8 @@ def admin_dashboard():
 
 @app.get("/api/v1/admin/source-health", dependencies=[Depends(require_admin_key)])
 async def source_health_all():
-    rows = db.get_source_health_all()
+    from .services import circuit_breaker
+    rows = circuit_breaker.get_all_health()
     return {"sources": [dict(r) for r in rows]}
 
 
@@ -1469,57 +1383,6 @@ def health():
     return {"status": "ok", "live_scrapers": True}
 
 
-@app.get("/api/v1/health/ai-providers")
-async def ai_provider_health():
-    """
-    Returns health status of AI providers, including the self-hosted Qwen3-8B.
-    Uses a short cached probe – does NOT continuously poll the GPU server.
-    Timeout per probe is 8 seconds to avoid blocking the health endpoint.
-    """
-    import asyncio as _asyncio
-    from .ai.providers.self_hosted_qwen_provider import check_qwen_health
-    from .ai.health import circuit_registry
-
-    # Run Qwen health check with a conservative timeout
-    try:
-        qwen_status = await _asyncio.wait_for(
-            check_qwen_health(timeout_seconds=8.0),
-            timeout=10.0,
-        )
-    except _asyncio.TimeoutError:
-        qwen_status = {
-            "provider": "self_hosted_qwen",
-            "status": "unavailable",
-            "detail": "Health probe timed out at the backend level.",
-            "latency_ms": 0,
-        }
-    except Exception as exc:
-        qwen_status = {
-            "provider": "self_hosted_qwen",
-            "status": "unavailable",
-            "detail": f"Health probe error: {type(exc).__name__}",
-            "latency_ms": 0,
-        }
-
-    # Cloud provider circuit-breaker states (no network calls needed)
-    circuit_states = circuit_registry.get_all_status()
-
-    return {
-        "status": "ok",
-        "primary_provider": {
-            "name": "self_hosted_qwen",
-            "role": "PRIMARY",
-            **qwen_status,
-        },
-        "fallback_providers": {
-            "nvidia": {"role": "FALLBACK", "status": circuit_states.get("nvidia", "available")},
-            "groq": {"role": "FALLBACK", "status": circuit_states.get("groq", "available")},
-            "openrouter": {"role": "FALLBACK", "status": circuit_states.get("openrouter", "available")},
-            "opencode": {"role": "FALLBACK", "status": circuit_states.get("opencode", "available")},
-        },
-        "self_hosted_qwen": qwen_status,
-        "cloud_provider_circuits": circuit_states,
-    }
 
 
 _frontend_dir = Path(__file__).resolve().parent.parent.parent / "frontend"

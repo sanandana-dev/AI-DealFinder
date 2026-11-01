@@ -135,6 +135,8 @@ async def run_search(
     use_cache: bool = True,
     intent: Optional[ParsedIntent] = None,
 ) -> SearchResponse:
+    import time
+    overall_t0 = time.perf_counter()
     if intent is None:
         intent = parse_query(query)
 
@@ -213,28 +215,59 @@ async def run_search(
                 res = await asyncio.wait_for(a.search(search_term), timeout=scraper_timeout)
                 elapsed = int((time.perf_counter() - t0) * 1000.0)
                 ok = res.status in (StoreStatus.SUCCESS, StoreStatus.NO_RESULTS)
-                circuit_breaker.record_adapter_result(a.store_id, ok, latency_ms=elapsed)
+                circuit_breaker.record_adapter_result(
+                    a.store_id,
+                    ok,
+                    latency_ms=elapsed,
+                    error_message=res.error_message if not ok else None,
+                )
                 print(f"[PERF] {store_display}: {elapsed} ms", flush=True)
-                logger.info("[PERF] %s: %d ms", store_display, elapsed)
+                logger.info(
+                    "[SEARCH_PROVIDER] query='%s' provider='%s' status='%s' time_ms=%d items=%d cb_state='%s' failure_reason='%s'",
+                    search_term,
+                    store_display,
+                    res.status.value,
+                    elapsed,
+                    len(res.offers),
+                    circuit_breaker.get_circuit_state(a.store_id),
+                    res.error_message or "none",
+                )
                 return res, elapsed
             except asyncio.TimeoutError:
                 elapsed = int((time.perf_counter() - t0) * 1000.0)
-                circuit_breaker.record_adapter_result(a.store_id, False, latency_ms=elapsed)
+                timeout_msg = f"Timed out after {scraper_timeout:.1f}s"
+                circuit_breaker.record_adapter_result(a.store_id, False, latency_ms=elapsed, error_message=timeout_msg)
                 print(f"[SEARCH] {store_display} timeout — continuing", flush=True)
                 print(f"[PERF] {store_display}: {elapsed} ms", flush=True)
-                logger.warning("[SEARCH] %s timeout — continuing", store_display)
-                logger.warning("[SCRAPER] %s timed out after %.1fs for query '%s' — isolated", a.store_name, scraper_timeout, query)
-                return ScrapeResult(store_id=a.store_id, store_name=a.store_name, status=StoreStatus.TIMEOUT, offers=[]), elapsed
+                logger.warning("[SCRAPER] %s timed out after %.1fs for query '%s' — isolated", store_display, scraper_timeout, query)
+                logger.warning(
+                    "[SEARCH_PROVIDER] query='%s' provider='%s' status='TIMEOUT' time_ms=%d items=0 cb_state='%s' failure_reason='%s'",
+                    search_term,
+                    store_display,
+                    elapsed,
+                    circuit_breaker.get_circuit_state(a.store_id),
+                    timeout_msg,
+                )
+                return ScrapeResult(store_id=a.store_id, store_name=a.store_name, status=StoreStatus.TIMEOUT, error_message=timeout_msg, offers=[]), elapsed
             except asyncio.CancelledError:
                 raise
             except Exception as exc:
                 elapsed = int((time.perf_counter() - t0) * 1000.0)
-                circuit_breaker.record_adapter_result(a.store_id, False, latency_ms=elapsed)
+                err_msg = str(exc)
+                circuit_breaker.record_adapter_result(a.store_id, False, latency_ms=elapsed, error_message=err_msg)
                 print(f"[PERF] {store_display}: {elapsed} ms", flush=True)
-                logger.warning("[SCRAPER] %s failed for query '%s': %s — isolated", a.store_name, query, exc)
-                err_str = str(exc).lower()
+                err_str = err_msg.lower()
                 status = StoreStatus.RATE_LIMITED if ("429" in err_str or "rate" in err_str) else StoreStatus.PARSER_ERROR
-                return ScrapeResult(store_id=a.store_id, store_name=a.store_name, status=status, error_message=str(exc), offers=[]), elapsed
+                logger.warning(
+                    "[SEARCH_PROVIDER] query='%s' provider='%s' status='%s' time_ms=%d items=0 cb_state='%s' failure_reason='%s'",
+                    search_term,
+                    store_display,
+                    status.value,
+                    elapsed,
+                    circuit_breaker.get_circuit_state(a.store_id),
+                    err_msg,
+                )
+                return ScrapeResult(store_id=a.store_id, store_name=a.store_name, status=status, error_message=err_msg, offers=[]), elapsed
 
     tasks = [asyncio.create_task(_safe_adapter_search(a)) for a in active_adapters]
     try:
@@ -280,7 +313,7 @@ async def run_search(
     sources_checked = len(adapters)
     sources_successful = sum(1 for r in scrape_results if r.status in (StoreStatus.SUCCESS, StoreStatus.NO_RESULTS))
     source_errors = [
-        f"{STORE_NAMES.get(r.store_id, r.store_id)}: " + (
+        f"{STORE_NAMES.get(r.store_id, getattr(r, 'store_name', r.store_id))}: " + (
             "temporarily blocked" if r.status == StoreStatus.BLOCKED
             else "captcha challenge" if r.status == StoreStatus.CAPTCHA
             else "rate limited" if r.status == StoreStatus.RATE_LIMITED
@@ -535,12 +568,28 @@ async def run_search(
     best_price_overall = min(all_prices) if all_prices else None
     all_stores = {so.store_id for p in unified_products for so in p.all_store_offers}
 
-    status_str = "success" if variant_results else ("partial" if sources_successful > 0 else "no_results")
+    if sources_checked > 0 and sources_successful == 0:
+        status_str = "all_failed"
+    elif variant_results:
+        status_str = "partial" if sources_successful < sources_checked else "success"
+    else:
+        status_str = "partial" if (sources_successful < sources_checked and sources_successful > 0) else "no_results"
+
+    total_search_ms = int((time.perf_counter() - overall_t0) * 1000.0)
+    logger.info(
+        "[SEARCH_SUMMARY] query='%s' duration_ms=%d status='%s' total_matches=%d stores_checked=%d stores_successful=%d",
+        query,
+        total_search_ms,
+        status_str,
+        len(variant_results),
+        sources_checked,
+        sources_successful,
+    )
 
     response = SearchResponse(
         query=query,
         status=status_str,
-        search_time_ms=0,
+        search_time_ms=total_search_ms,
         stores_compared=len(all_stores) if all_stores else sources_successful,
         best_price=best_price_overall,
         products=unified_products,
@@ -716,12 +765,63 @@ def _prepare_batch_persistence_data(
     return all_observations, products_data, offers_data
 
 
+PARSER_TO_MATRIX_CATEGORY: Dict[str, str] = {
+    "laptop": "laptops",
+    "laptops": "laptops",
+    "notebook": "laptops",
+    "gaming_laptop": "laptops",
+    "gaming laptop": "laptops",
+    "mobile": "smartphones",
+    "mobiles": "smartphones",
+    "smartphone": "smartphones",
+    "smartphones": "smartphones",
+    "phone": "smartphones",
+    "smartphones/mobile phones": "smartphones",
+    "mobile phone": "smartphones",
+    "mobile phones": "smartphones",
+    "computer": "computers",
+    "computers": "computers",
+    "desktop": "computers",
+    "desktops": "computers",
+    "tv": "tvs",
+    "tvs": "tvs",
+    "television": "tvs",
+    "audio": "audio",
+    "headphone": "audio",
+    "headphones": "audio",
+    "earbuds": "audio",
+    "wireless earbuds": "audio",
+    "camera": "cameras",
+    "cameras": "cameras",
+    "home_appliances": "home_appliances",
+    "appliances": "home_appliances",
+    "kitchen": "kitchen",
+    "furniture": "furniture",
+    "clothing": "fashion",
+    "fashion": "fashion",
+    "apparel": "fashion",
+    "boys shirts": "fashion",
+    "boys clothing/shirts": "fashion",
+    "footwear": "footwear",
+    "shoes": "footwear",
+    "sneakers": "footwear",
+    "beauty": "beauty",
+    "pc_components": "pc_components",
+    "components": "pc_components",
+}
+
+
 def _apply_intent_filters(offers: List[NormalizedOffer], intent: ParsedIntent) -> List[NormalizedOffer]:
     """Hard filters from the parsed query. Deliberately conservative: only
     filter on a field when we're confident we extracted it correctly, and
-    only drop an offer when it CLEARLY violates a stated constraint."""
+    only drop an offer when it CLEARLY violates a stated constraint.
+    Unknown or ambiguous fields (NOT_VERIFIED) stay in the pool."""
     import re
-    from .taxonomy import is_accessory, DEVICE_PRODUCT_TYPES
+    from .taxonomy import is_accessory, DEVICE_PRODUCT_TYPES, _LAPTOP_NEGATIVE_RE, _PHONE_NEGATIVE_RE, classify_product_type
+
+    # Canonical category slug mapping (parser -> category_matrix)
+    cat_query = (intent.category or intent.requested_product_type or "").lower().strip()
+    canonical_cat = PARSER_TO_MATRIX_CATEGORY.get(cat_query, cat_query)
 
     out = []
     for o in offers:
@@ -735,11 +835,8 @@ def _apply_intent_filters(offers: List[NormalizedOffer], intent: ParsedIntent) -
 
         lowered_title = o.source_title.lower()
 
-        # Hard eligibility gate: Product type & accessories & Canonical Category
-        from .taxonomy import is_accessory, DEVICE_PRODUCT_TYPES, _LAPTOP_NEGATIVE_RE, _PHONE_NEGATIVE_RE, classify_product_type
-
-        # Canonical category guard for laptops:
-        if intent.category in ("laptops", "laptop") or intent.requested_product_type == "laptop":
+        # Hard eligibility gate: Canonical Category & Product type & Accessories
+        if canonical_cat == "laptops":
             if not intent.accessory_allowed:
                 # 1. Negative category check on title (bags, sleeves, stands, mice, etc.)
                 if _LAPTOP_NEGATIVE_RE.search(lowered_title):
@@ -751,7 +848,18 @@ def _apply_intent_filters(offers: List[NormalizedOffer], intent: ParsedIntent) -
                 offer_pt = getattr(o.specs, "product_type", None)
                 if not offer_pt:
                     offer_pt = classify_product_type(o.source_title, price=o.final_price)
-                if offer_pt != "laptop":
+                if offer_pt and offer_pt != "laptop":
+                    continue
+        elif canonical_cat == "smartphones":
+            if not intent.accessory_allowed:
+                if re.search(r"\b(back\s*cover|mobile\s*case|phone\s*case|screen\s*protector|tempered\s*glass|charging\s*cable|watch\s*strap)\b", lowered_title):
+                    continue
+                if re.search(r"\b(smartwatch|smart\s*watch|fitness\s*band)\b", lowered_title):
+                    continue
+                offer_pt = getattr(o.specs, "product_type", None)
+                if not offer_pt:
+                    offer_pt = classify_product_type(o.source_title, price=o.final_price)
+                if offer_pt and offer_pt in DEVICE_PRODUCT_TYPES and offer_pt not in ("smartphone", "mobile phone"):
                     continue
 
         if intent.requested_product_type:
@@ -770,14 +878,6 @@ def _apply_intent_filters(offers: List[NormalizedOffer], intent: ParsedIntent) -
                     if offer_pt in DEVICE_PRODUCT_TYPES:
                         continue  # Exclude device when accessory was explicitly requested
                     if not is_accessory(offer_pt) and offer_pt != "other_accessory":
-                        continue
-            else:
-                # If offer has no explicit product_type, check title for accessory masquerading
-                if intent.requested_product_type in DEVICE_PRODUCT_TYPES and not intent.accessory_allowed:
-                    if re.search(r"\b(back\s*cover|mobile\s*case|phone\s*case|screen\s*protector|tempered\s*glass|charging\s*cable|watch\s*strap)\b", lowered_title):
-                        continue
-                if intent.requested_product_type in ("mobile phone", "smartphone"):
-                    if re.search(r"\b(smartwatch|smart\s*watch|fitness\s*band)\b", lowered_title):
                         continue
 
         # Gender filtering: Drop ONLY when there is an explicit opposite gender conflict
@@ -832,6 +932,9 @@ def _apply_intent_filters(offers: List[NormalizedOffer], intent: ParsedIntent) -
         storage_val = getattr(o.specs, "storage", None)
         if storage_val:
             spec_map["storage"] = storage_val
+        storage_type_val = getattr(o.specs, "storage_type", None)
+        if storage_type_val:
+            spec_map["storage_type"] = storage_type_val
         for field_name in ("gpu", "screen_size", "cpu", "os"):
             field_val = getattr(o.specs, field_name, None)
             if field_val:
@@ -843,6 +946,10 @@ def _apply_intent_filters(offers: List[NormalizedOffer], intent: ParsedIntent) -
             storage_min_gb=intent.storage_min_gb,
             storage_type=intent.storage_type,
         )
+        for req in (getattr(intent, "requirements", []) or []):
+            if req.field not in reqdict and req.mandatory:
+                reqdict[req.field] = req.value_canonical
+
         evaluation = evaluate_product_requirements(
             reqdict,
             product_specs=spec_map,

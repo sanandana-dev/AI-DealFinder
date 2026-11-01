@@ -66,25 +66,33 @@ def _find_card_root(anchor):
 
 def _extract_title(anchor, card) -> Optional[str]:
     """Try multiple strategies to get a product title from a Flipkart card."""
-    # 1. anchor title attr
-    t = anchor.get("title")
-    if t and len(t) > 5:
-        return t.strip()
-    # 2. anchor text
-    t = anchor.get_text(strip=True)
-    if t and len(t) > 5:
-        return t
-    # 3. img alt in card
-    img = card.select_one("img")
-    if img:
+    # 1. Dedicated title element inside card if present
+    for sel in ("div.KzDlHZ", "div._4rR01T", "div.tUxRFH", "a.wjcEIp", "div[class*='title']"):
+        el = card.select_one(sel)
+        if el:
+            txt = el.get_text(strip=True)
+            if txt and len(txt) > 5 and "compare" not in txt.lower():
+                return txt
+
+    # 2. img alt in card (Flipkart consistently provides the clean product title in img alt)
+    for img in card.select("img"):
         t = img.get("alt") or ""
-        if t and len(t) > 5:
-            return t.strip()
-    # 4. first non-price, non-discount text node in card (heuristic)
-    for el in card.find_all(text=True):
-        txt = el.strip()
-        if len(txt) > 15 and not txt.startswith("₹") and "%" not in txt:
-            return txt
+        t_clean = t.strip()
+        if len(t_clean) > 5 and not any(k in t_clean.lower() for k in ("logo", "flipkart", "assured", "badge")):
+            return t_clean
+
+    # 3. anchor title attr
+    t = anchor.get("title")
+    if t and len(t) > 5 and "compare" not in t.lower():
+        return t.strip()
+
+    # 4. Clean anchor text
+    raw_text = anchor.get_text(" ", strip=True)
+    cleaned = re.sub(r"^(?:currently unavailable\s*)?(?:add to compare\s*)?", "", raw_text, flags=re.I).strip()
+    cleaned = re.split(r"\d+\.?\d*\s*\d*[\d,]*\s*ratings?|\d+\s*reviews?|₹", cleaned, flags=re.I)[0].strip()
+    if len(cleaned) > 5:
+        return cleaned
+
     return None
 
 

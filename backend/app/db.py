@@ -14,6 +14,7 @@ import sqlite3
 import threading
 import time
 import uuid
+from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import List, Optional
@@ -502,6 +503,25 @@ def get_conn() -> sqlite3.Connection:
     return conn
 
 
+@contextmanager
+def transaction():
+    """Public transaction context manager with lock and error rollback."""
+    with _lock:
+        conn = get_conn()
+        try:
+            conn.execute("BEGIN IMMEDIATE;")
+            yield conn
+            conn.commit()
+        except Exception:
+            try:
+                conn.rollback()
+            except Exception:
+                pass
+            raise
+        finally:
+            conn.close()
+
+
 def _is_lock_error(exc: Exception) -> bool:
     msg = str(exc).lower()
     return isinstance(exc, sqlite3.OperationalError) and ("locked" in msg or "busy" in msg)
@@ -855,6 +875,8 @@ def _init_db_once() -> None:
                 ("health_status", "TEXT DEFAULT 'UNKNOWN'"),
                 ("last_successful_scan", "TEXT"),
                 ("last_failed_scan", "TEXT"),
+                ("pause_reason", "TEXT"),
+                ("last_error", "TEXT"),
             ]
             for col_name, col_type in sh_columns_to_add:
                 if col_name not in existing_sh_cols:
@@ -2544,7 +2566,7 @@ def is_store_paused(store_id: str) -> bool:
     return bool(health["is_paused"])
 
 
-def pause_store(store_id: str, pause_until: str) -> None:
+def pause_store(store_id: str, pause_until: str, reason: Optional[str] = None) -> None:
     with _lock:
         conn = get_conn()
         try:
@@ -2552,10 +2574,12 @@ def pause_store(store_id: str, pause_until: str) -> None:
                 """
                 UPDATE source_health SET
                     is_paused = 1,
-                    pause_until = ?
+                    pause_until = ?,
+                    pause_reason = ?,
+                    last_error = COALESCE(?, last_error)
                 WHERE store_id = ?
                 """,
-                (pause_until, store_id),
+                (pause_until, reason, reason, store_id),
             )
             conn.commit()
         finally:
@@ -2571,7 +2595,8 @@ def reset_circuit_breaker(store_id: str) -> None:
                 UPDATE source_health SET
                     consecutive_failures = 0,
                     is_paused = 0,
-                    pause_until = NULL
+                    pause_until = NULL,
+                    pause_reason = NULL
                 WHERE store_id = ?
                 """,
                 (store_id,),
@@ -3057,6 +3082,18 @@ def format_deal_row(deal: Union[sqlite3.Row, Dict[str, Any]]) -> Dict[str, Any]:
         "requiredDaysThreshold": 14,
         "distinctStores": 3 if d.get("cross_store_score") else 1,
     }
+
+    # Clean and normalize image_url (preserve legitimate retailer URL, upgrade http to https, reject empty)
+    raw_img = d.get("image_url")
+    if raw_img and isinstance(raw_img, str):
+        cleaned_img = raw_img.strip().replace('\\"', '').replace('\\/', '/').strip('"\'')
+        if cleaned_img.startswith("//"):
+            cleaned_img = "https:" + cleaned_img
+        elif cleaned_img.startswith("http://"):
+            cleaned_img = "https://" + cleaned_img[7:]
+        d["image_url"] = cleaned_img if cleaned_img else None
+    else:
+        d["image_url"] = None
 
     d.update({
         "dealScore": deal_score_val,

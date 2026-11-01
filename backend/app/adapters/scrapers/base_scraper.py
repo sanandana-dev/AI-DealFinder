@@ -164,7 +164,6 @@ def honest_headers(referer: Optional[str] = None) -> dict:
         "User-Agent": ua,
         "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8",
         "Accept-Language": "en-US,en;q=0.9,en-IN;q=0.8",
-        "Accept-Encoding": "gzip, deflate, br",
         "Connection": "keep-alive",
         "Upgrade-Insecure-Requests": "1",
         "DNT": "1",
@@ -240,6 +239,32 @@ async def _fetch_single_attempt(
     async with _GLOBAL_SEMAPHORE:
         host_sem = await _acquire_host_rate_limit(hostname)
         try:
+            if _CURL_CFFI_AVAILABLE:
+                try:
+                    curl_headers = dict(headers)
+                    curl_headers.pop("Accept-Encoding", None)
+                    ua = curl_headers.get("User-Agent", "")
+                    if "dealfinder" in ua.lower() or "bot" in ua.lower():
+                        curl_headers.pop("User-Agent", None)
+                    async with CurlSession(impersonate="chrome120") as session:
+                        resp = await session.get(
+                            url,
+                            params=params,
+                            headers=curl_headers,
+                            timeout=timeout,
+                            allow_redirects=True,
+                            max_redirects=3,
+                        )
+                        return resp.text, resp.status_code
+                except asyncio.CancelledError:
+                    raise
+                except Exception as exc:
+                    err_str = str(exc).lower()
+                    if "timeout" in err_str:
+                        logger.warning("Timeout reached fetching %s via curl_cffi: %s", url, exc)
+                        return None, 408
+                    logger.debug("curl_cffi fetch error for %s, trying httpx fallback: %s", url, exc)
+
             current_url = url
             current_params = params
             redirect_hops = 0
@@ -387,6 +412,26 @@ async def fetch_html_ex(
             fetched_at=fetch_time,
             from_cache=False,
             store_status=StoreStatus.SUCCESS,
+        )
+
+    if status == 429:
+        return FetchResult(
+            html=html,
+            status=status,
+            fetched_at=fetch_time,
+            from_cache=False,
+            store_status=StoreStatus.RATE_LIMITED,
+            error_message="HTTP 429: Rate limited by store",
+        )
+
+    if status in (401, 403, 503):
+        return FetchResult(
+            html=html,
+            status=status,
+            fetched_at=fetch_time,
+            from_cache=False,
+            store_status=StoreStatus.BLOCKED,
+            error_message=f"HTTP {status}: Access restricted or blocked by store",
         )
 
     return FetchResult(

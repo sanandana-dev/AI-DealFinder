@@ -22,6 +22,20 @@ logger = logging.getLogger("dealfinder.adapters.myntra")
 BASE_URL = "https://www.myntra.com"
 
 
+def _normalize_image_url(url: Optional[str]) -> Optional[str]:
+    """Normalize extracted image URL, upgrading http:// to https:// and resolving protocol-relative URLs."""
+    if not url or not isinstance(url, str):
+        return None
+    url = url.strip().replace('\\"', '').replace('\\/', '/').strip('"\'')
+    if not url:
+        return None
+    if url.startswith("//"):
+        return "https:" + url
+    if url.startswith("http://"):
+        return "https://" + url[7:]
+    return url
+
+
 def parse_myntra_search_html(html: str, max_results: int = 10) -> List[RawOffer]:
     soup = BeautifulSoup(html, "lxml")
     offers: List[RawOffer] = []
@@ -49,7 +63,7 @@ def parse_myntra_search_html(html: str, max_results: int = 10) -> List[RawOffer]
                     continue
 
                 full_url = urljoin(BASE_URL, landing_page)
-                img = p.get("searchImage") or p.get("image")
+                img = _normalize_image_url(p.get("searchImage") or p.get("image"))
 
                 offers.append(
                     RawOffer(
@@ -62,7 +76,7 @@ def parse_myntra_search_html(html: str, max_results: int = 10) -> List[RawOffer]
                         mrp=mrp if (mrp and mrp > price) else None,
                         currency="INR",
                         availability=Availability.IN_STOCK,
-                        image_url=img if isinstance(img, str) else None,
+                        image_url=img,
                         extraction_method=ExtractionMethod.STRUCTURED_DATA,
                     )
                 )
@@ -109,9 +123,10 @@ def parse_myntra_search_html(html: str, max_results: int = 10) -> List[RawOffer]
                     continue
 
                 product_url = urljoin(BASE_URL, url)
-                image_url = prod.get("image")
-                if isinstance(image_url, list) and image_url:
-                    image_url = image_url[0]
+                raw_img = prod.get("image")
+                if isinstance(raw_img, list) and raw_img:
+                    raw_img = raw_img[0]
+                image_url = _normalize_image_url(raw_img) if isinstance(raw_img, str) else None
 
                 offers.append(
                     RawOffer(
@@ -124,7 +139,7 @@ def parse_myntra_search_html(html: str, max_results: int = 10) -> List[RawOffer]
                         mrp=None,
                         currency="INR",
                         availability=Availability.IN_STOCK,
-                        image_url=image_url if isinstance(image_url, str) else None,
+                        image_url=image_url,
                         extraction_method=ExtractionMethod.STRUCTURED_DATA,
                     )
                 )
@@ -166,7 +181,8 @@ def parse_myntra_search_html(html: str, max_results: int = 10) -> List[RawOffer]
             mrp = parse_price(mrp_el.get_text()) if mrp_el else None
 
             img_el = card.select_one("img.img-responsive, img")
-            img_url = img_el.get("src") or img_el.get("data-src") if img_el else None
+            raw_img_src = img_el.get("src") or img_el.get("data-src") if img_el else None
+            img_url = _normalize_image_url(raw_img_src)
 
             offers.append(
                 RawOffer(

@@ -235,6 +235,64 @@
       </div>`;
   }
 
+  function renderSavingsAdvisorBlock(savings) {
+    if (!savings) return '';
+    const guaranteed = (savings.guaranteed_savings || []).map(s => `
+      <div class="ultra-spec-row ultra-savings-row" style="background:rgba(34,197,94,0.06);border-radius:6px;padding:8px;margin-bottom:6px;">
+        <div>
+          <span class="ultra-chip ultra-chip-green" style="font-size:10px;margin-bottom:4px;display:inline-block;">UPFRONT GUARANTEED</span>
+          <div style="font-weight:600;">${esc(s.action)}</div>
+          <div class="ultra-muted" style="font-size:11px;">${esc(s.retailer)} · ${esc(s.eligibility_conditions || '')}</div>
+        </div>
+        <div style="text-align:right;">
+          <div class="ultra-green" style="font-weight:700;font-size:14px;">−${inr(s.amount)}</div>
+          ${s.last_checked_time ? `<div class="ultra-muted" style="font-size:10px;">checked ${esc(String(s.last_checked_time).slice(0, 10))}</div>` : ''}
+        </div>
+      </div>`).join('');
+
+    const potential = (savings.potential_savings || []).map(s => `
+      <div class="ultra-spec-row ultra-savings-row" style="background:rgba(168,85,247,0.06);border-radius:6px;padding:8px;margin-bottom:6px;">
+        <div>
+          <span class="ultra-chip ultra-chip-purple" style="font-size:10px;margin-bottom:4px;display:inline-block;background:rgba(168,85,247,0.15);color:#a855f7;">POTENTIAL BENEFIT</span>
+          <div style="font-weight:600;">${esc(s.action)}</div>
+          <div class="ultra-muted" style="font-size:11px;">${esc(s.retailer)} · ${esc(s.eligibility_conditions || '')}</div>
+        </div>
+        <div style="text-align:right;">
+          <div style="font-weight:700;font-size:14px;color:#a855f7;">+${inr(s.amount)}</div>
+          ${s.last_checked_time ? `<div class="ultra-muted" style="font-size:10px;">checked ${esc(String(s.last_checked_time).slice(0, 10))}</div>` : ''}
+        </div>
+      </div>`).join('');
+
+    const sources = (savings.checked_sources || []).map(esc).join(', ');
+    const hasItems = (savings.guaranteed_savings && savings.guaranteed_savings.length > 0) || (savings.potential_savings && savings.potential_savings.length > 0);
+
+    return `
+      <div class="ultra-block" id="ultra-savings-advisor-block">
+        <div class="ultra-block-head">
+          <span>💡 How Can I Pay Less?</span>
+          ${statusChip(savings.status || (hasItems ? 'VERIFIED' : 'DATA_UNAVAILABLE'))}
+        </div>
+        <div class="ultra-cost-grid" style="margin-bottom:10px;">
+          <div class="ultra-cost-cell">
+            <div class="ultra-cost-label">Guaranteed Upfront Savings</div>
+            <div class="ultra-cost-value ultra-green">${inr(savings.total_guaranteed_savings)}</div>
+            <div class="ultra-muted">Instant price / coupon / card drop</div>
+          </div>
+          <div class="ultra-cost-cell">
+            <div class="ultra-cost-label">Potential Future Rewards</div>
+            <div class="ultra-cost-value" style="color:#a855f7;">${inr(savings.total_potential_savings)}</div>
+            <div class="ultra-muted">Post-purchase cashback / points</div>
+          </div>
+        </div>
+        <div class="ultra-savings-list">
+          ${guaranteed}
+          ${potential}
+          ${!hasItems ? `<div class="ultra-muted" style="padding:6px 0;">${esc(savings.message || 'No verified savings opportunity was found in the sources checked.')}</div>` : ''}
+        </div>
+        ${sources ? `<div class="ultra-muted" style="margin-top:6px;font-size:11px;">Checked verified sources: ${sources}</div>` : ''}
+      </div>`;
+  }
+
   function renderAlternativesBlock(alts) {
     if (!alts) return '';
     const list = (alts.alternatives || []).map(a => `
@@ -364,6 +422,7 @@
         ${renderEligibilityBlock(intel.eligibility_flags)}
         ${renderVerificationBlock(cfg, product)}
         ${renderCostBlock(intel.cost_intelligence)}
+        ${renderSavingsAdvisorBlock(intel.savings_intel || intel.how_can_i_pay_less)}
         ${renderPolicyBlock(intel.policy_guard)}
         ${renderAlternativesBlock(intel.alternative_finder)}
         ${renderNegotiationBlock(intel.negotiation_intel)}
@@ -466,15 +525,29 @@
     return resp.json();
   }
 
+  async function fetchSavingsAdvice(productId, offerId) {
+    if (!hasUltra()) return null;
+    const token = authToken();
+    if (!token) return null;
+    const params = offerId ? `?offer_id=${encodeURIComponent(offerId)}` : '';
+    try {
+      const resp = await fetch(`${getApiBase()}/ultra/savings/${encodeURIComponent(productId)}${params}`, {
+        headers: { 'Authorization': `Bearer ${token}` }
+      });
+      if (resp.ok) return await resp.json();
+    } catch (_) {}
+    return null;
+  }
+
   // Exposed API
   const UltraIntelligence = {
     esc, inr, getPlan, hasUltra, authToken,
     lockCard, promptUpgrade,
     renderIntelligence, renderAskTurn, renderVerificationBlock,
-    renderCostBlock, renderPolicyBlock, renderNegotiationBlock,
+    renderCostBlock, renderSavingsAdvisorBlock, renderPolicyBlock, renderNegotiationBlock,
     renderAlternativesBlock, renderEligibilityBlock, renderRecommendations,
     renderProfileBlock, renderCartOptimizerBlock,
-    openProductPanel, optimizeCart, closeModal,
+    openProductPanel, optimizeCart, fetchSavingsAdvice, closeModal,
   };
 
   if (typeof window !== 'undefined') {

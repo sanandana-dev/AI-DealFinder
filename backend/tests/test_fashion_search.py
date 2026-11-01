@@ -21,6 +21,7 @@ import asyncio
 from datetime import datetime, timezone
 from typing import List, Optional
 import pytest
+from app.query_parser import extract_requirements
 
 from app.models import (
     Availability,
@@ -44,7 +45,6 @@ from app.taxonomy import ProductType
 from app.search.router import SearchRouter
 from app.search.strategies.fashion import FashionStrategy
 from app.adapters.base import BaseStoreAdapter
-from app.services.ask_dealfinder.extractor import extract_requirements
 
 
 def _make_raw_offer(
@@ -464,8 +464,8 @@ class TestSearchRouterStagedExecution:
 class TestAskDealfinderFashionExtractor:
     def test_extract_requirements_fashion(self):
         req = extract_requirements("men's oversized black t-shirt under ₹800")
-        assert req.category == "Fashion"
-        assert req.product_type == "t_shirt"
+        assert str(req.category).lower() == "fashion"
+        assert req.product_type in ("t_shirt", "t-shirt")
         assert req.gender == "men"
         assert req.fit == "oversized"
         assert req.color == "black"

@@ -29,8 +29,17 @@ ALLOWED_RETAILER_DOMAINS: Set[str] = {
     "www.reliancedigital.in",
     "tatacliq.com",
     "www.tatacliq.com",
+    "searchbff.tatacliq.com",
     "snapdeal.com",
     "www.snapdeal.com",
+    "myntra.com",
+    "www.myntra.com",
+    "ajio.com",
+    "www.ajio.com",
+    "assets.ajio.com",
+    "meesho.com",
+    "www.meesho.com",
+    "images.meesho.com",
     "desidime.com",
     "www.desidime.com",
     "cdn0.desidime.com",
@@ -45,11 +54,26 @@ ALLOWED_RETAILER_DOMAINS: Set[str] = {
     "tatadigital.com",
 }
 
+_NAT64_PREFIX = ipaddress.IPv6Network("64:ff9b::/96")
+
 
 def is_ip_private_or_reserved(ip_str: str) -> bool:
-    """Check if an IP string is private, loopback, link-local, reserved, or multicast."""
+    """Check if an IP string is private, loopback, link-local, reserved, or multicast.
+    Correctly unwraps RFC 6052 NAT64 (64:ff9b::/96) translated IPv4 addresses.
+    """
     try:
         ip = ipaddress.ip_address(ip_str)
+        # Unwrap RFC 6052 NAT64 translated IPv4 address
+        if isinstance(ip, ipaddress.IPv6Address) and ip in _NAT64_PREFIX:
+            embedded_ipv4 = ipaddress.IPv4Address(ip.packed[-4:])
+            return (
+                embedded_ipv4.is_private
+                or embedded_ipv4.is_loopback
+                or embedded_ipv4.is_link_local
+                or embedded_ipv4.is_reserved
+                or embedded_ipv4.is_multicast
+                or embedded_ipv4.is_unspecified
+            )
         return (
             ip.is_private
             or ip.is_loopback

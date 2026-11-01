@@ -26,6 +26,7 @@ FORBIDDEN = {
 
 ROUTES = [
     ("GET", "/api/ultra/intelligence/product/nope"),
+    ("GET", "/api/ultra/savings/nope"),
     ("POST", "/api/ultra/cart/optimize"),
     ("GET", "/api/ultra/profile"),
     ("PUT", "/api/ultra/profile"),
@@ -177,3 +178,7 @@ def test_ultra_user_reaches_endpoints(seeded_user):
     # product does not exist in catalog -> chosen item may still be packed using
     # listed_price; API must not 500.
     assert resp.status_code == 200, resp.text
+
+    resp = _call("GET", "/api/ultra/savings/nope", headers=headers)
+    assert resp.status_code == 200, resp.text
+    assert resp.json()["status"] == "DATA_UNAVAILABLE"

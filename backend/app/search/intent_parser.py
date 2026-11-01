@@ -313,55 +313,12 @@ def parse_shopping_query_rule_based(raw_query: str) -> ParsedShoppingIntent:
     )
 
 
-async def _parse_with_llm(raw_query: str) -> Optional[ParsedShoppingIntent]:
-    """
-    LLM-assisted query extractor branch.
-    Uses SelfHostedQwen (PRIMARY) -> NVIDIA -> Groq -> OpenRouter -> OpenCode fallback chain.
-    """
-    if os.environ.get("AI_INTENT_EXTRACTION_ENABLED", "false").lower() not in ("true", "1", "yes"):
-        return None
-
-    try:
-        from ..ai.qwen_intent import extract_intent_with_fallback_chain
-        intent = await extract_intent_with_fallback_chain(raw_query)
-        if intent:
-            clean_words = []
-            if intent.get("preferred_brands"):
-                clean_words.extend(intent["preferred_brands"])
-            if intent.get("subcategory"):
-                clean_words.append(intent["subcategory"])
-            elif intent.get("category"):
-                clean_words.append(intent["category"])
-
-            clean_str = " ".join([w for w in clean_words if w]).strip() or raw_query
-            key_specs_str = {k: str(v) for k, v in (intent.get("required_specs") or {}).items()}
-            return ParsedShoppingIntent(
-                clean_query=clean_str,
-                category=intent.get("category"),
-                budget_max=intent.get("budget_max"),
-                budget_min=intent.get("budget_min"),
-                key_specs=key_specs_str,
-                primary_use_case=intent.get("use_cases")[0] if intent.get("use_cases") else None,
-            )
-    except Exception as e:
-        logger.debug("[IntentParser] LLM extraction fallback to rule-based: %s", e)
-
-    return None
-
-
 async def parse_shopping_query(raw_query: str) -> ParsedShoppingIntent:
     """
     Main entry point for shopping query decomposition.
-    Attempts LLM-assisted extraction if configured; falls back reliably
-    and instantly to deterministic regex rules.
+    Deterministic rule-based extraction (0ms latency, 100% reliable).
     """
     if not raw_query or not raw_query.strip():
         return ParsedShoppingIntent(clean_query="")
 
-    # 1. Attempt LLM if enabled & configured
-    llm_result = await _parse_with_llm(raw_query)
-    if llm_result is not None:
-        return llm_result
-
-    # 2. Deterministic rule-based extraction (0ms latency, 100% reliable)
     return parse_shopping_query_rule_based(raw_query)

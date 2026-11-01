@@ -127,7 +127,7 @@ class CromaAdapter(BaseStoreAdapter):
     store_name = "Croma"
 
     async def search(self, query: str, max_results: int = 5) -> ScrapeResult:
-        params = {"q": query}
+        params = {"q": f"{query}:relevance", "text": query}
         html, status = await base_scraper.fetch_html(
             SEARCH_URL,
             cache_prefix="croma_search",

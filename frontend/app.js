@@ -514,7 +514,7 @@ function showDashboardView(targetSectionId = null) {
   }
 }
 
-function showSearchView(query) {
+function showSearchView(query, options = {}) {
   const vCat = document.getElementById("view-category");
   const wasAlreadyInCat = vCat && vCat.style.display === "block";
 
@@ -537,6 +537,13 @@ function showSearchView(query) {
   renderSearchShell(query, isNewQuery);
 
   if (query && query.trim()) {
+    if (!isNewQuery && AppState.categoryDealsCache["search"] && AppState.categoryDealsCache["search"].length > 0 && !options.force && !AppState.isSearching) {
+      renderCategoryDeals(AppState.categoryDealsCache["search"]);
+      return;
+    }
+    if (AppState.isSearching && AppState.currentSearchQuery === normalizedQuery) {
+      return;
+    }
     executeNaturalSearch(query.trim(), { isBackground: !isNewQuery });
   } else {
     const countEl = document.getElementById("category-metric-count");
@@ -719,7 +726,14 @@ function handleHeroSearchSubmit(event) {
     return;
   }
 
-  triggerSearch(val);
+  if (AppState.searchDebounceTimer) {
+    clearTimeout(AppState.searchDebounceTimer);
+    AppState.searchDebounceTimer = null;
+  }
+  AppState.searchDebounceTimer = setTimeout(() => {
+    AppState.searchDebounceTimer = null;
+    triggerSearch(val);
+  }, 250);
 }
 
 function handleCategorySearchSubmit(event) {
@@ -733,7 +747,14 @@ function handleCategorySearchSubmit(event) {
     return;
   }
 
-  triggerSearch(val);
+  if (AppState.searchDebounceTimer) {
+    clearTimeout(AppState.searchDebounceTimer);
+    AppState.searchDebounceTimer = null;
+  }
+  AppState.searchDebounceTimer = setTimeout(() => {
+    AppState.searchDebounceTimer = null;
+    triggerSearch(val);
+  }, 250);
 }
 
 function handleAskPageSearchSubmit(event) {
@@ -3267,6 +3288,15 @@ function cancelActiveSearch(reason = "user_cancelled") {
   console.log(`[SEARCH] Search cancelled (${reason}).`);
 }
 async function triggerSearch(rawQuery) {
+  if (AppState.searchDebounceTimer) {
+    clearTimeout(AppState.searchDebounceTimer);
+    AppState.searchDebounceTimer = null;
+  }
+  const cleanQ = (rawQuery || "").trim().toLowerCase();
+  if (AppState.isSearching && AppState.currentSearchQuery === cleanQ) {
+    console.log(`[SEARCH] Search for '${rawQuery}' is already in progress, skipping duplicate.`);
+    return;
+  }
   const query = (rawQuery || "").trim();
   if (!query) return;
 
@@ -3462,6 +3492,10 @@ async function executeNaturalSearch(query, options = {}) {
   const countEl = document.getElementById("category-metric-count");
   const normalizedQuery = (query || "").trim();
   if (!normalizedQuery) return;
+  if (AppState.isSearching && AppState.currentSearchQuery === normalizedQuery.toLowerCase() && !options.force) {
+    console.log(`[SEARCH] Search for '${normalizedQuery}' is already running, skipping duplicate.`);
+    return;
+  }
 
   // 1. Generation Counter & Life-Cycle Cancellation
   const thisSearchId = ++AppState.activeSearchId;
@@ -3544,6 +3578,24 @@ async function executeNaturalSearch(query, options = {}) {
       renderSearchIntentPills(data.parsed_intent);
     }
 
+    const storeChips = document.getElementById("search-store-chips");
+    if (storeChips) {
+      if (data.source_errors && data.source_errors.length > 0) {
+        storeChips.style.display = "flex";
+        storeChips.innerHTML = data.source_errors
+          .map(err => `<span class="store-chip-tag" style="background: rgba(239, 68, 68, 0.08); color: #dc2626; border: 1px solid rgba(239, 68, 68, 0.2); font-size: 11px; padding: 2px 8px; border-radius: 12px; margin-right: 6px;">⚠️ ${escapeHTML(err)}</span>`)
+          .join("");
+      } else {
+        storeChips.style.display = "none";
+        storeChips.innerHTML = "";
+      }
+    }
+
+    const storesBadge = document.getElementById("category-metric-stores");
+    if (storesBadge && data.stores_compared) {
+      storesBadge.textContent = `${data.stores_compared} store${data.stores_compared > 1 ? "s" : ""} compared`;
+    }
+
     const rawProducts = data.products || data.results || [];
     const normalized = rawProducts.map(normalizeProductToCard);
     AppState.categoryDealsCache["search"] = normalized;
@@ -3554,9 +3606,20 @@ async function executeNaturalSearch(query, options = {}) {
 
     if (container && thisSearchId === AppState.activeSearchId) {
       if (normalized.length === 0) {
-        container.innerHTML = renderEmptyState(
-          `No verified deals found matching "${escapeHTML(normalizedQuery)}". Try searching iPhone 16, gaming laptop, or running shoes.`
-        );
+        if (data.status === "all_failed") {
+          container.innerHTML = `
+            <div class="search-error-state">
+              <div class="search-error-icon">⚠️</div>
+              <p class="search-error-title">Retailer stores are temporarily unavailable.</p>
+              <p class="search-error-desc">${escapeHTML(data.warnings && data.warnings.length ? data.warnings[0] : "All retail stores are currently unreachable or blocked. Please try again in a few moments.")}</p>
+              <button type="button" class="btn-try-again" onclick="executeNaturalSearch('${escapeHTML(normalizedQuery).replace(/'/g, "\\'")}', { force: true })">Try Again</button>
+            </div>
+          `;
+        } else {
+          container.innerHTML = renderEmptyState(
+            `No verified deals found matching "${escapeHTML(normalizedQuery)}". Try searching iPhone 16, gaming laptop, or running shoes.`
+          );
+        }
       } else {
         renderSearchResultsWithPagination(container, normalized);
       }

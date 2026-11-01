@@ -14,7 +14,7 @@ export function escapeHTML(str) {
     .replace(/`/g, "&#96;");
 }
 
-export function safeHref(url) {
+export function safeHttpUrl(url) {
   if (!url || typeof url !== "string") return "#";
   const trimmed = url.trim();
   try {
@@ -25,6 +25,68 @@ export function safeHref(url) {
     return "#";
   } catch (e) {
     return "#";
+  }
+}
+
+export const safeHref = safeHttpUrl;
+
+export function getCategoryIcon(category, title) {
+  const cat = (category || "").toLowerCase();
+  const t = (title || "").toLowerCase();
+  if (cat.includes("laptop") || t.includes("laptop") || t.includes("macbook") || t.includes("thinkpad")) return "💻";
+  if (cat.includes("smartphone") || cat.includes("mobile") || cat.includes("phone") || t.includes("iphone") || t.includes("galaxy") || t.includes("oneplus")) return "📱";
+  if (cat.includes("audio") || cat.includes("headphone") || cat.includes("earphone") || t.includes("earbuds") || t.includes("rockerz") || t.includes("anc") || t.includes("speaker")) return "🎧";
+  if (cat.includes("tv") || t.includes("television") || t.includes("fire tv") || t.includes("smart tv")) return "📺";
+  if (cat.includes("furniture") || t.includes("tv entertainment unit") || t.includes("table") || t.includes("chair") || t.includes("cabinet") || t.includes("wood")) return "🛋️";
+  if (cat.includes("fashion") || cat.includes("clothing") || cat.includes("apparel") || t.includes("shirt") || t.includes("t-shirt") || t.includes("dress") || t.includes("jeans") || t.includes("garment")) return "👕";
+  if (cat.includes("footwear") || cat.includes("shoes") || t.includes("sneaker") || t.includes("shoes")) return "👟";
+  if (cat.includes("kitchen") || cat.includes("home_appliances") || t.includes("mixer") || t.includes("blender") || t.includes("grinder") || t.includes("cooker") || t.includes("washing machine")) return "🍳";
+  if (cat.includes("beauty") || cat.includes("personal_care") || t.includes("lotion") || t.includes("serum") || t.includes("cream")) return "🧴";
+  if (cat.includes("gaming") || t.includes("playstation") || t.includes("xbox") || t.includes("nintendo") || t.includes("controller")) return "🎮";
+  if (cat.includes("accessories") || t.includes("sleeve") || t.includes("cover") || t.includes("case") || t.includes("bag")) return "🎒";
+  return "📦";
+}
+
+export function createPlaceholderSvgUri(category = "", title = "") {
+  const icon = getCategoryIcon(category, title);
+  const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="300" height="300" viewBox="0 0 300 300" fill="none">
+    <rect width="300" height="300" fill="#f8fafc" rx="8"/>
+    <rect x="16" y="16" width="268" height="268" rx="8" fill="#f1f5f9" stroke="#cbd5e1" stroke-width="2" stroke-dasharray="6 6"/>
+    <text x="150" y="135" font-size="52" text-anchor="middle" dominant-baseline="middle" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif">${icon}</text>
+    <text x="150" y="195" font-size="13" font-weight="600" fill="#64748b" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif">Image Unavailable</text>
+  </svg>`;
+  return "data:image/svg+xml;charset=utf-8," + encodeURIComponent(svg.trim());
+}
+
+export function safeImageUrl(url, category = "", title = "") {
+  if (!url || typeof url !== "string") {
+    return createPlaceholderSvgUri(category, title);
+  }
+  let trimmed = url.trim();
+  if (!trimmed || trimmed === "#" || trimmed.toLowerCase() === "null" || trimmed.toLowerCase() === "undefined") {
+    return createPlaceholderSvgUri(category, title);
+  }
+  // Strip quotes and escaped slashes
+  trimmed = trimmed.replace(/^["']|["']$/g, "").replace(/\\\//g, "/");
+
+  // Upgrade protocol-relative and http URLs
+  if (trimmed.startsWith("//")) {
+    trimmed = "https:" + trimmed;
+  } else if (trimmed.startsWith("http://")) {
+    trimmed = "https://" + trimmed.slice(7);
+  }
+
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol === "https:" || parsed.protocol === "http:") {
+      return trimmed;
+    }
+    if (parsed.protocol === "data:" && trimmed.startsWith("data:image/svg+xml")) {
+      return trimmed;
+    }
+    return createPlaceholderSvgUri(category, title);
+  } catch (_) {
+    return createPlaceholderSvgUri(category, title);
   }
 }
 
@@ -44,14 +106,13 @@ export function renderDealCard(deal) {
   const verPct = deal.verified_discount_pct;
   const store = deal.store_name || deal.store || "Amazon";
   const rawUrl = deal.affiliate_url || deal.url || deal.store_url || "#";
-  const cleanUrl = safeHref(rawUrl);
+  const cleanUrl = safeHttpUrl(rawUrl);
   const vKey = deal.variant_key || `${title}|${store}`;
   const prodId = deal.product_id || deal.id || vKey;
   const savings = deal.cheapest_elsewhere_savings;
   const altStore = deal.cheapest_elsewhere_store;
 
-  const rawImg = deal.image_url || "https://images.unsplash.com/photo-1526170375885-4d8ecf77b99f?auto=format&fit=crop&w=400&q=80";
-  const cleanImg = safeHref(rawImg);
+  const cleanImg = safeImageUrl(deal.image_url, deal.category, title);
 
   let verdictClass = "verdict-warming";
   let verdictLabel = "WARMING";
@@ -73,23 +134,28 @@ export function renderDealCard(deal) {
   }
 
   let dealBadgeClass = "badge-unverified";
-  let dealBadgeText = "Unverified (no history yet)";
+  let dealBadgeText = "Price history building";
   const discStatus = (deal.discount_status || "").toLowerCase();
+  const hasVerification = Boolean(
+    deal.is_verified_deal ||
+    discStatus === "verified_genuine" ||
+    discStatus === "real_drop" ||
+    discStatus === "genuine_clearance" ||
+    (verPct !== null && verPct !== undefined && verPct > 0)
+  );
+
   if (deal.is_suspicious_discount || rec === "AVOID" || discStatus === "inflated_mrp" || discStatus === "suspicious") {
     dealBadgeClass = "badge-suspicious";
     dealBadgeText = "Suspicious MRP";
-  } else if (discStatus === "genuine_clearance") {
+  } else if (hasVerification) {
     dealBadgeClass = "badge-verified";
-    dealBadgeText = "Verified Clearance";
-  } else if (discStatus === "real_drop") {
-    dealBadgeClass = "badge-verified";
-    dealBadgeText = "Real Price Drop";
+    dealBadgeText = "Authenticated Deal";
   } else if (discStatus === "stable") {
     dealBadgeClass = "badge-stable";
     dealBadgeText = "Typical Price";
-  } else if (discStatus === "verified_genuine" || (verPct !== null && verPct !== undefined && verPct > 0)) {
-    dealBadgeClass = "badge-verified";
-    dealBadgeText = "Verified Discount";
+  } else {
+    dealBadgeClass = "badge-unverified";
+    dealBadgeText = "Price history building";
   }
 
   const ratingVal = (deal.rating !== undefined && deal.rating !== null) ? deal.rating : ((deal.product_rating !== undefined && deal.product_rating !== null) ? deal.product_rating : null);
@@ -102,7 +168,14 @@ export function renderDealCard(deal) {
     shippingBadgeHtml = `<span class="shipping-badge" style="font-size: 11px; color: #64748b; margin-left: 6px;">+${fmtINR(deal.shipping_cost)} shipping</span>`;
   }
 
-  const discountBadgeHtml = (dispPct && dispPct > 0) ? `<span class="discount-badge-red">-${dispPct}%</span>` : "";
+  let discountBadgeHtml = "";
+  if (verPct !== null && verPct !== undefined && verPct > 0) {
+    discountBadgeHtml += `<span class="discount-badge-verified" style="background:#059669; color:#fff; font-size:11px; font-weight:600; padding:2px 6px; border-radius:4px; margin-right:4px;">✓ -${verPct}% verified</span>`;
+  }
+  if (dispPct && dispPct > 0) {
+    const label = (verPct && verPct > 0) ? `-${dispPct}% claimed` : `-${dispPct}%`;
+    discountBadgeHtml += `<span class="discount-badge-red">${label}</span>`;
+  }
 
   return `
     <div class="deal-card" data-vkey="${escapeHTML(vKey)}" data-product-id="${escapeHTML(prodId)}" data-price="${price !== undefined ? price : 0}">
@@ -113,7 +186,7 @@ export function renderDealCard(deal) {
       </div>
 
       <div class="card-img-wrap" data-action="product-click" data-pid="${escapeHTML(prodId)}" data-url="${escapeHTML(cleanUrl)}">
-        <img src="${escapeHTML(cleanImg)}" alt="${escapeHTML(title)}" loading="lazy" class="deal-card-img" />
+        <img src="${escapeHTML(cleanImg)}" alt="${escapeHTML(title)}" loading="lazy" class="deal-card-img" referrerpolicy="no-referrer" data-category="${escapeHTML(deal.category || '')}" data-title="${escapeHTML(title)}" />
       </div>
 
       <h3 class="card-title" title="${escapeHTML(title)}" data-action="product-click" data-pid="${escapeHTML(prodId)}" data-url="${escapeHTML(cleanUrl)}">${escapeHTML(title)}</h3>
@@ -157,8 +230,13 @@ if (typeof window !== "undefined") {
   window.DealFinderRender = {
     escapeHTML,
     safeHref,
+    safeHttpUrl,
+    safeImageUrl,
+    createPlaceholderSvgUri,
+    getCategoryIcon,
     fmtINR,
     renderDealCard,
     renderSearchProductCard,
   };
 }
+

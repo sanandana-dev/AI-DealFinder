@@ -47,6 +47,22 @@ def require_ultra(user: Dict[str, Any] = Depends(get_current_user)) -> Dict[str,
     plan = get_user_plan_from_db(user)
     if plan != PLAN_ULTRA:
         raise UltraAccessError()
+
+    # Check subscription expiration if present on user record
+    expires_at = user.get("plan_expires_at") or user.get("tier_expires_at")
+    if expires_at:
+        try:
+            from datetime import datetime, timezone
+            dt = datetime.fromisoformat(str(expires_at).replace("Z", "+00:00"))
+            if dt.tzinfo is None:
+                dt = dt.replace(tzinfo=timezone.utc)
+            if datetime.now(timezone.utc) > dt:
+                raise UltraAccessError("Ultra subscription has expired.")
+        except UltraAccessError:
+            raise
+        except Exception:
+            pass
+
     return user
 
 

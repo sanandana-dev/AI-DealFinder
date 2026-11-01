@@ -59,6 +59,11 @@ def test_api_trigger_scan_is_non_blocking(monkeypatch):
     """Verify that POST /api/v1/scheduler/trigger-scan returns immediately."""
     from app.config import settings
     monkeypatch.setattr(settings, "admin_api_key", "scan-admin-key")
+
+    async def dummy_scan_job():
+        pass
+
+    monkeypatch.setattr("app.services.scheduler.deal_scan_job", dummy_scan_job)
     client = TestClient(app)
     res = client.post("/api/v1/scheduler/trigger-scan", headers={"X-Admin-Key": "scan-admin-key"})
     assert res.status_code == 200

@@ -46,3 +46,56 @@ def test_ram_and_storage_never_swap_when_both_labeled():
     specs = normalize_offer_specs(offer)
     assert specs.ram == "16GB"
     assert specs.storage == "512GB"
+
+
+def test_storage_and_ram_from_unstructured_titles():
+    """Verify that unlabelled raw_specs (real scrapers) correctly extract RAM and storage."""
+    from app.models import RawOffer
+    from app.normalize import normalize_offer_specs
+
+    # Laptop with 16GB RAM and 512GB SSD
+    title = "Gaming Laptop RTX 4050 16GB RAM 512GB SSD"
+    assert normalize_storage(title) == "512GB"
+    assert normalize_ram(title) == "16GB"
+
+    offer = RawOffer(
+        store_id="s", store_name="S",
+        source_title=title,
+        url="https://x", raw_price=1000,
+        raw_specs={},
+    )
+    specs = normalize_offer_specs(offer)
+    assert specs.ram == "16GB"
+    assert specs.storage == "512GB"
+    assert specs.storage_type == "SSD"
+
+
+def test_multi_storage_extraction():
+    """Verify primary SSD is prioritized and secondary HDD is recorded."""
+    from app.models import RawOffer
+    from app.normalize import normalize_offer_specs
+
+    title = "Gaming Laptop 256GB SSD + 1TB HDD 16GB RAM"
+    offer = RawOffer(
+        store_id="s", store_name="S",
+        source_title=title,
+        url="https://x", raw_price=1000,
+        raw_specs={},
+    )
+    specs = normalize_offer_specs(offer)
+    assert specs.storage == "256GB"
+    assert specs.storage_type == "SSD"
+    assert specs.secondary_storage == "1TB"
+    assert specs.secondary_storage_type == "HDD"
+    assert specs.ram == "16GB"
+
+
+def test_phone_storage_and_ram_extraction():
+    """Verify phone specs formats normalize accurately."""
+    assert normalize_storage("Redmi Note 13 (8GB RAM, 256GB Storage)") == "256GB"
+    assert normalize_ram("Redmi Note 13 (8GB RAM, 256GB Storage)") == "8GB"
+    assert normalize_storage("OnePlus 12 16GB + 512GB") == "512GB"
+    assert normalize_ram("OnePlus 12 16GB + 512GB") == "16GB"
+    assert normalize_storage("Samsung Galaxy M14 5G (6GB RAM, 128GB ROM)") == "128GB"
+    assert normalize_ram("Samsung Galaxy M14 5G (6GB RAM, 128GB ROM)") == "6GB"
+

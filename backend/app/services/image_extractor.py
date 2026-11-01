@@ -39,6 +39,9 @@ TRUSTED_IMAGE_DOMAINS = (
     "reliancedigital.in",
     "desidime.com",
     "tatadigital.com",
+    "myntassets.com",
+    "ajio.com",
+    "meesho.com",
 )
 
 # Reject words indicating banners, logos, badges, tracking pixels
@@ -50,8 +53,8 @@ REJECT_KEYWORDS = (
     "ad_unit",
     "adunit",
     "favicon",
-    "pixel",
-    "tracking",
+    "tracking_pixel",
+    "tracking-pixel",
     "spacer",
     "1x1",
     "badge",
@@ -66,6 +69,11 @@ REJECT_KEYWORDS = (
     "fk-header",
     "fa_8e46ec.png",  # Flipkart assured badge
     "plus-brand",
+)
+
+_TRACKING_PIXEL_RE = re.compile(
+    r"\b(?:tracking[-_]?pixel|pixel\.gif|pixel\.png|1x1[-_]?pixel)\b|/(?:pixel|tracking)\.(?:gif|png|jpe?g)",
+    re.I,
 )
 
 
@@ -103,6 +111,9 @@ def validate_image_url(url: Optional[str], store_id: Optional[str] = None) -> bo
         if any(bad in lowered for bad in bad_assets):
             return False
     else:
+        # Check tracking pixel regex
+        if _TRACKING_PIXEL_RE.search(lowered):
+            return False
         # Check against full reject patterns for untrusted hosts
         for kw in REJECT_KEYWORDS:
             if kw in lowered:
@@ -128,6 +139,8 @@ def _clean_url(url: str, base_url: str = "") -> Optional[str]:
 
     if url.startswith("//"):
         url = "https:" + url
+    elif url.startswith("http://"):
+        url = "https://" + url[7:]
     elif url.startswith("/") and base_url:
         url = urljoin(base_url, url)
 

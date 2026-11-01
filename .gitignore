@@ -48,6 +48,8 @@ coverage/
 
 # Database files
 *.db
+*.db.bak
+*.bak
 *.sqlite
 *.sqlite3
 *.db-journal
