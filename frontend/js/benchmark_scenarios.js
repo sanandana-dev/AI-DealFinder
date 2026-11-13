@@ -950,6 +950,12 @@ export const BENCHMARK_SCENARIOS = {
   }
 };
 
+BENCHMARK_SCENARIOS["asus_vivobook"] = BENCHMARK_SCENARIOS["synth_asus_vivobook_16x"];
+BENCHMARK_SCENARIOS["sony_xm5"] = BENCHMARK_SCENARIOS["synth_sony_xm5_black"];
+BENCHMARK_SCENARIOS["noise_pulse"] = BENCHMARK_SCENARIOS["synth_noise_pulse_2"];
+BENCHMARK_SCENARIOS["oneplus_12"] = BENCHMARK_SCENARIOS["synth_prod_8_b95f6bf2e9"];
+BENCHMARK_SCENARIOS["iphone_15"] = BENCHMARK_SCENARIOS["synth_prod_5_4de65f99dd"];
+
 if (typeof window !== "undefined") {
   window.BENCHMARK_SCENARIOS = BENCHMARK_SCENARIOS;
 }
