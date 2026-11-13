@@ -949,3 +949,7 @@ export const BENCHMARK_SCENARIOS = {
     }
   }
 };
+
+if (typeof window !== "undefined") {
+  window.BENCHMARK_SCENARIOS = BENCHMARK_SCENARIOS;
+}

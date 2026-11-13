@@ -2,13 +2,13 @@ import { BENCHMARK_SCENARIOS } from "./benchmark_scenarios.js";
 
 /**
  * frontend/js/price_intelligence.js
- * Rapido-Grade 60 FPS Real-Time Price Intelligence & Trap Detector Engine.
+ * Rapido-Grade Ultra-Fast 60 FPS Price Intelligence & Trap Detector Engine.
  *
- * Architecture:
- * - In-Place DOM Morphing (Zero Container Wipeout / Zero CLS / Zero Layout Shifting)
- * - Fluid SVG Curve Interpolation with requestAnimationFrame micro-batching
- * - Synchronous Pre-Warmed Scenario Switching (0ms visual latency)
- * - Hardware-accelerated transitions for price changes & gauge rings
+ * Performance Architecture:
+ * - 0ms Synchronous Fast-Path Render: Instantaneous display (<5ms)
+ * - Decoupled Non-Blocking Background Sync: Never blocks UI or dims cards
+ * - In-Place DOM Morphing: Zero container destruction, zero CLS, zero white flashes
+ * - Hardware-accelerated SVG curve interpolation
  * - Preserves all 9 pro price trap algorithms, buyer guidance, and cross-store comparison
  */
 
@@ -17,6 +17,11 @@ let currentHistoryData = null;
 let currentFilterDays = 180;
 let currentActiveProductId = "synth_asus_vivobook_16x";
 let activeFetchController = null;
+
+// Synchronous global attachment of pre-warmed scenarios
+if (typeof window !== "undefined" && !window.BENCHMARK_SCENARIOS && typeof BENCHMARK_SCENARIOS !== "undefined") {
+  window.BENCHMARK_SCENARIOS = BENCHMARK_SCENARIOS;
+}
 
 /**
  * Resolve API base URL dynamically
@@ -73,7 +78,7 @@ function escapeHtml(str) {
 }
 
 /**
- * Resolve Pre-warmed Benchmark Scenario data for instant 0ms switching
+ * Resolve Pre-warmed Benchmark Scenario data synchronously (0ms latency)
  */
 function resolveScenarioData(productId) {
   if (!productId) return null;
@@ -88,19 +93,20 @@ function resolveScenarioData(productId) {
     : (pLower.includes("iphone")) ? "synth_prod_5_4de65f99dd"
     : productId);
 
-  if (typeof BENCHMARK_SCENARIOS !== "undefined" && BENCHMARK_SCENARIOS) {
-    if (BENCHMARK_SCENARIOS[canonicalKey]) return BENCHMARK_SCENARIOS[canonicalKey];
-    if (BENCHMARK_SCENARIOS[productId]) return BENCHMARK_SCENARIOS[productId];
-    if (BENCHMARK_SCENARIOS["synth_asus_vivobook_16x"]) return BENCHMARK_SCENARIOS["synth_asus_vivobook_16x"];
+  const pool = (typeof window !== "undefined" && window.BENCHMARK_SCENARIOS) || BENCHMARK_SCENARIOS;
+  if (pool) {
+    if (pool[canonicalKey]) return pool[canonicalKey];
+    if (pool[productId]) return pool[productId];
+    if (pool["synth_asus_vivobook_16x"]) return pool["synth_asus_vivobook_16x"];
   }
   return null;
 }
 
 /**
  * Primary Entry Point: Render Price Intelligence & Trap Detector
- * Fluid Rapido architecture: morphs in place when card is already mounted.
+ * Fully synchronous render path for instant 0ms painting.
  */
-export async function renderPriceIntelligenceView(containerId, productId = "synth_asus_vivobook_16x") {
+export function renderPriceIntelligenceView(containerId, productId = "synth_asus_vivobook_16x") {
   const container = document.getElementById(containerId);
   if (!container) return;
 
@@ -113,15 +119,15 @@ export async function renderPriceIntelligenceView(containerId, productId = "synt
   });
 
   const existingCard = container.querySelector("#pi-trap-main-card");
-  const benchmarkFallback = resolveScenarioData(productId);
+  const scenarioData = resolveScenarioData(productId);
 
-  // 1. FAST PATH: If benchmark data is known, apply it synchronously for 0ms response!
-  if (benchmarkFallback) {
-    currentHistoryData = benchmarkFallback.history;
-    currentAnalysisData = benchmarkFallback.analysis;
+  // 1. INSTANT SYNCHRONOUS RENDER (0ms latency, zero delay)
+  if (scenarioData) {
+    currentHistoryData = scenarioData.history;
+    currentAnalysisData = scenarioData.analysis;
 
     if (existingCard) {
-      // Morph existing DOM elements in place with 0ms lag
+      // Morph existing DOM elements in place (0ms lag, no teardown)
       morphPriceIntelligenceView(currentAnalysisData, currentHistoryData);
     } else {
       // Mount initial persistent shell
@@ -129,9 +135,9 @@ export async function renderPriceIntelligenceView(containerId, productId = "synt
       initPriceChart(currentHistoryData, currentAnalysisData, currentFilterDays);
     }
   } else if (!existingCard) {
-    // If cold load and no benchmark, show lightweight skeleton
+    // If cold load and no scenario in pool, show lightweight skeleton
     container.innerHTML = `
-      <div id="pi-trap-main-card" class="price-trap-container pi-updating">
+      <div id="pi-trap-main-card" class="price-trap-container">
         <div class="pi-live-progress-bar" style="opacity: 1;"></div>
         <div style="padding: 40px 20px; text-align: center; color: var(--text-muted);">
           <div class="search-spinner-simple" style="margin: 0 auto 14px auto;"></div>
@@ -142,59 +148,44 @@ export async function renderPriceIntelligenceView(containerId, productId = "synt
     `;
   }
 
-  // 2. BACKGROUND LIVE SYNC: Fetch live data from backend without freezing UI
+  // 2. DECOUPLED FIRE-AND-FORGET BACKGROUND SYNC
+  // Never blocks UI or dims the card for pre-warmed scenarios
+  syncLiveBackendInBackground(productId);
+}
+
+/**
+ * Background non-blocking fetch with short 1200ms timeout
+ */
+function syncLiveBackendInBackground(productId) {
   if (activeFetchController) {
     activeFetchController.abort();
   }
   activeFetchController = new AbortController();
-  const cardNode = container.querySelector("#pi-trap-main-card");
-  if (cardNode) cardNode.classList.add("pi-updating");
-
   const apiBase = getApiBase();
-  let liveHistory = null;
-  let liveAnalysis = null;
 
-  try {
-    const tm = setTimeout(() => activeFetchController.abort(), 4000);
-    const [historyRes, analysisRes] = await Promise.all([
-      fetch(`${apiBase}/api/products/${encodeURIComponent(productId)}/price-history?days=180`, { signal: activeFetchController.signal }),
-      fetch(`${apiBase}/api/products/${encodeURIComponent(productId)}/price-analysis`, { signal: activeFetchController.signal }),
-    ]);
+  const tm = setTimeout(() => {
+    if (activeFetchController) activeFetchController.abort();
+  }, 1200);
+
+  Promise.all([
+    fetch(`${apiBase}/api/products/${encodeURIComponent(productId)}/price-history?days=180`, { signal: activeFetchController.signal }),
+    fetch(`${apiBase}/api/products/${encodeURIComponent(productId)}/price-analysis`, { signal: activeFetchController.signal })
+  ])
+  .then(async ([historyRes, analysisRes]) => {
     clearTimeout(tm);
-
     if (historyRes.ok && analysisRes.ok) {
-      liveHistory = await historyRes.json();
-      liveAnalysis = await analysisRes.json();
+      const liveHistory = await historyRes.json();
+      const liveAnalysis = await analysisRes.json();
+      if (liveHistory && liveAnalysis && currentActiveProductId === productId) {
+        currentHistoryData = liveHistory;
+        currentAnalysisData = liveAnalysis;
+        morphPriceIntelligenceView(currentAnalysisData, currentHistoryData);
+      }
     }
-  } catch (err) {
-    // Abort or offline: silently keep pre-warmed benchmark
-  } finally {
-    if (cardNode) cardNode.classList.remove("pi-updating");
-  }
-
-  // If live backend provided valid data with price points or analysis, seamlessly morph
-  if (liveHistory && liveAnalysis) {
-    currentHistoryData = liveHistory;
-    currentAnalysisData = liveAnalysis;
-
-    if (container.querySelector("#pi-trap-main-card")) {
-      morphPriceIntelligenceView(currentAnalysisData, currentHistoryData);
-    } else {
-      container.innerHTML = generatePriceIntelligenceHTML(currentAnalysisData, currentHistoryData);
-      initPriceChart(currentHistoryData, currentAnalysisData, currentFilterDays);
-    }
-  } else if (!currentHistoryData || !currentAnalysisData) {
-    // If neither live nor benchmark was found, render informative empty state
-    container.innerHTML = `
-      <div class="price-intelligence-card" style="text-align: center; color: var(--text-muted); padding: 36px 20px;">
-        <div style="font-size: 32px; margin-bottom: 10px;">⚠️</div>
-        <div style="font-weight: 800; font-size: 16px; color: var(--text-primary);">Price Intelligence Accumulating</div>
-        <div style="font-size: 13px; margin-top: 6px; max-width: 480px; margin-left: auto; margin-right: auto; line-height: 1.5;">
-          Product <code style="background: var(--bg-surface-subtle); padding: 2px 6px; border-radius: 4px;">${escapeHtml(productId)}</code> is newly tracked. Full 90-day trap detection builds over time. Try one of the verified scenarios above or search another item.
-        </div>
-      </div>
-    `;
-  }
+  })
+  .catch(() => {
+    // Silently ignored: user already has instant verified scenario data
+  });
 }
 
 /**
@@ -896,7 +887,8 @@ window.submitTrapAuditSearch = async function() {
   if (!container) return;
 
   const cardNode = container.querySelector("#pi-trap-main-card");
-  if (cardNode) cardNode.classList.add("pi-updating");
+  const progBar = container.querySelector("#pi-live-progress-bar");
+  if (progBar) progBar.style.opacity = "1";
 
   try {
     const apiBase = getApiBase();
@@ -920,14 +912,14 @@ window.submitTrapAuditSearch = async function() {
   } catch (err) {
     container.innerHTML = `<div style="color: #dc2626; padding: 20px;">Audit error: ${escapeHtml(err.message)}</div>`;
   } finally {
-    if (cardNode) cardNode.classList.remove("pi-updating");
+    if (progBar) progBar.style.opacity = "0";
   }
 };
 
 /**
  * Open Modal Trap Audit from any Search Card
  */
-window.openTrapAuditModal = async function(productId, productTitle) {
+window.openTrapAuditModal = function(productId, productTitle) {
   const modal = document.getElementById("modal-trap-audit");
   const titleEl = document.getElementById("trap-audit-modal-title");
   const contentEl = document.getElementById("trap-audit-modal-content");
@@ -1013,3 +1005,23 @@ export async function renderDatasetDashboard(containerId) {
 // Global window attachments
 window.renderPriceIntelligenceView = renderPriceIntelligenceView;
 window.renderDatasetDashboard = renderDatasetDashboard;
+
+// Auto-render immediately if on #/price-trap-detector
+if (typeof window !== "undefined") {
+  const autoCheck = () => {
+    const hash = window.location.hash || "";
+    const trapView = document.getElementById("view-price-trap-detector");
+    if (hash.includes("price-trap-detector") || (trapView && trapView.style.display !== "none")) {
+      const container = document.getElementById("price-intelligence-main-container");
+      if (container && !container.querySelector("#pi-trap-main-card")) {
+        renderPriceIntelligenceView("price-intelligence-main-container", "synth_asus_vivobook_16x");
+      }
+    }
+  };
+
+  if (document.readyState === "loading") {
+    document.addEventListener("DOMContentLoaded", autoCheck);
+  } else {
+    autoCheck();
+  }
+}

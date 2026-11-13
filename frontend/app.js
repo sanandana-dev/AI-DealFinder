@@ -476,6 +476,18 @@ function showPriceTrapDetectorView(productId = null) {
   const targetPid = productId || "synth_asus_vivobook_16x";
   if (typeof window.renderPriceIntelligenceView === "function") {
     window.renderPriceIntelligenceView("price-intelligence-main-container", targetPid);
+  } else {
+    // Ultra-fast 16ms poll to paint instantly when module finishes evaluation
+    let attempts = 0;
+    const interval = setInterval(() => {
+      attempts++;
+      if (typeof window.renderPriceIntelligenceView === "function") {
+        clearInterval(interval);
+        window.renderPriceIntelligenceView("price-intelligence-main-container", targetPid);
+      } else if (attempts > 50) {
+        clearInterval(interval);
+      }
+    }, 16);
   }
 }
 
