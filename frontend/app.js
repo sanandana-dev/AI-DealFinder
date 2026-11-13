@@ -78,6 +78,9 @@ if (typeof document !== "undefined") {
 }
 
 let API_BASE = resolveInitialApiBase();
+if (typeof window !== 'undefined') {
+  window.API_BASE = API_BASE;
+}
 
 // Auto-discover and verify active backend port concurrently across candidate ports (cached once)
 let _autoDiscoverPromise = null;
