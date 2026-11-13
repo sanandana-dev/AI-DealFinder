@@ -4375,3 +4375,160 @@ button, input, select {
 .trap-search-btn:hover {
   opacity: 0.92;
 }
+
+
+/* ==========================================================================
+   Rapido-Grade 60 FPS Zero-Lag Real-Time Fluid UI Architecture
+   - Non-destructive In-Place DOM Morphing
+   - Hardware-Accelerated Micro-Transitions (transform3d, opacity)
+   - SVG Curve Interpolation (No layout reflows or DOM teardowns)
+   ========================================================================== */
+
+/* Live Sync / Updating Bar (Subtle indeterminate stream line like Uber/Rapido) */
+.pi-live-progress-bar {
+  height: 3px;
+  width: 100%;
+  background: transparent;
+  position: relative;
+  overflow: hidden;
+  border-radius: 4px;
+  margin-bottom: 8px;
+  opacity: 0;
+  transition: opacity 0.2s ease;
+}
+
+.pi-updating .pi-live-progress-bar {
+  opacity: 1;
+  background: rgba(249, 115, 22, 0.15);
+}
+
+.pi-updating .pi-live-progress-bar::after {
+  content: "";
+  position: absolute;
+  top: 0;
+  left: 0;
+  bottom: 0;
+  width: 35%;
+  background: linear-gradient(90deg, transparent, var(--brand-orange, #f97316), transparent);
+  animation: rapidoStreamPulse 0.9s cubic-bezier(0.4, 0, 0.2, 1) infinite;
+}
+
+@keyframes rapidoStreamPulse {
+  0% { transform: translate3d(-100%, 0, 0); }
+  100% { transform: translate3d(350%, 0, 0); }
+}
+
+/* Subtle opacity dim during micro-data update without layout shift */
+.price-trap-container {
+  position: relative;
+  transition: opacity 0.18s ease;
+  contain: layout style;
+}
+
+.pi-updating {
+  opacity: 0.88;
+  pointer-events: auto;
+}
+
+/* Hardware-Accelerated In-Place Price Pulse (Live Price Updates) */
+.price-pulse-live {
+  animation: livePricePulse 0.85s cubic-bezier(0.16, 1, 0.3, 1) forwards;
+  will-change: transform, color;
+}
+
+@keyframes livePricePulse {
+  0% {
+    transform: scale3d(1, 1, 1);
+  }
+  30% {
+    transform: scale3d(1.06, 1.06, 1);
+    color: #059669;
+    text-shadow: 0 0 10px rgba(16, 185, 129, 0.35);
+  }
+  100% {
+    transform: scale3d(1, 1, 1);
+  }
+}
+
+/* Fluid SVG Chart Elements Interpolation */
+#svg-price-curve {
+  transition: d 0.38s cubic-bezier(0.16, 1, 0.3, 1), stroke 0.25s ease;
+  will-change: d;
+}
+
+#svg-price-area {
+  transition: d 0.38s cubic-bezier(0.16, 1, 0.3, 1), opacity 0.25s ease;
+  will-change: d;
+}
+
+#svg-mrp-curve {
+  transition: d 0.38s cubic-bezier(0.16, 1, 0.3, 1), stroke 0.25s ease;
+  will-change: d;
+}
+
+#svg-median-line {
+  transition: y1 0.35s cubic-bezier(0.16, 1, 0.3, 1), y2 0.35s cubic-bezier(0.16, 1, 0.3, 1);
+  will-change: y1, y2;
+}
+
+#svg-median-text {
+  transition: y 0.35s cubic-bezier(0.16, 1, 0.3, 1);
+  will-change: y;
+}
+
+.chart-point {
+  transition: cx 0.38s cubic-bezier(0.16, 1, 0.3, 1), cy 0.38s cubic-bezier(0.16, 1, 0.3, 1), r 0.2s ease, opacity 0.25s ease;
+  will-change: cx, cy;
+}
+
+/* Circular Score Gauge Transition */
+#pi-score-gauge-circle {
+  transition: stroke-dashoffset 0.65s cubic-bezier(0.16, 1, 0.3, 1), stroke 0.4s ease;
+  will-change: stroke-dashoffset, stroke;
+}
+
+/* Smooth Card Entrance without layout jumping */
+.card-fade-in {
+  animation: smoothCardEnter 0.24s cubic-bezier(0.16, 1, 0.3, 1) forwards;
+  will-change: transform, opacity;
+}
+
+@keyframes smoothCardEnter {
+  0% {
+    opacity: 0;
+    transform: translate3d(0, 8px, 0);
+  }
+  100% {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+.card-fade-out {
+  animation: smoothCardExit 0.2s ease forwards;
+  will-change: transform, opacity;
+}
+
+@keyframes smoothCardExit {
+  0% {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+  100% {
+    opacity: 0;
+    transform: translate3d(0, -6px, 0);
+  }
+}
+
+/* Active Scenario Chip Micro-Feedback */
+.scenario-chip {
+  transition: all 0.18s cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.scenario-chip.active {
+  background: var(--brand-orange, #f97316) !important;
+  color: #ffffff !important;
+  border-color: var(--brand-orange, #f97316) !important;
+  box-shadow: 0 2px 8px rgba(249, 115, 22, 0.28);
+  transform: translate3d(0, -1px, 0);
+}

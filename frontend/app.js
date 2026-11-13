@@ -2421,7 +2421,7 @@ async function loadDashboardData(options = {}) {
       if (trendRes.status === "fulfilled" && trendRes.value && trendRes.value.deals && trendRes.value.deals.length > 0) {
         AppState.trendingDeals = trendRes.value.deals;
         if (trendContainer) {
-          trendContainer.innerHTML = trendRes.value.deals.slice(0, 8).map(renderDealCard).join("");
+          reconcileGridResults(trendContainer, trendRes.value.deals.slice(0, 8));
         }
       } else {
         if (trendContainer) {
@@ -2951,50 +2951,67 @@ function reconcileGridResults(container, deals) {
 
   const targetKeys = new Set();
 
-  deals.forEach(deal => {
-    const vKey = deal.variant_key || `${deal.title || ''}|${deal.store || ''}`;
-    targetKeys.add(vKey);
-    const existingCard = existingMap.get(vKey);
+  window.requestAnimationFrame(() => {
+    deals.forEach(deal => {
+      const vKey = deal.variant_key || `${deal.title || ''}|${deal.store || ''}`;
+      targetKeys.add(vKey);
+      const existingCard = existingMap.get(vKey);
 
-    if (existingCard) {
-      // Check if price or score changed
-      const oldPrice = existingCard.getAttribute("data-price");
-      const oldScore = existingCard.getAttribute("data-score");
-      const newPrice = String(deal.current_price !== undefined ? deal.current_price : deal.price);
-      const newScore = String(deal.deal_score ?? "");
+      if (existingCard) {
+        // In-place non-destructive mutation without replacing DOM element or refetching images
+        const oldPrice = existingCard.getAttribute("data-price");
+        const oldScore = existingCard.getAttribute("data-score");
+        const newPrice = String(deal.current_price !== undefined ? deal.current_price : deal.price);
+        const newScore = String(deal.deal_score ?? "");
 
-      if (oldPrice !== newPrice || oldScore !== newScore) {
-        // Swap single card in place without unmounting container or sibling cards
+        if (oldPrice !== newPrice || oldScore !== newScore) {
+          existingCard.setAttribute("data-price", newPrice);
+          existingCard.setAttribute("data-score", newScore);
+
+          const priceEl = existingCard.querySelector(".card-price");
+          if (priceEl) {
+            const formattedPrice = formatPrice(Number(newPrice));
+            if (priceEl.textContent.trim() !== formattedPrice) {
+              priceEl.textContent = formattedPrice;
+              priceEl.classList.remove("price-pulse-live");
+              void priceEl.offsetWidth; // force reflow for animation restart
+              priceEl.classList.add("price-pulse-live");
+              setTimeout(() => priceEl.classList.remove("price-pulse-live"), 900);
+            }
+          }
+
+          const scoreEl = existingCard.querySelector(".score-text");
+          if (scoreEl && deal.deal_score !== undefined && deal.deal_score !== null) {
+            scoreEl.textContent = `Deal Score: ${Math.round(deal.deal_score)} / 100`;
+          }
+
+          const verdictPill = existingCard.querySelector(".verdict-pill");
+          if (verdictPill && deal.recommendation) {
+            const rec = deal.recommendation.toUpperCase();
+            verdictPill.className = `verdict-pill ${rec === 'BUY' || rec === 'BUY_NOW' ? 'verdict-buy' : rec === 'WAIT' ? 'verdict-wait' : 'verdict-avoid'}`;
+            verdictPill.textContent = rec === 'BUY' || rec === 'BUY_NOW' ? 'BUY NOW' : rec === 'WAIT' ? 'WAIT' : 'AVOID';
+          }
+        }
+      } else {
+        // New deal item arrived: append smoothly with RAF and .card-fade-in
         const temp = document.createElement("div");
         temp.innerHTML = renderDealCard(deal);
         const newCard = temp.firstElementChild;
         if (newCard) {
-          existingCard.replaceWith(newCard);
-          const priceEl = newCard.querySelector(".card-price");
-          if (priceEl && oldPrice !== newPrice) {
-            priceEl.classList.add("price-flash");
-            setTimeout(() => priceEl.classList.remove("price-flash"), 1200);
-          }
+          newCard.classList.add("card-fade-in");
+          container.appendChild(newCard);
         }
       }
-    } else {
-      // New deal item arrived: append smoothly
-      const temp = document.createElement("div");
-      temp.innerHTML = renderDealCard(deal);
-      const newCard = temp.firstElementChild;
-      if (newCard) {
-        newCard.classList.add("card-fade-in");
-        container.appendChild(newCard);
-      }
-    }
-  });
+    });
 
-  // Remove cards that are no longer present in deals
-  existingCards.forEach(card => {
-    const key = card.getAttribute("data-vkey") || card.getAttribute("data-deal-key");
-    if (key && !targetKeys.has(key)) {
-      card.remove();
-    }
+    // Remove cards that are no longer present in deals with smooth fade
+    existingCards.forEach(card => {
+      const key = card.getAttribute("data-vkey") || card.getAttribute("data-deal-key");
+      if (key && !targetKeys.has(key)) {
+        card.classList.add("card-fade-out");
+        setTimeout(() => card.remove(), 200);
+      }
+    });
   });
 }
 
@@ -4619,7 +4636,7 @@ function syncPlanUI() {
   // 6. Refresh displayed cards and radar on screen to match current plan
   const trendGrid = document.getElementById("trending-deals-grid");
   if (trendGrid && AppState.trendingDeals && AppState.trendingDeals.length > 0) {
-    trendGrid.innerHTML = AppState.trendingDeals.slice(0, 8).map(renderDealCard).join("");
+    reconcileGridResults(trendGrid, AppState.trendingDeals.slice(0, 8));
   }
 
   const radarGrid = document.getElementById("radar-events-grid");
@@ -6051,9 +6068,7 @@ async function autoRefreshHomeDeals() {
     const data = await res.json();
     if (data && Array.isArray(data.deals)) {
       const topDeals = data.deals.slice(0, 8);
-      if (shouldUpdateDealsContainer(trendContainer, topDeals)) {
-        trendContainer.innerHTML = topDeals.map(renderDealCard).join("");
-      }
+      reconcileGridResults(trendContainer, topDeals);
     }
   } catch (_) {}
 }

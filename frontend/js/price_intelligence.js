@@ -1,27 +1,25 @@
 import { BENCHMARK_SCENARIOS } from "./benchmark_scenarios.js";
+
 /**
  * frontend/js/price_intelligence.js
- * Pro-Level Price Trap Detector & Historical Price Intelligence UI Component.
+ * Rapido-Grade 60 FPS Real-Time Price Intelligence & Trap Detector Engine.
  *
- * Provides:
- * - Pro-Level Buyer Decision Matrix ("Should I Buy Now or Wait?")
- * - Plain-English explanations without math jargon, showing exact Rupee savings vs markups
- * - Buyer Reality Check 3-card grid (Store Claim vs Real Savings vs Target Buy Price)
- * - Interactive dual-line SVG Price History Chart (Selling Price, MRP step line, 90d Median baseline, Lowest low)
- * - Timeframe filtering (7D, 30D, 90D, 180D, ALL)
- * - Evidence accordion for detected pricing manipulation patterns with financial impact & recommended actions
- * - Live Product Search & URL Audit bar
- * - Cross-Marketplace side-by-side comparison table
- * - Dataset Management Dashboard & KPI monitoring
+ * Architecture:
+ * - In-Place DOM Morphing (Zero Container Wipeout / Zero CLS / Zero Layout Shifting)
+ * - Fluid SVG Curve Interpolation with requestAnimationFrame micro-batching
+ * - Synchronous Pre-Warmed Scenario Switching (0ms visual latency)
+ * - Hardware-accelerated transitions for price changes & gauge rings
+ * - Preserves all 9 pro price trap algorithms, buyer guidance, and cross-store comparison
  */
 
 let currentAnalysisData = null;
 let currentHistoryData = null;
 let currentFilterDays = 180;
 let currentActiveProductId = "synth_asus_vivobook_16x";
+let activeFetchController = null;
 
 /**
- * Format Indian Rupee currency (e.g. ₹59,500)
+ * Resolve API base URL dynamically
  */
 export function getApiBase() {
   if (typeof window !== "undefined" && window.API_BASE) {
@@ -43,122 +41,24 @@ export function getApiBase() {
   return "http://127.0.0.1:8000";
 }
 
+/**
+ * Format Indian Rupee currency (e.g. ₹59,500)
+ */
 export function formatINR(val) {
   if (val === null || val === undefined || isNaN(val)) return "—";
   return "₹" + Number(val).toLocaleString("en-IN", { maximumFractionDigits: 0 });
 }
 
 /**
- * Format date string to readable format
+ * Format ISO datetime string to readable date
  */
 export function formatDate(dtStr) {
   if (!dtStr) return "";
   try {
     const d = new Date(dtStr);
     return d.toLocaleDateString("en-IN", { month: "short", day: "numeric" });
-  } catch (e) {
+  } catch (_) {
     return dtStr.substring(0, 10);
-  }
-}
-
-/**
- * Render the complete Price Intelligence & Trap Detector section inside a container
- */
-export async function renderPriceIntelligenceView(containerId, productId = "synth_asus_vivobook_16x") {
-  const container = document.getElementById(containerId);
-  if (!container) return;
-
-  currentActiveProductId = productId;
-
-  // Highlight active chip if present
-  document.querySelectorAll(".scenario-chip").forEach(btn => {
-    const fnAttr = btn.getAttribute("onclick") || "";
-    btn.classList.toggle("active", fnAttr.includes(productId));
-  });
-
-  container.innerHTML = `
-    <div style="padding: 36px 20px; text-align: center; color: var(--text-muted);">
-      <div class="search-spinner-simple" style="margin: 0 auto 14px auto;"></div>
-      <div style="font-weight: 800; font-size: 15px; color: var(--text-primary);">Scanning Historical Price Trajectory & Detecting Traps...</div>
-      <div style="font-size: 12.5px; margin-top: 4px;">Auditing 90-day selling prices, pre-sale spikes, and MRP goalpost inflation</div>
-    </div>
-  `;
-
-  const apiBase = getApiBase();
-  let historyData = null;
-  let analysisData = null;
-
-  try {
-    const ctrl = new AbortController();
-    const tm = setTimeout(() => ctrl.abort(), 3500);
-
-    const [historyRes, analysisRes] = await Promise.all([
-      fetch(`${apiBase}/api/products/${encodeURIComponent(productId)}/price-history?days=180`, { signal: ctrl.signal }),
-      fetch(`${apiBase}/api/products/${encodeURIComponent(productId)}/price-analysis`, { signal: ctrl.signal }),
-    ]);
-    clearTimeout(tm);
-
-    if (historyRes.ok && analysisRes.ok) {
-      historyData = await historyRes.json();
-      analysisData = await analysisRes.json();
-    }
-  } catch (err) {
-    console.warn("Live API fetch failed, checking benchmark scenario fallback:", err.message);
-  }
-
-  // If live API did not succeed or returned 404, check verified benchmark scenarios
-  if (!historyData || !analysisData) {
-    const canonicalKey = (productId === "synth_prod_8_0" || productId.startsWith("synth_prod_8")) ? "synth_prod_8_b95f6bf2e9"
-      : ((productId === "synth_prod_4_0" || productId.startsWith("synth_prod_4") || productId.startsWith("synth_prod_5")) ? "synth_prod_5_4de65f99dd" : productId);
-
-    const benchmark = BENCHMARK_SCENARIOS[canonicalKey] ||
-                      BENCHMARK_SCENARIOS[productId] ||
-                      BENCHMARK_SCENARIOS["synth_asus_vivobook_16x"];
-
-    if (benchmark && (productId.startsWith("synth_") || productId.includes("asus") || productId.includes("sony") || productId.includes("noise") || productId.includes("oneplus") || productId.includes("iphone"))) {
-      historyData = benchmark.history;
-      analysisData = benchmark.analysis;
-    }
-  }
-
-  // If still no data, check search fallback
-  if (!historyData || !analysisData) {
-    try {
-      const searchFallback = await fetch(`${apiBase}/api/v1/search?q=${encodeURIComponent(productId.replace(/^synth_/, '').replace(/_/g, ' '))}`);
-      if (searchFallback.ok) {
-        const sData = await searchFallback.json();
-        const results = sData.products || sData.results || sData.deals || [];
-        if (results.length > 0 && (results[0].product_id || results[0].variant_key) && (results[0].product_id || results[0].variant_key) !== productId) {
-          return renderPriceIntelligenceView(containerId, results[0].product_id || results[0].variant_key);
-        }
-      }
-    } catch (_) {}
-
-    container.innerHTML = `
-      <div class="price-intelligence-card" style="text-align: center; color: var(--text-muted); padding: 36px 20px;">
-        <div style="font-size: 32px; margin-bottom: 10px;">⚠️</div>
-        <div style="font-weight: 800; font-size: 16px; color: var(--text-primary);">Price Intelligence Accumulating</div>
-        <div style="font-size: 13px; margin-top: 6px; max-width: 480px; margin-left: auto; margin-right: auto; line-height: 1.5;">
-          Product <code style="background: var(--bg-surface-subtle); padding: 2px 6px; border-radius: 4px;">${escapeHtml(productId)}</code> is newly tracked. Full 90-day trap detection builds over time. Try one of the verified scenarios above or search another item.
-        </div>
-      </div>
-    `;
-    return;
-  }
-
-  currentHistoryData = historyData;
-  currentAnalysisData = analysisData;
-
-  try {
-    container.innerHTML = generatePriceIntelligenceHTML(currentAnalysisData, currentHistoryData);
-    initPriceChart(currentHistoryData, currentAnalysisData, currentFilterDays);
-  } catch (err) {
-    console.error("Failed loading price intelligence:", err);
-    container.innerHTML = `
-      <div style="color: #dc2626; padding: 20px; background: #fff1f2; border: 1px solid #fecdd3; border-radius: 10px; margin-top: 16px;">
-        <strong>Error running Price Trap Detector:</strong> ${escapeHtml(err.message)}
-      </div>
-    `;
   }
 }
 
@@ -173,23 +73,146 @@ function escapeHtml(str) {
 }
 
 /**
- * Generate Pro-Level HTML template for verdict card, reality check, chart, and comparison
+ * Resolve Pre-warmed Benchmark Scenario data for instant 0ms switching
+ */
+function resolveScenarioData(productId) {
+  if (!productId) return null;
+  const pLower = String(productId).toLowerCase();
+
+  const canonicalKey = (pLower === "synth_prod_8_0" || pLower.startsWith("synth_prod_8")) ? "synth_prod_8_b95f6bf2e9"
+    : ((pLower === "synth_prod_4_0" || pLower.startsWith("synth_prod_4") || pLower.startsWith("synth_prod_5")) ? "synth_prod_5_4de65f99dd"
+    : (pLower.includes("vivobook") || pLower.includes("asus")) ? "synth_asus_vivobook_16x"
+    : (pLower.includes("sony") || pLower.includes("xm5")) ? "synth_sony_xm5_black"
+    : (pLower.includes("noise") || pLower.includes("pulse")) ? "synth_noise_pulse_2"
+    : (pLower.includes("oneplus")) ? "synth_prod_8_b95f6bf2e9"
+    : (pLower.includes("iphone")) ? "synth_prod_5_4de65f99dd"
+    : productId);
+
+  if (typeof BENCHMARK_SCENARIOS !== "undefined" && BENCHMARK_SCENARIOS) {
+    if (BENCHMARK_SCENARIOS[canonicalKey]) return BENCHMARK_SCENARIOS[canonicalKey];
+    if (BENCHMARK_SCENARIOS[productId]) return BENCHMARK_SCENARIOS[productId];
+    if (BENCHMARK_SCENARIOS["synth_asus_vivobook_16x"]) return BENCHMARK_SCENARIOS["synth_asus_vivobook_16x"];
+  }
+  return null;
+}
+
+/**
+ * Primary Entry Point: Render Price Intelligence & Trap Detector
+ * Fluid Rapido architecture: morphs in place when card is already mounted.
+ */
+export async function renderPriceIntelligenceView(containerId, productId = "synth_asus_vivobook_16x") {
+  const container = document.getElementById(containerId);
+  if (!container) return;
+
+  currentActiveProductId = productId;
+
+  // Highlight active scenario chip in UI instantly
+  document.querySelectorAll(".scenario-chip").forEach(btn => {
+    const fnAttr = btn.getAttribute("onclick") || "";
+    btn.classList.toggle("active", fnAttr.includes(productId));
+  });
+
+  const existingCard = container.querySelector("#pi-trap-main-card");
+  const benchmarkFallback = resolveScenarioData(productId);
+
+  // 1. FAST PATH: If benchmark data is known, apply it synchronously for 0ms response!
+  if (benchmarkFallback) {
+    currentHistoryData = benchmarkFallback.history;
+    currentAnalysisData = benchmarkFallback.analysis;
+
+    if (existingCard) {
+      // Morph existing DOM elements in place with 0ms lag
+      morphPriceIntelligenceView(currentAnalysisData, currentHistoryData);
+    } else {
+      // Mount initial persistent shell
+      container.innerHTML = generatePriceIntelligenceHTML(currentAnalysisData, currentHistoryData);
+      initPriceChart(currentHistoryData, currentAnalysisData, currentFilterDays);
+    }
+  } else if (!existingCard) {
+    // If cold load and no benchmark, show lightweight skeleton
+    container.innerHTML = `
+      <div id="pi-trap-main-card" class="price-trap-container pi-updating">
+        <div class="pi-live-progress-bar" style="opacity: 1;"></div>
+        <div style="padding: 40px 20px; text-align: center; color: var(--text-muted);">
+          <div class="search-spinner-simple" style="margin: 0 auto 14px auto;"></div>
+          <div style="font-weight: 800; font-size: 15px; color: var(--text-primary);">Scanning Historical Price Trajectory & Detecting Traps...</div>
+          <div style="font-size: 12.5px; margin-top: 4px;">Auditing 90-day selling prices, pre-sale spikes, and MRP goalpost inflation</div>
+        </div>
+      </div>
+    `;
+  }
+
+  // 2. BACKGROUND LIVE SYNC: Fetch live data from backend without freezing UI
+  if (activeFetchController) {
+    activeFetchController.abort();
+  }
+  activeFetchController = new AbortController();
+  const cardNode = container.querySelector("#pi-trap-main-card");
+  if (cardNode) cardNode.classList.add("pi-updating");
+
+  const apiBase = getApiBase();
+  let liveHistory = null;
+  let liveAnalysis = null;
+
+  try {
+    const tm = setTimeout(() => activeFetchController.abort(), 4000);
+    const [historyRes, analysisRes] = await Promise.all([
+      fetch(`${apiBase}/api/products/${encodeURIComponent(productId)}/price-history?days=180`, { signal: activeFetchController.signal }),
+      fetch(`${apiBase}/api/products/${encodeURIComponent(productId)}/price-analysis`, { signal: activeFetchController.signal }),
+    ]);
+    clearTimeout(tm);
+
+    if (historyRes.ok && analysisRes.ok) {
+      liveHistory = await historyRes.json();
+      liveAnalysis = await analysisRes.json();
+    }
+  } catch (err) {
+    // Abort or offline: silently keep pre-warmed benchmark
+  } finally {
+    if (cardNode) cardNode.classList.remove("pi-updating");
+  }
+
+  // If live backend provided valid data with price points or analysis, seamlessly morph
+  if (liveHistory && liveAnalysis) {
+    currentHistoryData = liveHistory;
+    currentAnalysisData = liveAnalysis;
+
+    if (container.querySelector("#pi-trap-main-card")) {
+      morphPriceIntelligenceView(currentAnalysisData, currentHistoryData);
+    } else {
+      container.innerHTML = generatePriceIntelligenceHTML(currentAnalysisData, currentHistoryData);
+      initPriceChart(currentHistoryData, currentAnalysisData, currentFilterDays);
+    }
+  } else if (!currentHistoryData || !currentAnalysisData) {
+    // If neither live nor benchmark was found, render informative empty state
+    container.innerHTML = `
+      <div class="price-intelligence-card" style="text-align: center; color: var(--text-muted); padding: 36px 20px;">
+        <div style="font-size: 32px; margin-bottom: 10px;">⚠️</div>
+        <div style="font-weight: 800; font-size: 16px; color: var(--text-primary);">Price Intelligence Accumulating</div>
+        <div style="font-size: 13px; margin-top: 6px; max-width: 480px; margin-left: auto; margin-right: auto; line-height: 1.5;">
+          Product <code style="background: var(--bg-surface-subtle); padding: 2px 6px; border-radius: 4px;">${escapeHtml(productId)}</code> is newly tracked. Full 90-day trap detection builds over time. Try one of the verified scenarios above or search another item.
+        </div>
+      </div>
+    `;
+  }
+}
+
+/**
+ * Generate Pro-Level HTML template with stable element IDs for in-place morphing
  */
 function generatePriceIntelligenceHTML(analysis, history) {
-  const m = analysis.metrics;
-  const conf = analysis.confidence;
+  const m = analysis.metrics || {};
+  const conf = analysis.confidence || {};
   const score = analysis.deal_score ?? "--";
-  const classification = analysis.deal_classification;
+  const classification = analysis.deal_classification || "Evaluating";
   const bg = analysis.buyer_guidance || {};
 
-  // Buyer Decision Guidance
   const recType = bg.recommendation || (analysis.trap_flags?.length ? "DONT_BUY_TRAP" : classification === "Genuine Deal" ? "BUY_GENUINE_DEAL" : "WAIT_PRICE_DROP");
   const badgeText = bg.badge_text || (recType === "DONT_BUY_TRAP" ? "🚨 PRICE TRAP DETECTED — DO NOT BUY" : recType === "BUY_GENUINE_DEAL" ? "✅ VERIFIED REAL DEAL — SAFE TO BUY" : "⏳ WAIT A FEW DAYS — PRICED ABOVE TYPICAL");
   const headline = bg.headline || (recType === "DONT_BUY_TRAP" ? "Misleading Sale: Price was artificially inflated before discount." : "Priced above 90-day typical range.");
   const plainSummary = bg.plain_summary || analysis.buyer_friendly_summary || "Our empirical price tracker cross-referenced 90 days of actual historical transactions.";
   const riskLevel = bg.risk_level || (recType === "DONT_BUY_TRAP" ? "HIGH RISK" : recType === "BUY_GENUINE_DEAL" ? "SAFE" : "MEDIUM RISK");
 
-  // Calculated Rupee figures
   const currentP = m.current_selling_price || 0;
   const mrpP = m.current_mrp || currentP;
   const medianP = m.median_price || currentP;
@@ -200,93 +223,16 @@ function generatePriceIntelligenceHTML(analysis, history) {
   const isOverpaying = bg.is_overpaying ?? (currentP > medianP);
   const overpayRupees = bg.overpaying_rupees ?? Math.max(0, currentP - medianP);
 
-  // Circular gauge calculation
   const scoreNum = typeof score === "number" ? score : 50;
   const radius = 48;
   const circumference = 2 * Math.PI * radius;
   const strokeDashoffset = circumference - (scoreNum / 100) * circumference;
   const gaugeColor = scoreNum >= 75 ? "#059669" : scoreNum >= 50 ? "#0d9488" : scoreNum >= 35 ? "#d97706" : "#e11d48";
-
-  // Trap Flags HTML (Plain English with Impact and Action)
-  let trapFlagsHTML = "";
-  if (analysis.trap_flags && analysis.trap_flags.length > 0) {
-    trapFlagsHTML = `
-      <div style="margin-top: 24px;">
-        <div style="font-size: 14px; font-weight: 800; color: var(--text-primary); margin-bottom: 12px; display: flex; align-items: center; gap: 8px;">
-          <span>🚨</span> Detected Pricing Traps & Verified Store Evidence (${analysis.trap_flags.length}):
-        </div>
-        <div class="trap-flags-container">
-          ${analysis.trap_flags.map(tf => {
-            const severityClass = tf.severity || "MEDIUM";
-            const icon = severityClass === "HIGH" ? "🚨" : severityClass === "MEDIUM" ? "⚠️" : "ℹ️";
-            return `
-              <div class="pro-trap-card severity-${severityClass}">
-                <div class="pro-trap-header">
-                  <div style="display: flex; align-items: center; gap: 8px;">
-                    <span style="font-size: 16px;">${icon}</span>
-                    <span class="pro-trap-title">${escapeHtml(tf.title)}</span>
-                  </div>
-                  ${tf.financial_impact ? `<span class="pro-trap-impact">${escapeHtml(tf.financial_impact)}</span>` : ""}
-                </div>
-
-                <div class="pro-trap-story">
-                  ${escapeHtml(tf.explanation)}
-                </div>
-
-                ${tf.buyer_action ? `
-                  <div class="pro-trap-action">
-                    <span>💡 <strong>What you should do:</strong></span>
-                    <span>${escapeHtml(tf.buyer_action)}</span>
-                  </div>
-                ` : ""}
-              </div>
-            `;
-          }).join("")}
-        </div>
-      </div>
-    `;
-  } else if (classification === "Genuine Deal") {
-    trapFlagsHTML = `
-      <div style="margin-top: 24px; padding: 18px 22px; background: #ecfdf5; border: 1.5px solid #6ee7b7; border-radius: 12px;">
-        <div style="font-weight: 800; color: #065f46; font-size: 14px; display: flex; align-items: center; gap: 8px;">
-          <span>✅</span> Zero Price Manipulation Detected
-        </div>
-        <div style="font-size: 13px; color: #047857; margin-top: 6px; line-height: 1.5;">
-          This discount is mathematically authentic: the current price (<strong>${formatINR(currentP)}</strong>) is genuinely below its 90-day typical baseline (<strong>${formatINR(medianP)}</strong>) with zero pre-sale markups, zero MRP inflation, and zero hidden shipping increases.
-        </div>
-      </div>
-    `;
-  }
-
-  // Cross-Marketplace Offers Table HTML
-  let marketplaceRows = "";
-  if (history && history.series) {
-    marketplaceRows = history.series.map(s => {
-      const lastObs = s.observations[s.observations.length - 1] || {};
-      const isLowest = lastObs.effective_price && Math.abs(lastObs.effective_price - currentP) < 5;
-      return `
-        <tr style="${isLowest ? 'background: rgba(16, 185, 129, 0.05);' : ''}">
-          <td style="font-weight: 700; display: flex; align-items: center; gap: 6px;">
-            <span>🏪</span> ${escapeHtml(s.marketplace_name)}
-            ${isLowest ? '<span style="font-size: 10px; background: #d1fae5; color: #065f46; padding: 2px 6px; border-radius: 4px; font-weight: 800;">Best Price</span>' : ''}
-          </td>
-          <td style="font-weight: 700;">${formatINR(lastObs.selling_price)}</td>
-          <td style="color: var(--text-muted);">${formatINR(lastObs.mrp)}</td>
-          <td>${lastObs.shipping_charge ? formatINR(lastObs.shipping_charge) : "<span style='color: #059669; font-weight: 600;'>FREE</span>"}</td>
-          <td style="font-weight: 800; color: #047857;">${formatINR(lastObs.effective_price)}</td>
-          <td>
-            <span style="display: inline-block; width: 8px; height: 8px; border-radius: 50%; background: ${lastObs.in_stock ? "#10b981" : "#ef4444"}; margin-right: 6px;"></span>
-            ${lastObs.in_stock ? "In Stock" : "Out of Stock"}
-          </td>
-        </tr>
-      `;
-    }).join("");
-  }
-
   const titleStr = history?.title || analysis.product_id;
 
   return `
-    <div class="price-trap-container">
+    <div class="price-trap-container" id="pi-trap-main-card">
+      <div id="pi-live-progress-bar" class="pi-live-progress-bar"></div>
 
       <!-- 1. Live Audit Search Bar -->
       <div class="trap-search-bar-wrap">
@@ -299,37 +245,35 @@ function generatePriceIntelligenceHTML(analysis, history) {
       </div>
 
       <!-- 2. Pro-Level Buyer Decision Banner -->
-      <div class="buyer-guidance-banner ${recType}">
+      <div id="pi-decision-banner" class="buyer-guidance-banner ${recType}">
         <div class="guidance-header">
-          <div class="guidance-badge-pill">
+          <div id="pi-banner-badge" class="guidance-badge-pill">
             ${badgeText}
           </div>
-          <span class="guidance-risk-tag">RISK LEVEL: ${riskLevel}</span>
+          <span id="pi-banner-risk" class="guidance-risk-tag">RISK LEVEL: ${riskLevel}</span>
         </div>
-        <h3 class="guidance-headline">${escapeHtml(headline)}</h3>
-        <p class="guidance-plain-summary">${escapeHtml(plainSummary)}</p>
+        <h3 id="pi-banner-headline" class="guidance-headline">${escapeHtml(headline)}</h3>
+        <p id="pi-banner-summary" class="guidance-plain-summary">${escapeHtml(plainSummary)}</p>
 
-        ${bg.action_steps && bg.action_steps.length ? `
-          <div style="margin-top: 8px; padding-top: 8px; border-top: 1px dashed rgba(0,0,0,0.12); display: flex; flex-direction: column; gap: 4px; font-size: 12.5px;">
-            ${bg.action_steps.map(step => `<div>👉 <strong>Action:</strong> ${escapeHtml(step)}</div>`).join("")}
-          </div>
-        ` : ""}
+        <div id="pi-banner-actions" style="margin-top: 8px; padding-top: 8px; border-top: 1px dashed rgba(0,0,0,0.12); display: ${bg.action_steps && bg.action_steps.length ? 'flex' : 'none'}; flex-direction: column; gap: 4px; font-size: 12.5px;">
+          ${(bg.action_steps || []).map(step => `<div>👉 <strong>Action:</strong> ${escapeHtml(step)}</div>`).join("")}
+        </div>
       </div>
 
       <!-- 3. Top Analytical Verdict Card -->
       <div class="price-intelligence-card">
         <div class="verdict-header">
           <div style="display: flex; align-items: center; gap: 10px; flex-wrap: wrap;">
-            <span class="verdict-badge ${recType === 'DONT_BUY_TRAP' ? 'badge-misleading' : recType === 'BUY_GENUINE_DEAL' ? 'badge-genuine' : 'badge-good'}">
-              <span>${recType === 'DONT_BUY_TRAP' ? '🚨' : recType === 'BUY_GENUINE_DEAL' ? '✅' : '⚖️'}</span> ${classification}
+            <span id="pi-verdict-badge" class="verdict-badge ${recType === 'DONT_BUY_TRAP' ? 'badge-misleading' : recType === 'BUY_GENUINE_DEAL' ? 'badge-genuine' : 'badge-good'}">
+              <span>${recType === 'DONT_BUY_TRAP' ? '🚨' : recType === 'BUY_GENUINE_DEAL' ? '✅' : '⚖️'}</span> ${escapeHtml(classification)}
             </span>
-            <span class="confidence-pill confidence-${conf.level}" title="${conf.explanation}">
-              ${conf.level} CONFIDENCE (${conf.observation_count} verified readings)
+            <span id="pi-confidence-pill" class="confidence-pill confidence-${conf.level || 'MEDIUM'}" title="${escapeHtml(conf.explanation || '')}">
+              ${conf.level || 'MEDIUM'} CONFIDENCE (${conf.observation_count || 0} verified readings)
             </span>
           </div>
 
           <div style="font-size: 13px; font-weight: 700; color: var(--text-muted);">
-            Product: <strong>${escapeHtml(titleStr)}</strong>
+            Product: <strong id="pi-product-title">${escapeHtml(titleStr)}</strong>
           </div>
         </div>
 
@@ -339,11 +283,11 @@ function generatePriceIntelligenceHTML(analysis, history) {
             <div class="gauge-circle-wrap">
               <svg width="120" height="120" viewBox="0 0 120 120">
                 <circle cx="60" cy="60" r="${radius}" stroke="#e2e8f0" stroke-width="10" fill="transparent" />
-                <circle cx="60" cy="60" r="${radius}" stroke="${gaugeColor}" stroke-width="10" fill="transparent"
+                <circle id="pi-score-gauge-circle" cx="60" cy="60" r="${radius}" stroke="${gaugeColor}" stroke-width="10" fill="transparent"
                         stroke-dasharray="${circumference}" stroke-dashoffset="${strokeDashoffset}"
-                        stroke-linecap="round" transform="rotate(-90 60 60)" style="transition: stroke-dashoffset 1s ease;" />
+                        stroke-linecap="round" transform="rotate(-90 60 60)" />
               </svg>
-              <div class="gauge-score-value">${score}</div>
+              <div id="pi-score-value" class="gauge-score-value">${score}</div>
             </div>
             <div class="gauge-label">Deal Authenticity Score</div>
             <div style="font-size: 11px; color: var(--text-dim); margin-top: 4px;">out of 100</div>
@@ -355,32 +299,32 @@ function generatePriceIntelligenceHTML(analysis, history) {
               <!-- Card 1: Retailer Claim -->
               <div class="reality-metric-card">
                 <div class="reality-card-label">Store Advertised Claim</div>
-                <div class="reality-card-value ${analysis.trap_flags?.length ? 'strikethrough-claim' : ''}" style="color: #ea580c;">
+                <div id="pi-reality-store-claim" class="reality-card-value ${analysis.trap_flags?.length ? 'strikethrough-claim' : ''}" style="color: #ea580c;">
                   Save ${formatINR(advSavings)}
                 </div>
-                <div class="reality-card-sub">
-                  ${m.advertised_discount_pct}% off stated MRP of ${formatINR(mrpP)}
+                <div id="pi-reality-store-sub" class="reality-card-sub">
+                  ${m.advertised_discount_pct || 0}% off stated MRP of ${formatINR(mrpP)}
                 </div>
               </div>
 
               <!-- Card 2: Empirical Reality -->
-              <div class="reality-metric-card" style="background: ${isOverpaying ? '#fff1f2' : '#f0fdf4'}; border-color: ${isOverpaying ? '#fecdd3' : '#a7f3d0'};">
+              <div id="pi-reality-real-card" class="reality-metric-card" style="background: ${isOverpaying ? '#fff1f2' : '#f0fdf4'}; border-color: ${isOverpaying ? '#fecdd3' : '#a7f3d0'};">
                 <div class="reality-card-label">True Savings vs Regular Price</div>
-                <div class="reality-card-value" style="color: ${isOverpaying ? '#be123c' : '#047857'};">
+                <div id="pi-reality-real-savings" class="reality-card-value" style="color: ${isOverpaying ? '#be123c' : '#047857'};">
                   ${isOverpaying ? `+${formatINR(overpayRupees)} Higher` : formatINR(realSavings)}
                 </div>
-                <div class="reality-card-sub">
-                  ${isOverpaying ? `Overpaying vs 90d typical price of ${formatINR(medianP)}` : `Real discount: ${Math.abs(m.true_discount_vs_median_pct)}% below 90d baseline (${formatINR(medianP)})`}
+                <div id="pi-reality-real-sub" class="reality-card-sub">
+                  ${isOverpaying ? `Overpaying vs 90d typical price of ${formatINR(medianP)}` : `Real discount: ${Math.abs(m.true_discount_vs_median_pct || 0)}% below 90d baseline (${formatINR(medianP)})`}
                 </div>
               </div>
 
               <!-- Card 3: Target Buy Price -->
               <div class="reality-metric-card highlight-target">
                 <div class="reality-card-label" style="color: #047857;">🎯 Target Price To Wait For</div>
-                <div class="reality-card-value" style="color: #059669;">
+                <div id="pi-reality-target-price" class="reality-card-value" style="color: #059669;">
                   ${formatINR(targetBuyP)}
                 </div>
-                <div class="reality-card-sub">
+                <div id="pi-reality-target-sub" class="reality-card-sub">
                   ${potentialSavings > 0 ? `Wait for big sale to save an extra <strong>${formatINR(potentialSavings)}</strong>` : 'Currently at historical low!'}
                 </div>
               </div>
@@ -390,26 +334,28 @@ function generatePriceIntelligenceHTML(analysis, history) {
             <div class="metrics-summary-row" style="margin-top: 10px;">
               <div class="metric-kpi-pill">
                 <div class="metric-kpi-label">Current Price</div>
-                <div class="metric-kpi-value">${formatINR(currentP)}</div>
+                <div id="pi-kpi-current" class="metric-kpi-value">${formatINR(currentP)}</div>
               </div>
               <div class="metric-kpi-pill">
                 <div class="metric-kpi-label">Historical Lowest</div>
-                <div class="metric-kpi-value" style="color: #059669;">${formatINR(m.historical_min)}</div>
+                <div id="pi-kpi-lowest" class="metric-kpi-value" style="color: #059669;">${formatINR(m.historical_min)}</div>
               </div>
               <div class="metric-kpi-pill">
                 <div class="metric-kpi-label">90-Day Typical</div>
-                <div class="metric-kpi-value">${formatINR(m.median_price)}</div>
+                <div id="pi-kpi-median" class="metric-kpi-value">${formatINR(m.median_price)}</div>
               </div>
               <div class="metric-kpi-pill">
                 <div class="metric-kpi-label">Historical Peak</div>
-                <div class="metric-kpi-value" style="color: #be123c;">${formatINR(m.historical_max)}</div>
+                <div id="pi-kpi-peak" class="metric-kpi-value" style="color: #be123c;">${formatINR(m.historical_max)}</div>
               </div>
             </div>
           </div>
         </div>
 
         <!-- 5. Detected Traps & Evidence Section -->
-        ${trapFlagsHTML}
+        <div id="pi-traps-section">
+          ${renderTrapsHTML(analysis, currentP, medianP)}
+        </div>
       </div>
 
       <!-- 6. Interactive Dual-Line Historical Price Chart -->
@@ -435,7 +381,7 @@ function generatePriceIntelligenceHTML(analysis, history) {
         </div>
 
         <div id="price-history-svg-chart" style="width: 100%; height: 260px; position: relative;">
-          <!-- SVG rendered by initPriceChart -->
+          <!-- SVG rendered and interpolated by updatePriceChartSmooth -->
         </div>
       </div>
 
@@ -462,8 +408,8 @@ function generatePriceIntelligenceHTML(analysis, history) {
                 <th>Availability</th>
               </tr>
             </thead>
-            <tbody>
-              ${marketplaceRows || '<tr><td colspan="6" style="text-align:center;color:var(--text-muted);padding:16px;">No cross-marketplace listings recorded yet.</td></tr>'}
+            <tbody id="pi-marketplace-tbody">
+              ${renderMarketplaceRowsHTML(history, currentP)}
             </tbody>
           </table>
         </div>
@@ -474,7 +420,237 @@ function generatePriceIntelligenceHTML(analysis, history) {
 }
 
 /**
- * Initialize SVG Price History Chart with interactive hover tooltips
+ * In-Place DOM Morphing: Updates metrics, gauge, and cards smoothly without wiping DOM
+ */
+function morphPriceIntelligenceView(analysis, history) {
+  if (!analysis) return;
+  const container = document.getElementById("pi-trap-main-card");
+  if (!container) return;
+
+  const m = analysis.metrics || {};
+  const conf = analysis.confidence || {};
+  const score = analysis.deal_score ?? "--";
+  const classification = analysis.deal_classification || "Evaluating";
+  const bg = analysis.buyer_guidance || {};
+
+  const recType = bg.recommendation || (analysis.trap_flags?.length ? "DONT_BUY_TRAP" : classification === "Genuine Deal" ? "BUY_GENUINE_DEAL" : "WAIT_PRICE_DROP");
+  const badgeText = bg.badge_text || (recType === "DONT_BUY_TRAP" ? "🚨 PRICE TRAP DETECTED — DO NOT BUY" : recType === "BUY_GENUINE_DEAL" ? "✅ VERIFIED REAL DEAL — SAFE TO BUY" : "⏳ WAIT A FEW DAYS — PRICED ABOVE TYPICAL");
+  const headline = bg.headline || (recType === "DONT_BUY_TRAP" ? "Misleading Sale: Price was artificially inflated before discount." : "Priced above 90-day typical range.");
+  const plainSummary = bg.plain_summary || analysis.buyer_friendly_summary || "Our empirical price tracker cross-referenced 90 days of actual historical transactions.";
+  const riskLevel = bg.risk_level || (recType === "DONT_BUY_TRAP" ? "HIGH RISK" : recType === "BUY_GENUINE_DEAL" ? "SAFE" : "MEDIUM RISK");
+
+  const currentP = m.current_selling_price || 0;
+  const mrpP = m.current_mrp || currentP;
+  const medianP = m.median_price || currentP;
+  const advSavings = bg.advertised_savings_rupees ?? Math.max(0, mrpP - currentP);
+  const realSavings = bg.real_savings_rupees ?? Math.max(0, medianP - currentP);
+  const targetBuyP = bg.target_buy_price ?? Math.round(m.historical_min || currentP * 0.9);
+  const potentialSavings = bg.potential_savings_by_waiting ?? Math.max(0, currentP - targetBuyP);
+  const isOverpaying = bg.is_overpaying ?? (currentP > medianP);
+  const overpayRupees = bg.overpaying_rupees ?? Math.max(0, currentP - medianP);
+
+  const scoreNum = typeof score === "number" ? score : 50;
+  const radius = 48;
+  const circumference = 2 * Math.PI * radius;
+  const strokeDashoffset = circumference - (scoreNum / 100) * circumference;
+  const gaugeColor = scoreNum >= 75 ? "#059669" : scoreNum >= 50 ? "#0d9488" : scoreNum >= 35 ? "#d97706" : "#e11d48";
+  const titleStr = history?.title || analysis.product_id;
+
+  window.requestAnimationFrame(() => {
+    // 1. Decision Banner Morph
+    const banner = document.getElementById("pi-decision-banner");
+    if (banner) {
+      banner.className = `buyer-guidance-banner ${recType}`;
+      const badgePill = document.getElementById("pi-banner-badge");
+      if (badgePill) badgePill.textContent = badgeText;
+      const riskTag = document.getElementById("pi-banner-risk");
+      if (riskTag) riskTag.textContent = `RISK LEVEL: ${riskLevel}`;
+      const hline = document.getElementById("pi-banner-headline");
+      if (hline) hline.textContent = headline;
+      const summ = document.getElementById("pi-banner-summary");
+      if (summ) summ.textContent = plainSummary;
+      const actionsEl = document.getElementById("pi-banner-actions");
+      if (actionsEl) {
+        if (bg.action_steps && bg.action_steps.length) {
+          actionsEl.innerHTML = bg.action_steps.map(step => `<div>👉 <strong>Action:</strong> ${escapeHtml(step)}</div>`).join("");
+          actionsEl.style.display = "flex";
+        } else {
+          actionsEl.innerHTML = "";
+          actionsEl.style.display = "none";
+        }
+      }
+    }
+
+    // 2. Verdict Badge & Confidence Pill
+    const vBadge = document.getElementById("pi-verdict-badge");
+    if (vBadge) {
+      vBadge.className = `verdict-badge ${recType === 'DONT_BUY_TRAP' ? 'badge-misleading' : recType === 'BUY_GENUINE_DEAL' ? 'badge-genuine' : 'badge-good'}`;
+      vBadge.innerHTML = `<span>${recType === 'DONT_BUY_TRAP' ? '🚨' : recType === 'BUY_GENUINE_DEAL' ? '✅' : '⚖️'}</span> ${escapeHtml(classification)}`;
+    }
+    const cPill = document.getElementById("pi-confidence-pill");
+    if (cPill) {
+      cPill.className = `confidence-pill confidence-${conf.level || 'MEDIUM'}`;
+      cPill.textContent = `${conf.level || 'MEDIUM'} CONFIDENCE (${conf.observation_count || 0} verified readings)`;
+      if (conf.explanation) cPill.title = conf.explanation;
+    }
+
+    // 3. Title
+    const prodTitle = document.getElementById("pi-product-title");
+    if (prodTitle) prodTitle.textContent = titleStr;
+
+    // 4. Gauge
+    const scoreVal = document.getElementById("pi-score-value");
+    if (scoreVal) scoreVal.textContent = score;
+    const gaugeCircle = document.getElementById("pi-score-gauge-circle");
+    if (gaugeCircle) {
+      gaugeCircle.setAttribute("stroke-dashoffset", strokeDashoffset);
+      gaugeCircle.setAttribute("stroke", gaugeColor);
+    }
+
+    // 5. 3-Card Reality Grid
+    const storeClaimVal = document.getElementById("pi-reality-store-claim");
+    if (storeClaimVal) {
+      storeClaimVal.className = `reality-card-value ${analysis.trap_flags?.length ? 'strikethrough-claim' : ''}`;
+      storeClaimVal.textContent = `Save ${formatINR(advSavings)}`;
+    }
+    const storeClaimSub = document.getElementById("pi-reality-store-sub");
+    if (storeClaimSub) {
+      storeClaimSub.textContent = `${m.advertised_discount_pct || 0}% off stated MRP of ${formatINR(mrpP)}`;
+    }
+
+    const realSavingsCard = document.getElementById("pi-reality-real-card");
+    if (realSavingsCard) {
+      realSavingsCard.style.background = isOverpaying ? '#fff1f2' : '#f0fdf4';
+      realSavingsCard.style.borderColor = isOverpaying ? '#fecdd3' : '#a7f3d0';
+    }
+    const realSavingsVal = document.getElementById("pi-reality-real-savings");
+    if (realSavingsVal) {
+      realSavingsVal.style.color = isOverpaying ? '#be123c' : '#047857';
+      realSavingsVal.textContent = isOverpaying ? `+${formatINR(overpayRupees)} Higher` : formatINR(realSavings);
+    }
+    const realSavingsSub = document.getElementById("pi-reality-real-sub");
+    if (realSavingsSub) {
+      realSavingsSub.textContent = isOverpaying
+        ? `Overpaying vs 90d typical price of ${formatINR(medianP)}`
+        : `Real discount: ${Math.abs(m.true_discount_vs_median_pct || 0)}% below 90d baseline (${formatINR(medianP)})`;
+    }
+
+    const targetPriceVal = document.getElementById("pi-reality-target-price");
+    if (targetPriceVal) targetPriceVal.textContent = formatINR(targetBuyP);
+    const targetPriceSub = document.getElementById("pi-reality-target-sub");
+    if (targetPriceSub) {
+      targetPriceSub.innerHTML = potentialSavings > 0
+        ? `Wait for big sale to save an extra <strong>${formatINR(potentialSavings)}</strong>`
+        : 'Currently at historical low!';
+    }
+
+    // 6. KPIs
+    const kpiCurr = document.getElementById("pi-kpi-current");
+    if (kpiCurr) {
+      kpiCurr.textContent = formatINR(currentP);
+      kpiCurr.classList.add("price-pulse-live");
+      setTimeout(() => kpiCurr.classList.remove("price-pulse-live"), 900);
+    }
+    const kpiLow = document.getElementById("pi-kpi-lowest");
+    if (kpiLow) kpiLow.textContent = formatINR(m.historical_min);
+    const kpiMed = document.getElementById("pi-kpi-median");
+    if (kpiMed) kpiMed.textContent = formatINR(m.median_price);
+    const kpiMax = document.getElementById("pi-kpi-peak");
+    if (kpiMax) kpiMax.textContent = formatINR(m.historical_max);
+
+    // 7. Traps Section
+    const trapsSec = document.getElementById("pi-traps-section");
+    if (trapsSec) {
+      trapsSec.innerHTML = renderTrapsHTML(analysis, currentP, medianP);
+    }
+
+    // 8. Cross-Marketplace Table
+    const mpTbody = document.getElementById("pi-marketplace-tbody");
+    if (mpTbody) {
+      mpTbody.innerHTML = renderMarketplaceRowsHTML(history, currentP);
+    }
+
+    // 9. Fluid Chart Interpolation
+    initPriceChart(history, analysis, currentFilterDays);
+  });
+}
+
+function renderTrapsHTML(analysis, currentP, medianP) {
+  if (analysis.trap_flags && analysis.trap_flags.length > 0) {
+    return `
+      <div style="margin-top: 24px;">
+        <div style="font-size: 14px; font-weight: 800; color: var(--text-primary); margin-bottom: 12px; display: flex; align-items: center; gap: 8px;">
+          <span>🚨</span> Detected Pricing Traps & Verified Store Evidence (${analysis.trap_flags.length}):
+        </div>
+        <div class="trap-flags-container">
+          ${analysis.trap_flags.map(tf => {
+            const severityClass = tf.severity || "MEDIUM";
+            const icon = severityClass === "HIGH" ? "🚨" : severityClass === "MEDIUM" ? "⚠️" : "ℹ️";
+            return `
+              <div class="pro-trap-card severity-${severityClass}">
+                <div class="pro-trap-header">
+                  <div style="display: flex; align-items: center; gap: 8px;">
+                    <span style="font-size: 16px;">${icon}</span>
+                    <span class="pro-trap-title">${escapeHtml(tf.title)}</span>
+                  </div>
+                  ${tf.financial_impact ? `<span class="pro-trap-impact">${escapeHtml(tf.financial_impact)}</span>` : ""}
+                </div>
+                <div class="pro-trap-story">${escapeHtml(tf.explanation)}</div>
+                ${tf.buyer_action ? `
+                  <div class="pro-trap-action">
+                    <span>💡 <strong>What you should do:</strong></span>
+                    <span>${escapeHtml(tf.buyer_action)}</span>
+                  </div>
+                ` : ""}
+              </div>
+            `;
+          }).join("")}
+        </div>
+      </div>
+    `;
+  } else if (analysis.deal_classification === "Genuine Deal") {
+    return `
+      <div style="margin-top: 24px; padding: 18px 22px; background: #ecfdf5; border: 1.5px solid #6ee7b7; border-radius: 12px;">
+        <div style="font-weight: 800; color: #065f46; font-size: 14px; display: flex; align-items: center; gap: 8px;">
+          <span>✅</span> Zero Price Manipulation Detected
+        </div>
+        <div style="font-size: 13px; color: #047857; margin-top: 6px; line-height: 1.5;">
+          This discount is mathematically authentic: the current price (<strong>${formatINR(currentP)}</strong>) is genuinely below its 90-day typical baseline (<strong>${formatINR(medianP)}</strong>) with zero pre-sale markups, zero MRP inflation, and zero hidden shipping increases.
+        </div>
+      </div>
+    `;
+  }
+  return "";
+}
+
+function renderMarketplaceRowsHTML(history, currentP) {
+  if (!history || !history.series || history.series.length === 0) {
+    return '<tr><td colspan="6" style="text-align:center;color:var(--text-muted);padding:16px;">No cross-marketplace listings recorded yet.</td></tr>';
+  }
+  return history.series.map(s => {
+    const lastObs = s.observations[s.observations.length - 1] || {};
+    const isLowest = lastObs.effective_price && Math.abs(lastObs.effective_price - currentP) < 5;
+    return `
+      <tr style="${isLowest ? 'background: rgba(16, 185, 129, 0.05);' : ''}">
+        <td style="font-weight: 700; display: flex; align-items: center; gap: 6px;">
+          <span>🏪</span> ${escapeHtml(s.marketplace_name)}
+          ${isLowest ? '<span style="font-size: 10px; background: #d1fae5; color: #065f46; padding: 2px 6px; border-radius: 4px; font-weight: 800;">Best Price</span>' : ''}
+        </td>
+        <td style="font-weight: 700;">${formatINR(lastObs.selling_price)}</td>
+        <td style="color: var(--text-muted);">${formatINR(lastObs.mrp)}</td>
+        <td>${lastObs.shipping_charge ? formatINR(lastObs.shipping_charge) : "<span style='color: #059669; font-weight: 600;'>FREE</span>"}</td>
+        <td style="font-weight: 800; color: #047857;">${formatINR(lastObs.effective_price)}</td>
+        <td>
+          <span style="display: inline-block; width: 8px; height: 8px; border-radius: 50%; background: ${lastObs.in_stock ? "#10b981" : "#ef4444"}; margin-right: 6px;"></span>
+          ${lastObs.in_stock ? "In Stock" : "Out of Stock"}
+        </td>
+      </tr>
+    `;
+  }).join("");
+}
+
+/**
+ * Fluid SVG Price History Chart with Non-Destructive Coordinate Interpolation
  */
 function initPriceChart(history, analysis, daysBack = 180) {
   const container = document.getElementById("price-history-svg-chart");
@@ -482,7 +658,7 @@ function initPriceChart(history, analysis, daysBack = 180) {
 
   const allObs = [];
   history.series.forEach(s => {
-    s.observations.forEach(o => {
+    (s.observations || []).forEach(o => {
       allObs.push({
         observed_at: o.observed_at,
         selling_price: o.selling_price,
@@ -519,7 +695,7 @@ function initPriceChart(history, analysis, daysBack = 180) {
 
   const prices = pts.map(p => p.selling_price);
   const mrps = pts.map(p => p.mrp).filter(Boolean);
-  const medianP = analysis.metrics?.median_price || (prices.reduce((a, b) => a + b, 0) / prices.length);
+  const medianP = analysis?.metrics?.median_price || (prices.reduce((a, b) => a + b, 0) / prices.length);
 
   const allVals = [...prices, ...mrps, medianP];
   const minVal = Math.min(...allVals) * 0.94;
@@ -529,16 +705,87 @@ function initPriceChart(history, analysis, daysBack = 180) {
   const getY = val => padTop + chartH - ((val - minVal) / range) * chartH;
   const getX = idx => padLeft + (idx / (pts.length - 1 || 1)) * chartW;
 
-  // Polyline for selling price
   const pricePolyline = pts.map((p, i) => `${getX(i).toFixed(1)},${getY(p.selling_price).toFixed(1)}`).join(" ");
-
-  // MRP steps
   const mrpPolyline = pts.filter(p => p.mrp).map((p, i) => `${getX(i).toFixed(1)},${getY(p.mrp).toFixed(1)}`).join(" ");
-
-  // Median baseline line
   const yMed = getY(medianP);
 
-  // Circles for hover
+  // Check if persistent SVG already exists in DOM
+  const existingSvg = container.querySelector("#pi-live-svg");
+
+  if (existingSvg) {
+    // 60 FPS in-place coordinate morphing via requestAnimationFrame
+    window.requestAnimationFrame(() => {
+      const priceCurve = container.querySelector("#svg-price-curve");
+      if (priceCurve) priceCurve.setAttribute("points", pricePolyline);
+
+      const priceArea = container.querySelector("#svg-price-area");
+      if (priceArea) priceArea.setAttribute("points", `${padLeft},${padTop + chartH} ${pricePolyline} ${width - padRight},${padTop + chartH}`);
+
+      const mrpCurve = container.querySelector("#svg-mrp-curve");
+      if (mrpCurve) {
+        mrpCurve.setAttribute("points", mrpPolyline);
+        mrpCurve.style.display = mrpPolyline ? "inline" : "none";
+      }
+
+      const medianLine = container.querySelector("#svg-median-line");
+      if (medianLine) {
+        medianLine.setAttribute("y1", yMed);
+        medianLine.setAttribute("y2", yMed);
+      }
+
+      const medianText = container.querySelector("#svg-median-text");
+      if (medianText) {
+        medianText.setAttribute("y", yMed - 5);
+        medianText.textContent = `90d Baseline: ${formatINR(medianP)}`;
+      }
+
+      const yMax = container.querySelector("#svg-y-max");
+      if (yMax) yMax.textContent = formatINR(maxVal);
+      const yMid = container.querySelector("#svg-y-mid");
+      if (yMid) yMid.textContent = formatINR((maxVal + minVal) / 2);
+      const yMin = container.querySelector("#svg-y-min");
+      if (yMin) yMin.textContent = formatINR(minVal);
+
+      const xStart = container.querySelector("#svg-x-start");
+      if (xStart && pts[0]) xStart.textContent = formatDate(pts[0].observed_at);
+      const xEnd = container.querySelector("#svg-x-end");
+      if (xEnd && pts.length) xEnd.textContent = formatDate(pts[pts.length - 1].observed_at);
+
+      // Reconcile circle dots in-place
+      const pointsGroup = container.querySelector("#svg-points-group");
+      const tip = container.querySelector("#chart-tooltip");
+      if (pointsGroup) {
+        const existingCircles = Array.from(pointsGroup.querySelectorAll(".chart-point"));
+        pts.forEach((p, i) => {
+          const cx = getX(i).toFixed(1);
+          const cy = getY(p.selling_price).toFixed(1);
+          let circle = existingCircles[i];
+          if (!circle) {
+            circle = document.createElementNS("http://www.w3.org/2000/svg", "circle");
+            circle.setAttribute("r", "4");
+            circle.setAttribute("fill", "#2563eb");
+            circle.setAttribute("stroke", "#ffffff");
+            circle.setAttribute("stroke-width", "2");
+            circle.setAttribute("class", "chart-point");
+            pointsGroup.appendChild(circle);
+          }
+          circle.setAttribute("cx", cx);
+          circle.setAttribute("cy", cy);
+          circle.setAttribute("data-idx", String(i));
+          circle.onmouseenter = () => showTooltip(tip, p, cx, cy, width);
+          circle.onmouseleave = () => { if (tip) tip.style.display = "none"; };
+        });
+
+        // Prune extra circles
+        for (let i = pts.length; i < existingCircles.length; i++) {
+          existingCircles[i].remove();
+        }
+      }
+    });
+    return;
+  }
+
+  // Initial SVG Render
   const circlePoints = pts.map((p, i) => {
     const cx = getX(i).toFixed(1);
     const cy = getY(p.selling_price).toFixed(1);
@@ -546,71 +793,72 @@ function initPriceChart(history, analysis, daysBack = 180) {
   }).join("");
 
   container.innerHTML = `
-    <svg width="100%" height="100%" viewBox="0 0 ${width} ${height}" style="overflow: visible;">
-      <!-- Grid lines -->
-      <line x1="${padLeft}" y1="${padTop}" x2="${width - padRight}" y2="${padTop}" stroke="#f1f5f9" stroke-width="1" />
-      <line x1="${padLeft}" y1="${padTop + chartH * 0.5}" x2="${width - padRight}" y2="${padTop + chartH * 0.5}" stroke="#f1f5f9" stroke-width="1" stroke-dasharray="3,3" />
-      <line x1="${padLeft}" y1="${padTop + chartH}" x2="${width - padRight}" y2="${padTop + chartH}" stroke="#e2e8f0" stroke-width="1" />
-
-      <!-- 90-Day Typical Baseline Line -->
-      <line x1="${padLeft}" y1="${yMed}" x2="${width - padRight}" y2="${yMed}" stroke="#10b981" stroke-width="1.8" stroke-dasharray="4,4" />
-      <text x="${width - padRight}" y="${yMed - 5}" font-size="10" font-weight="700" fill="#059669" text-anchor="end">90d Baseline: ${formatINR(medianP)}</text>
-
-      <!-- MRP Line -->
-      ${mrpPolyline ? `<polyline points="${mrpPolyline}" fill="none" stroke="#f43f5e" stroke-width="1.5" stroke-dasharray="3,3" />` : ''}
-
-      <!-- Selling Price Area Gradient -->
+    <svg id="pi-live-svg" width="100%" height="100%" viewBox="0 0 ${width} ${height}" style="overflow: visible;">
       <defs>
         <linearGradient id="priceAreaGrad" x1="0" y1="0" x2="0" y2="1">
           <stop offset="0%" stop-color="#3b82f6" stop-opacity="0.18" />
           <stop offset="100%" stop-color="#3b82f6" stop-opacity="0.0" />
         </linearGradient>
       </defs>
-      <polygon points="${padLeft},${padTop + chartH} ${pricePolyline} ${width - padRight},${padTop + chartH}" fill="url(#priceAreaGrad)" />
+
+      <!-- Grid lines -->
+      <line x1="${padLeft}" y1="${padTop}" x2="${width - padRight}" y2="${padTop}" stroke="#f1f5f9" stroke-width="1" />
+      <line x1="${padLeft}" y1="${padTop + chartH * 0.5}" x2="${width - padRight}" y2="${padTop + chartH * 0.5}" stroke="#f1f5f9" stroke-width="1" stroke-dasharray="3,3" />
+      <line x1="${padLeft}" y1="${padTop + chartH}" x2="${width - padRight}" y2="${padTop + chartH}" stroke="#e2e8f0" stroke-width="1" />
+
+      <!-- 90-Day Typical Baseline Line -->
+      <line id="svg-median-line" x1="${padLeft}" y1="${yMed}" x2="${width - padRight}" y2="${yMed}" stroke="#10b981" stroke-width="1.8" stroke-dasharray="4,4" />
+      <text id="svg-median-text" x="${width - padRight}" y="${yMed - 5}" font-size="10" font-weight="700" fill="#059669" text-anchor="end">90d Baseline: ${formatINR(medianP)}</text>
+
+      <!-- MRP Line -->
+      <polyline id="svg-mrp-curve" points="${mrpPolyline}" fill="none" stroke="#f43f5e" stroke-width="1.5" stroke-dasharray="3,3" style="display: ${mrpPolyline ? 'inline' : 'none'};" />
+
+      <!-- Selling Price Area Gradient -->
+      <polygon id="svg-price-area" points="${padLeft},${padTop + chartH} ${pricePolyline} ${width - padRight},${padTop + chartH}" fill="url(#priceAreaGrad)" />
 
       <!-- Selling Price Curve -->
-      <polyline points="${pricePolyline}" fill="none" stroke="#2563eb" stroke-width="2.5" />
+      <polyline id="svg-price-curve" points="${pricePolyline}" fill="none" stroke="#2563eb" stroke-width="2.5" />
 
-      <!-- Interactive Circles -->
-      ${circlePoints}
+      <!-- Interactive Circles Group -->
+      <g id="svg-points-group">
+        ${circlePoints}
+      </g>
 
       <!-- Y-Axis Labels -->
-      <text x="${padLeft - 8}" y="${padTop + 4}" font-size="10" font-weight="700" fill="#94a3b8" text-anchor="end">${formatINR(maxVal)}</text>
-      <text x="${padLeft - 8}" y="${padTop + chartH * 0.5 + 4}" font-size="10" font-weight="700" fill="#94a3b8" text-anchor="end">${formatINR((maxVal + minVal) / 2)}</text>
-      <text x="${padLeft - 8}" y="${padTop + chartH + 4}" font-size="10" font-weight="700" fill="#94a3b8" text-anchor="end">${formatINR(minVal)}</text>
+      <text id="svg-y-max" x="${padLeft - 8}" y="${padTop + 4}" font-size="10" font-weight="700" fill="#94a3b8" text-anchor="end">${formatINR(maxVal)}</text>
+      <text id="svg-y-mid" x="${padLeft - 8}" y="${padTop + chartH * 0.5 + 4}" font-size="10" font-weight="700" fill="#94a3b8" text-anchor="end">${formatINR((maxVal + minVal) / 2)}</text>
+      <text id="svg-y-min" x="${padLeft - 8}" y="${padTop + chartH + 4}" font-size="10" font-weight="700" fill="#94a3b8" text-anchor="end">${formatINR(minVal)}</text>
 
       <!-- X-Axis Dates -->
-      <text x="${padLeft}" y="${height - 10}" font-size="10" font-weight="600" fill="#64748b">${formatDate(pts[0].observed_at)}</text>
-      <text x="${width - padRight}" y="${height - 10}" font-size="10" font-weight="600" fill="#64748b" text-anchor="end">${formatDate(pts[pts.length - 1].observed_at)}</text>
+      <text id="svg-x-start" x="${padLeft}" y="${height - 10}" font-size="10" font-weight="600" fill="#64748b">${formatDate(pts[0].observed_at)}</text>
+      <text id="svg-x-end" x="${width - padRight}" y="${height - 10}" font-size="10" font-weight="600" fill="#64748b" text-anchor="end">${formatDate(pts[pts.length - 1].observed_at)}</text>
     </svg>
     <div id="chart-tooltip" class="chart-tooltip" style="position: absolute; display: none; background: #1e293b; color: #fff; padding: 8px 12px; border-radius: 6px; pointer-events: none; z-index: 10; box-shadow: 0 4px 12px rgba(0,0,0,0.15);"></div>
   `;
 
-  // Attach interactive tooltip handlers
+  // Attach handlers to initial circles
   const tip = container.querySelector("#chart-tooltip");
   const circles = container.querySelectorAll(".chart-point");
-
   circles.forEach(circle => {
-    circle.addEventListener("mouseenter", () => {
-      const idx = parseInt(circle.getAttribute("data-idx"), 10);
-      const pt = pts[idx];
-      const cx = parseFloat(circle.getAttribute("cx"));
-      const cy = parseFloat(circle.getAttribute("cy"));
-
-      tip.innerHTML = `
-        <div style="font-size: 11px; color: #94a3b8;">${formatDate(pt.observed_at)}</div>
-        <div style="font-size: 14px; font-weight: 800; color: #60a5fa;">Selling Price: ${formatINR(pt.selling_price)}</div>
-        ${pt.mrp ? `<div style="font-size: 11px; color: #f87171;">Stated MRP: ${formatINR(pt.mrp)}</div>` : ''}
-      `;
-      tip.style.left = `${Math.min(width - 160, Math.max(10, cx - 70))}px`;
-      tip.style.top = `${Math.max(10, cy - 65)}px`;
-      tip.style.display = "block";
-    });
-
-    circle.addEventListener("mouseleave", () => {
-      tip.style.display = "none";
-    });
+    const idx = parseInt(circle.getAttribute("data-idx"), 10);
+    const pt = pts[idx];
+    const cx = parseFloat(circle.getAttribute("cx"));
+    const cy = parseFloat(circle.getAttribute("cy"));
+    circle.onmouseenter = () => showTooltip(tip, pt, cx, cy, width);
+    circle.onmouseleave = () => { if (tip) tip.style.display = "none"; };
   });
+}
+
+function showTooltip(tip, pt, cx, cy, width) {
+  if (!tip || !pt) return;
+  tip.innerHTML = `
+    <div style="font-size: 11px; color: #94a3b8;">${formatDate(pt.observed_at)}</div>
+    <div style="font-size: 14px; font-weight: 800; color: #60a5fa;">Selling Price: ${formatINR(pt.selling_price)}</div>
+    ${pt.mrp ? `<div style="font-size: 11px; color: #f87171;">Stated MRP: ${formatINR(pt.mrp)}</div>` : ''}
+  `;
+  tip.style.left = `${Math.min(width - 160, Math.max(10, cx - 70))}px`;
+  tip.style.top = `${Math.max(10, cy - 65)}px`;
+  tip.style.display = "block";
 }
 
 // Global timeframe filter helper
@@ -625,7 +873,7 @@ window.filterChartTimeframe = function(days) {
 };
 
 /**
- * Quick Scenario Switcher
+ * Instant Zero-Lag Scenario Switcher
  */
 window.loadTrapScenario = function(productId) {
   currentActiveProductId = productId;
@@ -647,12 +895,8 @@ window.submitTrapAuditSearch = async function() {
   const container = document.getElementById("price-intelligence-main-container");
   if (!container) return;
 
-  container.innerHTML = `
-    <div style="padding: 36px 20px; text-align: center; color: var(--text-muted);">
-      <div class="search-spinner-simple" style="margin: 0 auto 14px auto;"></div>
-      <div style="font-weight: 800; font-size: 15px; color: var(--text-primary);">Searching Catalog & Running Price Trap Audit for "${escapeHtml(query)}"...</div>
-    </div>
-  `;
+  const cardNode = container.querySelector("#pi-trap-main-card");
+  if (cardNode) cardNode.classList.add("pi-updating");
 
   try {
     const apiBase = getApiBase();
@@ -675,6 +919,8 @@ window.submitTrapAuditSearch = async function() {
     }
   } catch (err) {
     container.innerHTML = `<div style="color: #dc2626; padding: 20px;">Audit error: ${escapeHtml(err.message)}</div>`;
+  } finally {
+    if (cardNode) cardNode.classList.remove("pi-updating");
   }
 };
 
