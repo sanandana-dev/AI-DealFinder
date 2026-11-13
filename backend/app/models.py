@@ -300,6 +300,12 @@ class ScoredOffer(BaseModel):
     discount_status: Optional[str] = None
     age_match: Optional[str] = None
     gender_match: Optional[str] = None
+    price_explanation: Optional[Dict[str, Any]] = None
+    hbpr_score: Optional[float] = None
+    recommendation_badge: Optional[str] = None
+    badge_label: Optional[str] = None
+    attribution_text: Optional[str] = None
+    hbpr_subscores: Optional[Dict[str, float]] = None
 
     def __getattr__(self, name: str) -> Any:
         # Delegate unknown attribute lookups to nested offer for backward compatibility
@@ -434,6 +440,17 @@ class UnifiedProductOffer(BaseModel):
     verified_discount_pct: Optional[float] = None
     verified_discount_basis: Optional[str] = None
     offer_id: Optional[str] = None
+    retailer_name: Optional[str] = None
+    currency: str = "INR"
+    in_stock: bool = True
+    verification_status: str = "CACHED"
+    data_freshness: Optional[str] = None
+
+    def model_post_init(self, __context: Any) -> None:
+        if not self.retailer_name:
+            self.retailer_name = self.store
+        if self.availability:
+            self.in_stock = (self.availability == "in_stock")
 
 
 class UnifiedProductItem(BaseModel):
@@ -479,6 +496,12 @@ class UnifiedProductItem(BaseModel):
     value_score: Optional[float] = None
     age_match: Optional[str] = None
     gender_match: Optional[str] = None
+    price_explanation: Optional[Dict[str, Any]] = None
+    hbpr_score: Optional[float] = None
+    recommendation_badge: Optional[str] = None
+    badge_label: Optional[str] = None
+    attribution_text: Optional[str] = None
+    hbpr_subscores: Optional[Dict[str, float]] = None
 
 
 class SearchResponse(BaseModel):
@@ -700,4 +723,36 @@ class SourceHealthStatus(BaseModel):
     consecutive_failures: int = 0
     last_success_at: Optional[str] = None
     last_failure_at: Optional[str] = None
+
+
+class VerificationStatus(str, Enum):
+    LIVE_VERIFIED = "LIVE_VERIFIED"
+    CACHED = "CACHED"
+    STALE = "STALE"
+    RATE_LIMITED = "RATE_LIMITED"
+    UNAVAILABLE = "UNAVAILABLE"
+    NOT_CHECKED = "NOT_CHECKED"
+
+
+class PriceObservation(BaseModel):
+    id: Optional[int] = None
+    product_id: str
+    retailer_name: str
+    price: float
+    currency: str = "INR"
+    in_stock: bool = True
+    source_type: str = "LIVE_SCRAPE"
+    verification_status: str = "LIVE_VERIFIED"
+    data_freshness: Optional[str] = None
+    observed_at: str = Field(default_factory=lambda: datetime.now(timezone.utc).isoformat())
+
+
+class RetailerCircuitState(BaseModel):
+    retailer_name: str
+    state: str = "CLOSED"  # CLOSED, OPEN, HALF_OPEN
+    failure_count: int = 0
+    cooldown_until: Optional[str] = None
+    last_error_status: Optional[int] = None
+    updated_at: Optional[str] = None
+
 

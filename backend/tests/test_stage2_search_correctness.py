@@ -375,13 +375,16 @@ titles = [
 results = [normalize_brand(t) for t in titles]
 print(",".join(str(r) for r in results))
 """
+    backend_dir = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
     env0 = os.environ.copy()
     env0["PYTHONHASHSEED"] = "0"
+    env0["PYTHONPATH"] = backend_dir + (os.pathsep + env0["PYTHONPATH"] if "PYTHONPATH" in env0 else "")
     p0 = subprocess.run([sys.executable, "-c", code], env=env0, capture_output=True, text=True, check=True)
     out0 = p0.stdout.strip()
 
     env42 = os.environ.copy()
     env42["PYTHONHASHSEED"] = "42"
+    env42["PYTHONPATH"] = backend_dir + (os.pathsep + env42["PYTHONPATH"] if "PYTHONPATH" in env42 else "")
     p42 = subprocess.run([sys.executable, "-c", code], env=env42, capture_output=True, text=True, check=True)
     out42 = p42.stdout.strip()
 

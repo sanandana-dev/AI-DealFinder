@@ -383,6 +383,19 @@ async def fetch_html_ex(
 
     html, status = await _fetch_single_attempt(url, params, headers, effective_timeout)
 
+    # Exponential backoff with jitter on upstream 429 rate limit
+    if status == 429:
+        max_rate_limit_retries = 1 if mode == "interactive" else 2
+        for attempt in range(max_rate_limit_retries):
+            backoff = (0.3 * (2 ** attempt)) + random.uniform(0.05, 0.2)
+            logger.info(
+                f"[Scraper] Upstream 429 rate limit for {url}; retrying after {backoff:.2f}s backoff (attempt {attempt+1}/{max_rate_limit_retries})"
+            )
+            await asyncio.sleep(backoff)
+            html, status = await _fetch_single_attempt(url, params, headers, effective_timeout)
+            if status != 429:
+                break
+
     fetch_time = datetime.now(timezone.utc)
     if status == 408:
         return FetchResult(

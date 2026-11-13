@@ -426,6 +426,11 @@ function handleRouteChange() {
   } else if (hash.startsWith("#/watchlist")) {
     openWatchlistModal();
     window.location.hash = "#dashboard";
+  } else if (hash.startsWith("#/price-trap-detector") || hash.startsWith("#price-trap-detector")) {
+    const rawPid = getQueryParamFromHash("pid") || "";
+    showPriceTrapDetectorView(rawPid || null);
+  } else if (hash.startsWith("#/datasets") || hash.startsWith("#datasets")) {
+    showDatasetsView();
   } else if (hash.startsWith("#section-")) {
     const sectionId = hash.substring(1);
     showDashboardView(sectionId);
@@ -438,11 +443,83 @@ function handleRouteChange() {
 }
 
 function hideAllViews() {
-  const ids = ["view-dashboard", "view-category", "view-check", "view-compare", "view-ask", "view-investigate"];
+  const ids = [
+    "view-dashboard",
+    "view-category",
+    "view-check",
+    "view-compare",
+    "view-ask",
+    "view-investigate",
+    "view-price-trap-detector",
+    "view-datasets"
+  ];
   ids.forEach(id => {
     const el = document.getElementById(id);
     if (el) el.style.display = "none";
   });
+}
+
+function showPriceTrapDetectorView(productId = null) {
+  hideAllViews();
+  const vTrap = document.getElementById("view-price-trap-detector");
+  if (vTrap) vTrap.style.display = "block";
+
+  document.querySelectorAll(".nav-link").forEach(l => l.classList.remove("active"));
+  const navTrap = document.getElementById("nav-link-trap-detector");
+  if (navTrap) navTrap.classList.add("active");
+
+  window.scrollTo(0, 0);
+
+  const targetPid = productId || "synth_asus_vivobook_16x";
+  if (typeof window.renderPriceIntelligenceView === "function") {
+    window.renderPriceIntelligenceView("price-intelligence-main-container", targetPid);
+  }
+}
+
+function showDatasetsView() {
+  hideAllViews();
+  const vData = document.getElementById("view-datasets");
+  if (vData) vData.style.display = "block";
+
+  document.querySelectorAll(".nav-link").forEach(l => l.classList.remove("active"));
+  const navData = document.getElementById("nav-link-datasets");
+  if (navData) navData.classList.add("active");
+
+  window.scrollTo(0, 0);
+
+  if (typeof window.renderDatasetDashboard === "function") {
+    window.renderDatasetDashboard("dataset-dashboard-container");
+  }
+}
+
+window.showPriceTrapDetectorView = showPriceTrapDetectorView;
+window.showDatasetsView = showDatasetsView;
+
+if (!window.openTrapAuditModal) {
+  window.openTrapAuditModal = function(productId, productTitle) {
+    const modal = document.getElementById("modal-trap-audit");
+    const titleEl = document.getElementById("trap-audit-modal-title");
+    const contentEl = document.getElementById("trap-audit-modal-content");
+    if (!modal || !contentEl) return;
+    if (titleEl) {
+      titleEl.textContent = `🚨 Price Trap & Authenticity Audit: ${productTitle || productId}`;
+    }
+    modal.classList.add("active");
+    modal.style.display = "flex";
+    if (typeof window.renderPriceIntelligenceView === "function") {
+      window.renderPriceIntelligenceView("trap-audit-modal-content", productId);
+    }
+  };
+}
+
+if (!window.closeTrapAuditModal) {
+  window.closeTrapAuditModal = function() {
+    const modal = document.getElementById("modal-trap-audit");
+    if (modal) {
+      modal.classList.remove("active");
+      modal.style.display = "none";
+    }
+  };
 }
 
 function showInvestigateView(url) {
@@ -572,8 +649,8 @@ function renderSearchShell(query, isNewQuery = true) {
   if (iconEl) iconEl.textContent = "🔍";
   if (titleEl) titleEl.textContent = query ? `Results for "${query}"` : "Product Search";
   if (descEl) descEl.textContent = "Fast price discovery across top retailers • Background empirical verification active.";
-  if (storesBadge) storesBadge.textContent = "10 stores tracked";
-  if (isNewQuery && countEl) countEl.textContent = "Searching...";
+  if (storesBadge) storesBadge.textContent = "Stores active";
+  if (isNewQuery && countEl) countEl.textContent = "Searching..."; const auditEl = document.getElementById("category-metric-audit"); if (auditEl) auditEl.textContent = "Empirical Verification";
 
   // Render Electronics subcategories for filtering search results:
   const pillsWrap = document.getElementById("category-subcategories-bar");
@@ -726,6 +803,10 @@ function handleHeroSearchSubmit(event) {
     return;
   }
 
+  if (val.length < 3) {
+    return;
+  }
+
   if (AppState.searchDebounceTimer) {
     clearTimeout(AppState.searchDebounceTimer);
     AppState.searchDebounceTimer = null;
@@ -733,7 +814,7 @@ function handleHeroSearchSubmit(event) {
   AppState.searchDebounceTimer = setTimeout(() => {
     AppState.searchDebounceTimer = null;
     triggerSearch(val);
-  }, 250);
+  }, 400);
 }
 
 function handleCategorySearchSubmit(event) {
@@ -747,6 +828,10 @@ function handleCategorySearchSubmit(event) {
     return;
   }
 
+  if (val.length < 3) {
+    return;
+  }
+
   if (AppState.searchDebounceTimer) {
     clearTimeout(AppState.searchDebounceTimer);
     AppState.searchDebounceTimer = null;
@@ -754,7 +839,7 @@ function handleCategorySearchSubmit(event) {
   AppState.searchDebounceTimer = setTimeout(() => {
     AppState.searchDebounceTimer = null;
     triggerSearch(val);
-  }, 250);
+  }, 400);
 }
 
 function handleAskPageSearchSubmit(event) {
@@ -2410,7 +2495,7 @@ function renderCategoryShell(slug) {
   if (titleEl) titleEl.textContent = meta.name;
   if (descEl) descEl.textContent = meta.desc;
   const storesBadge = document.getElementById("category-metric-stores");
-  if (storesBadge) storesBadge.textContent = "10 stores tracked";
+  if (storesBadge) storesBadge.textContent = "Stores active";
 
   // Subcategory Pills
   const pillsWrap = document.getElementById("category-subcategories-bar");
@@ -2750,6 +2835,16 @@ function normalizeProductToCard(item) {
     recommendation: recommendation,
     confidence_level: confidenceLevel,
     variant_key: variantKey,
+    product_id: item.product_id || (item.best_offer && item.best_offer.offer && item.best_offer.offer.offer_id) || variantKey,
+    source: item.source || (item.best_offer && item.best_offer.offer && item.best_offer.offer.store_id) || "catalog",
+    hbpr_score: item.hbpr_score !== undefined ? item.hbpr_score : (item.best_offer && item.best_offer.hbpr_score !== undefined ? item.best_offer.hbpr_score : null),
+    recommendation_badge: item.recommendation_badge || (item.best_offer && item.best_offer.recommendation_badge) || null,
+    badge_label: item.badge_label || (item.best_offer && item.best_offer.badge_label) || null,
+    attribution_text: item.attribution_text || (item.best_offer && item.best_offer.attribution_text) || null,
+    hbpr_subscores: item.hbpr_subscores || (item.best_offer && item.best_offer.hbpr_subscores) || null,
+    rating: item.rating || (item.best_offer && item.best_offer.offer && (item.best_offer.offer.rating || item.best_offer.offer.seller_rating)) || null,
+    last_checked: item.last_checked || (item.best_offer && item.best_offer.offer && item.best_offer.offer.checked_at) || null,
+    price_explanation: item.price_explanation || (item.best_offer && item.best_offer.price_explanation) || null,
     cheapest_elsewhere_savings: savings,
     cheapest_elsewhere_store: altStore,
     requirement_match_score: item.requirement_match_score,
@@ -2900,6 +2995,21 @@ function reconcileGridResults(container, deals) {
   });
 }
 
+function renderVerificationBadge(status, freshness) {
+  const normStatus = (status || "CACHED").toUpperCase();
+  if (normStatus === "LIVE_VERIFIED") {
+    return `<span class="badge-verification badge-live" title="Verified against retailer live data">${escapeHTML(freshness || "Verified Live")}</span>`;
+  } else if (normStatus === "RATE_LIMITED") {
+    return `<span class="badge-verification badge-ratelimited" title="Retailer rate limited; queueing update">${escapeHTML(freshness || "Queueing Update")}</span>`;
+  } else if (normStatus === "UNAVAILABLE") {
+    return `<span class="badge-verification badge-unavailable" title="Item currently out of stock or unreachable">${escapeHTML(freshness || "Out of Stock")}</span>`;
+  } else if (normStatus === "STALE") {
+    return `<span class="badge-verification badge-stale" title="Price observation older than 12 hours">${escapeHTML(freshness || "Cached (Stale)")}</span>`;
+  } else {
+    return `<span class="badge-verification badge-cached" title="Cached from Trust Ledger">${escapeHTML(freshness || "Cached")}</span>`;
+  }
+}
+
 // ==========================================================================
 // Card Renderers (Preserving Real Discount & Epistemic Honesty)
 // ==========================================================================
@@ -2923,6 +3033,52 @@ function renderDealCard(deal) {
   const hasPriceAlerts = canUseFeature("price_alerts");
   const hasCompare = canUseFeature("compare");
   const hasAiDealAnalysis = canUseFeature("ai_deal_analysis");
+
+  // HBPR-DCC Intelligence Badges & Attribution
+  let hbprBadgeHtml = "";
+  if (deal.recommendation_badge) {
+    const b = String(deal.recommendation_badge).toUpperCase();
+    let bClass = "hbpr-badge-wait";
+    let bIcon = "⏳";
+    if (b.includes("BUY")) {
+      bClass = "hbpr-badge-buy-now";
+      bIcon = "🚀";
+    } else if (b.includes("BEST")) {
+      bClass = "hbpr-badge-best-seller";
+      bIcon = "👑";
+    } else if (b.includes("RISING")) {
+      bClass = "hbpr-badge-rising-star";
+      bIcon = "⭐";
+    } else if (b.includes("AVOID")) {
+      bClass = "hbpr-badge-avoid";
+      bIcon = "⚠️";
+    }
+    hbprBadgeHtml = `<span class="hbpr-badge ${bClass}" title="${escapeHTML(deal.badge_label || deal.recommendation_badge)}">${bIcon} ${escapeHTML(deal.recommendation_badge)}</span>`;
+  }
+
+  let hbprAttributionHtml = "";
+  if (deal.attribution_text) {
+    hbprAttributionHtml = `
+      <div class="card-hbpr-attribution" title="HBPR-DCC Algorithmic Explanation">
+        <span>💡</span>
+        <span>${escapeHTML(deal.attribution_text)}</span>
+      </div>
+    `;
+  }
+
+  let hbprSubscoresHtml = "";
+  if (deal.hbpr_subscores) {
+    const sub = deal.hbpr_subscores;
+    hbprSubscoresHtml = `
+      <div class="card-hbpr-subscores" title="5-Dimensional Intelligence Scores">
+        <span class="hbpr-subscore-pill" title="Customer Review Intelligence (Bayesian + Recency + Sentiment)">Reviews: ${(Number(sub.s_rev || 0) * 100).toFixed(0)}</span>
+        <span class="hbpr-subscore-pill" title="Popularity & Sales Velocity Intelligence">Popularity: ${(Number(sub.s_pop || 0) * 100).toFixed(0)}</span>
+        <span class="hbpr-subscore-pill" title="Seller Reputation & Verification Intelligence">Seller: ${(Number(sub.s_sel || 0) * 100).toFixed(0)}</span>
+        <span class="hbpr-subscore-pill" title="Product Quality & Brand Authority">Quality: ${(Number(sub.s_qual || 0) * 100).toFixed(0)}</span>
+        <span class="hbpr-subscore-pill" title="Deal & 90-Day Rolling Price Stability">Deal: ${(Number(sub.s_deal || 0) * 100).toFixed(0)}</span>
+      </div>
+    `;
+  }
 
   // Image
   const imgUrl = deal.image_url || `https://images.unsplash.com/photo-1526170375885-4d8ecf77b99f?auto=format&fit=crop&w=400&q=80`;
@@ -3033,6 +3189,51 @@ function renderDealCard(deal) {
     `;
   }
 
+  // Card-Level Pro Price Trap & Authenticity Audit Pill
+  let trapAuditHtml = "";
+  const cardProductId = deal.product_id || deal.id || deal.variant_key || vKey;
+  const rawTraps = deal.trap_flags || (deal.price_explanation && deal.price_explanation.trap_flags) || [];
+  const trapList = Array.isArray(rawTraps) ? rawTraps : [];
+
+  const isAvoidOrSuspicious = deal.is_suspicious_discount || (deal.recommendation || "").toUpperCase() === "AVOID" || trapList.length > 0;
+
+  if (isAvoidOrSuspicious) {
+    let topTrapTitle = "Price Trap Detected";
+    if (trapList.length > 0) {
+      const first = trapList[0];
+      topTrapTitle = typeof first === "string" ? first : (first.title || first.code || "Price Trap Detected");
+    } else if (deal.is_suspicious_discount) {
+      topTrapTitle = "Inflated Reference Price";
+    } else if ((deal.recommendation || "").toUpperCase() === "AVOID") {
+      topTrapTitle = "Poor Value / Risky Timing";
+    }
+
+    trapAuditHtml = `
+      <div class="card-trap-alert" onclick="window.openTrapAuditModal('${escapeHTML(cardProductId)}', '${escapeHTML(title.replace(/'/g, "\\'"))}')">
+        <span class="trap-pill-icon">🚨</span>
+        <span class="trap-pill-text">Price Trap: ${escapeHTML(topTrapTitle)}</span>
+        <span class="trap-pill-action">Inspect Audit →</span>
+      </div>
+    `;
+  } else if ((verPct !== null && verPct !== undefined && verPct > 5) || (deal.recommendation || "").toUpperCase() === "BUY_NOW") {
+    const savingsPct = (verPct !== null && verPct !== undefined && verPct > 0) ? Math.round(verPct) : (dispPct || 0);
+    trapAuditHtml = `
+      <div class="card-trap-clean" onclick="window.openTrapAuditModal('${escapeHTML(cardProductId)}', '${escapeHTML(title.replace(/'/g, "\\'"))}')">
+        <span class="clean-pill-icon">✅</span>
+        <span class="clean-pill-text">Verified Real Deal • ${savingsPct}% True Savings</span>
+        <span class="clean-pill-action">Audit →</span>
+      </div>
+    `;
+  } else {
+    trapAuditHtml = `
+      <div class="card-trap-clean" style="border-color: var(--border-subtle); color: var(--text-muted); background: var(--bg-hover);" onclick="window.openTrapAuditModal('${escapeHTML(cardProductId)}', '${escapeHTML(title.replace(/'/g, "\\'"))}')">
+        <span class="clean-pill-icon">🔍</span>
+        <span class="clean-pill-text">Audited Price Stability</span>
+        <span class="clean-pill-action">Inspect →</span>
+      </div>
+    `;
+  }
+
   // Same Product Cheaper Callout
   let cheaperHtml = "";
   if (savings && savings > 0 && altStore) {
@@ -3129,9 +3330,11 @@ function renderDealCard(deal) {
   return `
     <div class="deal-card" data-vkey="${escapeHTML(vKey)}" data-deal-key="${escapeHTML(vKey)}" data-product-id="${escapeHTML(deal.product_id || deal.id || vKey)}" data-price="${price !== undefined ? price : 0}" data-score="${deal.deal_score !== null && deal.deal_score !== undefined ? deal.deal_score : ''}">
       <div class="card-header-tags">
+        ${hbprBadgeHtml}
         <span class="discount-badge-red">-${dispPct}%</span>
         <span class="deal-auth-badge ${dealBadgeClass}">${escapeHTML(dealBadgeText)}</span>
-        <span class="store-badge">🏪 ${escapeHTML(store)}</span>
+        <span class="store-badge">🏪 ${escapeHTML(store)}</span>${(deal.source === "dataset" || deal.source === "catalog") ? ' <span class="store-badge" style="background: rgba(14, 165, 233, 0.1); color: #0284c7; border: 1px solid rgba(14, 165, 233, 0.25);" title="Verified product record from DealFinder imported catalog">📦 Catalog</span>' : ''}
+        ${renderVerificationBadge(deal.verification_status || (deal.all_store_offers && deal.all_store_offers[0] ? deal.all_store_offers[0].verification_status : null), deal.data_freshness || (deal.all_store_offers && deal.all_store_offers[0] ? deal.all_store_offers[0].data_freshness : null))}
       </div>
 
       <div class="card-img-wrap" style="cursor: pointer;" data-action="product-click" data-pid="${escapeHTML(deal.product_id || deal.id || vKey)}" data-url="${safeUrl(url)}">
@@ -3147,8 +3350,11 @@ function renderDealCard(deal) {
       </div>
 
       ${verdictRowHtml}
+      ${hbprAttributionHtml}
+      ${hbprSubscoresHtml}
       ${matchScoresHtml}
       ${detectorHtml}
+      ${trapAuditHtml}
       ${cheaperHtml}
 
       <div class="card-footer">
@@ -3249,6 +3455,9 @@ function initSearch() {
       if (catInput && catInput.value !== heroInput.value) {
         catInput.value = heroInput.value;
       }
+      if (AppState.isSearching && AppState.currentSearchQuery !== heroInput.value.trim().toLowerCase()) {
+        cancelActiveSearch("user_typing_new_query");
+      }
     });
   }
 
@@ -3256,6 +3465,9 @@ function initSearch() {
     catInput.addEventListener("input", () => {
       if (heroInput && heroInput.value !== catInput.value) {
         heroInput.value = catInput.value;
+      }
+      if (AppState.isSearching && AppState.currentSearchQuery !== catInput.value.trim().toLowerCase()) {
+        cancelActiveSearch("user_typing_new_query");
       }
     });
   }
@@ -3299,6 +3511,10 @@ async function triggerSearch(rawQuery) {
   }
   const query = (rawQuery || "").trim();
   if (!query) return;
+
+  if (AppState.isSearching && AppState.currentSearchQuery !== cleanQ) {
+    cancelActiveSearch("new_query_submitted");
+  }
 
   // If raw URL entered -> Route to single verdict Check flow
   if (query.startsWith("http://") || query.startsWith("https://")) {
@@ -3562,6 +3778,21 @@ async function executeNaturalSearch(query, options = {}) {
       18000
     );
 
+    if (res.status === 429) {
+      if (countEl) countEl.textContent = "High volume";
+      if (container && thisSearchId === AppState.activeSearchId) {
+        container.innerHTML = `
+          <div class="search-error-state">
+            <div class="search-error-icon">⏳</div>
+            <p class="search-error-title">High search volume right now.</p>
+            <p class="search-error-desc">We are pacing live requests to protect store limits. Please retry in a moment.</p>
+            <button type="button" class="btn-try-again" onclick="executeNaturalSearch('${escapeHTML(normalizedQuery).replace(/'/g, "\\'")}', { force: true })">Retry Now</button>
+          </div>
+        `;
+      }
+      return;
+    }
+
     if (!res.ok) {
       throw new Error(`Search API returned HTTP ${res.status}`);
     }
@@ -3581,10 +3812,14 @@ async function executeNaturalSearch(query, options = {}) {
     const storeChips = document.getElementById("search-store-chips");
     if (storeChips) {
       if (data.source_errors && data.source_errors.length > 0) {
-        storeChips.style.display = "flex";
-        storeChips.innerHTML = data.source_errors
+        let chipsHtml = data.source_errors
           .map(err => `<span class="store-chip-tag" style="background: rgba(239, 68, 68, 0.08); color: #dc2626; border: 1px solid rgba(239, 68, 68, 0.2); font-size: 11px; padding: 2px 8px; border-radius: 12px; margin-right: 6px;">⚠️ ${escapeHTML(err)}</span>`)
           .join("");
+        if ((data.products || data.results || []).length > 0) {
+          chipsHtml += `<span class="store-chip-tag" style="background: rgba(14, 165, 233, 0.08); color: #0284c7; border: 1px solid rgba(14, 165, 233, 0.25); font-size: 11px; padding: 2px 8px; border-radius: 12px;">📦 Catalog Deals Active</span>`;
+        }
+        storeChips.style.display = "flex";
+        storeChips.innerHTML = chipsHtml;
       } else {
         storeChips.style.display = "none";
         storeChips.innerHTML = "";
@@ -3592,8 +3827,29 @@ async function executeNaturalSearch(query, options = {}) {
     }
 
     const storesBadge = document.getElementById("category-metric-stores");
-    if (storesBadge && data.stores_compared) {
-      storesBadge.textContent = `${data.stores_compared} store${data.stores_compared > 1 ? "s" : ""} compared`;
+    if (storesBadge) {
+      if (data.stores_compared && data.stores_compared > 0) {
+        storesBadge.textContent = `${data.stores_compared} store${data.stores_compared > 1 ? "s" : ""} compared`;
+      } else if ((data.products || data.results || []).length > 0) {
+        storesBadge.textContent = "Catalog Verified";
+      } else {
+        storesBadge.textContent = "0 stores active";
+      }
+    }
+    const auditBadge = document.getElementById("category-metric-audit");
+    if (auditBadge) {
+      const prods = data.products || data.results || [];
+      const hasVerified = prods.some(p => {
+        const exp = p.price_explanation || (p.best_offer && p.best_offer.price_explanation);
+        return exp && !exp.verification_status?.is_warming && exp.historical_reference?.difference_pct != null;
+      });
+      if (hasVerified) {
+        auditBadge.textContent = "90-Day Empirical Audit";
+      } else if (prods.length > 0) {
+        auditBadge.textContent = "History Warming / Catalog";
+      } else {
+        auditBadge.textContent = "No History Data";
+      }
     }
 
     const rawProducts = data.products || data.results || [];
@@ -4757,7 +5013,8 @@ function navigateToCompareView() {
     showCompareNotification("Select at least 2 products to compare.", "warning");
     return;
   }
-  window.location.hash = "#/compare";
+  const keys = Array.from(list.keys());
+  window.location.hash = `#/compare?keys=${encodeURIComponent(keys.join(','))}`;
 }
 
 function updateCompareUI() {
@@ -4889,6 +5146,19 @@ function truncateText(str, maxLen = 30) {
   return s.substring(0, maxLen) + "…";
 }
 
+let activeComparePersona = "";
+let compareDiffsOnly = false;
+
+function setComparePersona(pId) {
+  activeComparePersona = (activeComparePersona === pId) ? "" : pId;
+  renderCompareView();
+}
+
+function toggleCompareDiffsOnly() {
+  compareDiffsOnly = !compareDiffsOnly;
+  renderCompareView();
+}
+
 async function renderCompareView() {
   const container = document.getElementById("compare-content-grid");
   if (!container) return;
@@ -4909,8 +5179,19 @@ async function renderCompareView() {
     return;
   }
 
+  // 1. Resolve keys from URL hash or compare list
+  let urlKeys = getQueryParamFromHash("keys");
+  let keys = [];
+  if (urlKeys) {
+    keys = urlKeys.split(",").map(k => k.trim()).filter(Boolean);
+  }
+
   const list = getCompareList();
-  const keys = Array.from(list.keys());
+  if (keys.length < 2 && list.size >= 2) {
+    keys = Array.from(list.keys());
+    // Update hash for deep-linking
+    window.location.hash = `#/compare?keys=${encodeURIComponent(keys.join(','))}`;
+  }
 
   // Ensure bottom dock is hidden when navigating to compare view
   renderBottomCompareBar();
@@ -4928,12 +5209,11 @@ async function renderCompareView() {
   }
 
   if (keys.length === 1) {
-    const single = Array.from(list.values())[0];
     container.innerHTML = `
       <div class="compare-empty-container">
         <div class="compare-empty-icon">⚖️</div>
         <h3>Select At Least 1 More Product</h3>
-        <p>You have selected <strong>"${escapeHTML(single.title)}"</strong>. Select at least 1 more product (up to 4) to run a side-by-side trade-off comparison.</p>
+        <p>You have selected 1 product. Select at least 1 more product (up to 4) to run a side-by-side trade-off comparison.</p>
         <div style="display: flex; gap: 12px; justify-content: center; margin-top: 16px;">
           <button onclick="navigateToDashboard()" class="btn-primary-nav">Add Another Product</button>
           <button onclick="clearCompareSelection()" class="btn-ghost-nav">Clear Selection</button>
@@ -4952,14 +5232,9 @@ async function renderCompareView() {
   `;
 
   try {
-    const res = await fetchWithTimeout(`${API_BASE}/compare`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        variant_keys: keys,
-        products: Array.from(list.values()),
-      }),
-    });
+    const keysParam = encodeURIComponent(keys.join(","));
+    const personaQuery = activeComparePersona ? `&persona=${encodeURIComponent(activeComparePersona)}` : "";
+    const res = await fetchWithTimeout(`${API_BASE}/compare?keys=${keysParam}${personaQuery}`, {}, 8000);
 
     if (res.status === 403) {
       container.innerHTML = `
@@ -4981,9 +5256,21 @@ async function renderCompareView() {
     }
 
     const data = await res.json();
-    const products = data.products || data.items || [];
+    const products = data.products || [];
 
-    if (!products || products.length < 2) {
+    if (list.size === 0 && products.length >= 2) {
+      products.forEach(p => {
+        list.set(p.variant_key, {
+          variant_key: p.variant_key,
+          title: p.title,
+          price: p.best_offer ? p.best_offer.current_price : 0,
+          image_url: p.image_url,
+        });
+      });
+      saveCompareSelection(list);
+    }
+
+    if (products.length < 2) {
       container.innerHTML = `
         <div class="compare-empty-container">
           <div class="compare-empty-icon">⚠️</div>
@@ -4995,56 +5282,92 @@ async function renderCompareView() {
       return;
     }
 
-    const category = data.category || "general";
-    const categoryIcons = {
-      mobiles: "📱 Mobile",
-      laptops: "💻 Laptop",
-      fashion: "👗 Fashion",
-      electronics: "⚡ Electronics",
-      general: "📦 Product",
-    };
-    const catLabel = categoryIcons[category] || "Product";
-
-    const atAGlance = data.at_a_glance || {};
-    const differences = data.differences || [];
-    const specRows = data.spec_rows || [];
+    const category = data.category || "generic";
+    const verdict = data.verdict || {};
+    const keyDiffs = data.key_differences || [];
+    const marginalVal = data.marginal_value || {};
+    const personas = data.personas || [];
+    const specTable = data.spec_table || { rows: [] };
 
     let html = `
       <div class="compare-view-header">
         <div>
-          <div class="compare-header-badge">${catLabel} Comparison</div>
-          <h2 class="section-title" style="margin: 0 0 4px 0;">Product Face-Off Comparison</h2>
-          <p style="font-size: 13px; color: var(--text-muted); margin: 0;">Comparing ${products.length} products with factual trade-offs and verified specifications.</p>
+          <div class="compare-header-badge">${escapeHTML(category.toUpperCase())} Face-Off</div>
+          <h2 class="section-title" style="margin: 0 0 4px 0;">Product Comparison & Decision Engine</h2>
+          <p style="font-size: 13px; color: var(--text-muted); margin: 0;">Factual specifications, historical price truth, and persona-driven verdict.</p>
         </div>
-        <div style="display: flex; gap: 10px; align-items: center;">
-          <button onclick="navigateToDashboard()" class="btn-ghost-nav">← Back to Results</button>
+        <div style="display: flex; gap: 10px; align-items: center; flex-wrap: wrap;">
+          <button onclick="copyCompareShareLink()" class="btn-ghost-nav" style="display: flex; align-items: center; gap: 6px;">
+            🔗 Share Link
+          </button>
+          <button onclick="navigateToDashboard()" class="btn-ghost-nav">← Back to Search</button>
           <button onclick="clearCompareSelection()" class="btn-ghost-nav" style="color: #ef4444;" title="Remove all items">Clear All</button>
         </div>
       </div>
 
-      <!-- 1. Top Product Cards Grid -->
-      <div class="compare-top-cards" style="grid-template-columns: repeat(${products.length}, minmax(220px, 1fr));">
-        ${products.map(p => {
-          const img = p.image_url || "https://images.unsplash.com/photo-1526170375885-4d8ecf77b99f?auto=format&fit=crop&w=400&q=80";
-          const ratingStr = p.rating ? `${Number(p.rating).toFixed(1)} ★` : "Not available";
-          const reviewsStr = p.review_count ? `(${Number(p.review_count).toLocaleString("en-IN")} reviews)` : "";
-          const dealScoreStr = p.deal_score !== null && p.deal_score !== undefined ? `${Math.round(p.deal_score)}/100` : "Evaluating";
-          const recommendation = p.recommendation || "";
-          let scoreBadgeStyle = "background: var(--bg-surface-subtle); color: var(--text-muted); border: 1px solid var(--border-subtle);";
-          if (recommendation.toUpperCase() === "BUY" || (p.deal_score && p.deal_score >= 80)) {
-            scoreBadgeStyle = "background: #ecfdf5; color: #065f46; border: 1px solid #a7f3d0;";
-          } else if (recommendation.toUpperCase() === "WAIT" || (p.deal_score && p.deal_score >= 60)) {
-            scoreBadgeStyle = "background: #fffbeb; color: #92400e; border: 1px solid #fde68a;";
-          }
+      ${data.cross_category_warning ? `
+        <div style="background: #fffbeb; border: 1px solid #fde68a; border-radius: 8px; padding: 12px 16px; margin-bottom: 20px; font-size: 12px; color: #92400e;">
+          ⚠️ ${escapeHTML(data.cross_category_warning)}
+        </div>
+      ` : ""}
 
-          const dispDiscount = p.displayed_discount_pct ? `${Math.round(p.displayed_discount_pct)}% off` : null;
-          const storeName = p.store || p.best_store || (p.stores && p.stores[0]) || "Store";
-          const url = p.url || p.best_store_url || "#";
-          const avail = (p.availability || "in_stock").replace(/_/g, " ");
+      <!-- Buyer Priority / Persona Filter Bar -->
+      <div class="compare-persona-bar" style="display: flex; gap: 8px; margin-bottom: 16px; align-items: center; flex-wrap: wrap; background: #ffffff; padding: 12px 16px; border-radius: 10px; border: 1px solid var(--border-subtle);">
+        <span style="font-size: 13px; font-weight: 700; color: var(--text-primary); margin-right: 6px;">🎯 Prioritize for:</span>
+        <button onclick="setComparePersona('')" class="btn-ghost-nav ${!activeComparePersona ? 'active-persona-pill' : ''}" style="padding: 6px 12px; font-size: 12px; border-radius: 20px; ${!activeComparePersona ? 'background: #2563eb; color: #fff; font-weight: 700;' : ''}">Balanced</button>
+        <button onclick="setComparePersona('budget')" class="btn-ghost-nav ${activeComparePersona === 'budget' ? 'active-persona-pill' : ''}" style="padding: 6px 12px; font-size: 12px; border-radius: 20px; ${activeComparePersona === 'budget' ? 'background: #2563eb; color: #fff; font-weight: 700;' : ''}">💰 Budget Conscious</button>
+        <button onclick="setComparePersona('performance')" class="btn-ghost-nav ${activeComparePersona === 'performance' ? 'active-persona-pill' : ''}" style="padding: 6px 12px; font-size: 12px; border-radius: 20px; ${activeComparePersona === 'performance' ? 'background: #2563eb; color: #fff; font-weight: 700;' : ''}">⚡ Performance Focused</button>
+        <button onclick="setComparePersona('long_term')" class="btn-ghost-nav ${activeComparePersona === 'long_term' ? 'active-persona-pill' : ''}" style="padding: 6px 12px; font-size: 12px; border-radius: 20px; ${activeComparePersona === 'long_term' ? 'background: #2563eb; color: #fff; font-weight: 700;' : ''}">⭐ Long-Term Value</button>
+      </div>
+
+      <!-- 1. Verdict Panel -->
+      <div class="verdict-panel">
+        <div class="verdict-header-row">
+          <div>
+            <h3 class="verdict-headline">${escapeHTML(verdict.headline || "Head-to-Head Comparison")}</h3>
+            <p class="verdict-subtitle">${escapeHTML(verdict.subtitle || "")}</p>
+          </div>
+          <div>
+            ${verdict.verdict === 'WINNER' ? `
+              <span class="verdict-pill verdict-pill-winner">🏆 Top Pick Lead (+${data.scoring ? data.scoring.margin : 0} pts)</span>
+            ` : verdict.verdict === 'TIE' ? `
+              <span class="verdict-pill verdict-pill-tie">⚖️ Virtual Tie</span>
+            ` : `
+              <span class="verdict-pill verdict-pill-insufficient">ℹ️ Insufficient Data</span>
+            `}
+          </div>
+        </div>
+
+        ${verdict.highlights && verdict.highlights.length > 0 ? `
+          <div class="verdict-highlights">
+            ${verdict.highlights.map(h => `
+              <div class="verdict-highlight-item">
+                <span style="color: #10b981; font-weight: 700;">✓</span>
+                <span>${escapeHTML(h)}</span>
+              </div>
+            `).join("")}
+          </div>
+        ` : ""}
+      </div>
+
+      <!-- 2. Sticky Product Cards Grid -->
+      <div class="compare-top-cards" style="grid-template-columns: repeat(${products.length}, minmax(220px, 1fr)); margin-bottom: 24px;">
+        ${products.map((p, idx) => {
+          const img = p.image_url || "https://images.unsplash.com/photo-1526170375885-4d8ecf77b99f?auto=format&fit=crop&w=400&q=80";
+          const bestOffer = p.best_offer || {};
+          const price = bestOffer.current_price || 0;
+          const mrp = bestOffer.mrp;
+          const storeName = bestOffer.store_name || "Store";
+          const url = bestOffer.url || "#";
+          const isWinner = p.is_winner;
+          const rev = p.review_intel || {};
+          const pIntel = p.price_intel || {};
 
           return `
-            <div class="compare-product-card">
-              <button class="compare-card-remove-btn" data-action="remove-compare" data-vkey="${escapeHTML(p.variant_key)}" title="Remove this product">×</button>
+            <div class="compare-product-card" style="${isWinner ? 'border: 2px solid #10b981; position: relative;' : ''}">
+              ${isWinner ? `<div style="position: absolute; top: -12px; left: 16px; background: #10b981; color: #fff; font-size: 11px; font-weight: 800; padding: 2px 10px; border-radius: 12px;">🏆 OVERALL TOP PICK</div>` : ''}
+              
+              <button class="compare-card-remove-btn" onclick="removeCompareItem('${escapeHTML(p.variant_key)}')" title="Remove this product">×</button>
               
               <div class="compare-card-image-wrap">
                 <img src="${escapeHTML(safeUrl(img))}" alt="${escapeHTML(p.title)}" />
@@ -5053,9 +5376,9 @@ async function renderCompareView() {
               <div class="compare-card-title" title="${escapeHTML(p.title)}">${escapeHTML(p.title)}</div>
 
               <div class="compare-card-price-wrap">
-                <span class="compare-card-price">${fmtINR(p.price)}</span>
-                ${p.mrp && p.mrp > p.price ? `<span class="compare-card-mrp">${fmtINR(p.mrp)}</span>` : ""}
-                ${dispDiscount ? `<span class="compare-card-discount">${dispDiscount}</span>` : ""}
+                <span class="compare-card-price">${fmtINR(price)}</span>
+                ${mrp && mrp > price ? `<span class="compare-card-mrp">${fmtINR(mrp)}</span>` : ""}
+                ${pIntel.verified_discount_pct ? `<span class="compare-card-discount">${pIntel.verified_discount_pct}% verified off</span>` : ""}
               </div>
 
               <div class="compare-card-meta">
@@ -5065,113 +5388,96 @@ async function renderCompareView() {
                 </div>
                 <div class="compare-meta-row">
                   <span>Rating</span>
-                  <span class="compare-meta-val">${ratingStr} ${reviewsStr}</span>
+                  <span class="compare-meta-val">${rev.has_rating ? `${rev.rating} ★ (${(rev.rating_count || 0).toLocaleString('en-IN')})` : '<em style="color:var(--text-dim);">Not available</em>'}</span>
                 </div>
                 <div class="compare-meta-row">
                   <span>Deal Score</span>
-                  <span style="font-size: 11px; font-weight: 700; padding: 2px 6px; border-radius: 4px; ${scoreBadgeStyle}">
-                    ${dealScoreStr} ${recommendation && recommendation !== 'INSUFFICIENT_DATA' ? `• ${escapeHTML(recommendation)}` : ''}
+                  <span style="font-size: 11px; font-weight: 700; padding: 2px 6px; border-radius: 4px; background: #ecfdf5; color: #065f46;">
+                    ${pIntel.deal_score || 70}/100
                   </span>
                 </div>
                 <div class="compare-meta-row">
-                  <span>Availability</span>
-                  <span class="compare-meta-val" style="text-transform: capitalize;">${escapeHTML(avail)}</span>
+                  <span>Composite Score</span>
+                  <strong style="font-size: 13px; color: ${isWinner ? '#10b981' : 'var(--text-primary)'};">${p.composite_score}/100</strong>
                 </div>
               </div>
 
               <a href="${escapeHTML(url)}" target="_blank" rel="noopener noreferrer" class="btn-primary-nav" style="display: block; text-align: center; font-size: 12px; padding: 8px 12px; margin-top: auto; text-decoration: none;">
-                View Product at ${escapeHTML(storeName)} ↗
+                View Deal at ${escapeHTML(storeName)} ↗
               </a>
             </div>
           `;
         }).join("")}
       </div>
 
-      <!-- 2. "At a Glance" Summary Strip -->
-      <div class="compare-glance-section">
-        <div class="compare-section-heading">At a Glance Summary</div>
-        <div class="compare-glance-grid">
-          ${(atAGlance.price_list && atAGlance.price_list.length > 0) ? `
-            <div class="glance-card glance-price-card">
-              <span class="glance-label">Price Overview</span>
-              <div style="display: flex; flex-direction: column; gap: 4px; margin-top: 6px;">
-                ${atAGlance.price_list.map(it => `
-                  <div style="display: flex; justify-content: space-between; align-items: center; font-size: 11px;">
-                    <span style="color: var(--text-secondary); max-width: 130px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;" title="${escapeHTML(it.title)}">${escapeHTML(truncateText(it.title, 18))}</span>
-                    <strong style="color: var(--text-primary); font-weight: 700;">${fmtINR(it.price)}</strong>
-                  </div>
-                `).join("")}
+      <!-- 3. Key Differences Card -->
+      ${keyDiffs.length > 0 ? `
+        <div class="compare-diff-card" style="margin-bottom: 24px;">
+          <h4>🔍 Key Factual Differences</h4>
+          <p style="font-size: 12px; color: var(--text-muted); margin: 0 0 14px 0;">Primary distinctions computed from verified pricing and hardware benchmarks:</p>
+          <div style="display: flex; flex-direction: column; gap: 10px;">
+            ${keyDiffs.map(d => `
+              <div style="display: flex; align-items: center; justify-content: space-between; padding: 10px 14px; background: #f8fafc; border-radius: 8px; border: 1px solid var(--border-subtle);">
+                <div>
+                  <strong style="font-size: 13px; color: var(--text-primary); display: block;">${escapeHTML(d.title)}</strong>
+                  <span style="font-size: 12px; color: var(--text-muted);">${escapeHTML(d.summary)}</span>
+                </div>
+                <span style="font-size: 11px; font-weight: 700; padding: 3px 8px; border-radius: 6px; background: #ecfdf5; color: #059669; white-space: nowrap;">${escapeHTML(d.badge)}</span>
               </div>
-            </div>
-          ` : ""}
-
-          ${atAGlance.lowest_price ? `
-            <div class="glance-card lowest-price">
-              <span class="glance-label">Lowest Price</span>
-              <span class="glance-val">${fmtINR(atAGlance.lowest_price.price)}</span>
-              <span class="glance-product" title="${escapeHTML(atAGlance.lowest_price.title)}">${escapeHTML(atAGlance.lowest_price.title)}</span>
-              ${atAGlance.lowest_price.savings_vs_max > 0 ? `
-                <span class="glance-badge">Saves ${fmtINR(atAGlance.lowest_price.savings_vs_max)}</span>
-              ` : `<span class="glance-badge" style="background: #f1f5f9; color: #475569;">Lowest Baseline</span>`}
-            </div>
-          ` : ""}
-
-          ${atAGlance.highest_rating ? `
-            <div class="glance-card highest-rating">
-              <span class="glance-label">Highest Rating</span>
-              <span class="glance-val">${Number(atAGlance.highest_rating.rating).toFixed(1)} ★</span>
-              <span class="glance-product" title="${escapeHTML(atAGlance.highest_rating.title)}">${escapeHTML(atAGlance.highest_rating.title)}</span>
-              ${atAGlance.highest_rating.review_count ? `
-                <span style="font-size: 11px; color: var(--text-muted);">${Number(atAGlance.highest_rating.review_count).toLocaleString("en-IN")} reviews</span>
-              ` : ""}
-            </div>
-          ` : ""}
-
-          ${atAGlance.best_deal_score ? `
-            <div class="glance-card best-deal-score">
-              <span class="glance-label">Best Deal Score</span>
-              <span class="glance-val">${atAGlance.best_deal_score.deal_score}/100</span>
-              <span class="glance-product" title="${escapeHTML(atAGlance.best_deal_score.title)}">${escapeHTML(atAGlance.best_deal_score.title)}</span>
-              ${atAGlance.best_deal_score.recommendation ? `
-                <span class="glance-badge" style="background: #eff6ff; color: #1d4ed8; border: 1px solid #bfdbfe;">
-                  ${escapeHTML(atAGlance.best_deal_score.recommendation)}
-                </span>
-              ` : ""}
-            </div>
-          ` : ""}
-
-          ${(atAGlance.spec_leaders && atAGlance.spec_leaders.length > 0) ? `
-            <div class="glance-card spec-leader">
-              <span class="glance-label">Top Spec: ${escapeHTML(atAGlance.spec_leaders[0].spec)}</span>
-              <span class="glance-val">${escapeHTML(atAGlance.spec_leaders[0].value)}</span>
-              <span class="glance-product" title="${escapeHTML(atAGlance.spec_leaders[0].title)}">${escapeHTML(atAGlance.spec_leaders[0].title)}</span>
-              <span class="glance-badge" style="background: #f5f3ff; color: #6d28d9; border: 1px solid #ddd6fe;">Highest in Class</span>
-            </div>
-          ` : ""}
-        </div>
-      </div>
-
-      <!-- 3. "What's Different?" Factual Differences -->
-      ${differences.length > 0 ? `
-        <div class="compare-diff-card">
-          <h4>🔍 What's Different?</h4>
-          <p style="font-size: 12px; color: var(--text-muted); margin: 0 0 12px 0;">Factual differences and trade-offs computed directly from verified product specifications:</p>
-          <ul class="compare-diff-list">
-            ${differences.map(b => `
-              <li class="compare-diff-item">
-                <span class="compare-diff-bullet">✓</span>
-                <span>${escapeHTML(b)}</span>
-              </li>
             `).join("")}
-          </ul>
+          </div>
         </div>
       ` : ""}
 
-      <!-- 4. Category-Aware Specification Comparison Table -->
-      <div class="compare-table-container">
-        <div style="padding: 16px 20px; border-bottom: 1px solid var(--border-subtle); background: #f8fafc; display: flex; align-items: center; justify-content: space-between;">
-          <h4 style="font-size: 15px; font-weight: 800; color: var(--text-primary); margin: 0;">Side-by-Side Specifications</h4>
-          <span style="font-size: 11px; color: var(--text-muted);">Highlighted rows indicate differences</span>
+      <!-- 4. Marginal Value Analysis -->
+      ${marginalVal.has_marginal_analysis ? `
+        <div class="marginal-card">
+          <div class="marginal-header">
+            <strong style="font-size: 14px; color: var(--text-primary);">⚖️ Marginal Value Analysis</strong>
+            <span class="marginal-pill ${
+              marginalVal.verdict === 'JUSTIFIED_UPGRADE' ? 'marginal-justified' :
+              marginalVal.verdict === 'DIMINISHING_RETURNS' ? 'marginal-diminishing' : 'marginal-poor'
+            }">
+              ${escapeHTML(marginalVal.verdict.replace(/_/g, ' '))}
+            </span>
+          </div>
+          <p style="font-size: 13px; color: var(--text-secondary); margin: 0 0 8px 0;">${escapeHTML(marginalVal.assessment)}</p>
+          ${marginalVal.upgrades && marginalVal.upgrades.length > 0 ? `
+            <div style="font-size: 12px; color: var(--text-muted);">
+              <strong>Hardware upgrades for the price delta:</strong> ${marginalVal.upgrades.map(u => escapeHTML(u)).join("; ")}
+            </div>
+          ` : ""}
+        </div>
+      ` : ""}
+
+      <!-- 5. Buyer Personas Grid -->
+      <div style="margin-bottom: 24px;">
+        <h4 style="font-size: 15px; font-weight: 800; color: var(--text-primary); margin: 0 0 12px 0;">🎯 Recommendations by Buyer Persona</h4>
+        <div class="personas-grid">
+          ${personas.map(p => `
+            <div class="persona-card">
+              <div class="persona-header">
+                <span>${p.id === 'value_hunter' ? '💰' : p.id === 'quality_first' ? '⭐' : p.id === 'feature_seeker' ? '⚡' : '⚖️'}</span>
+                <span>${escapeHTML(p.name)}</span>
+              </div>
+              <div class="persona-winner-badge">Top Pick: ${escapeHTML(truncateText(p.recommended_product_title, 26))}</div>
+              <p class="persona-rationale">${escapeHTML(p.rationale)}</p>
+            </div>
+          `).join("")}
+        </div>
+      </div>
+
+      <!-- 6. Side-by-Side Specifications Accordion Table -->
+      <div class="compare-table-container" style="margin-bottom: 24px;">
+        <div style="padding: 16px 20px; border-bottom: 1px solid var(--border-subtle); background: #f8fafc; display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 10px;">
+          <h4 style="font-size: 15px; font-weight: 800; color: var(--text-primary); margin: 0;">📋 Complete Specifications Face-Off</h4>
+          <div style="display: flex; align-items: center; gap: 14px;">
+            <label style="font-size: 12px; font-weight: 600; color: var(--text-primary); display: flex; align-items: center; gap: 6px; cursor: pointer; user-select: none;">
+              <input type="checkbox" onchange="toggleCompareDiffsOnly()" ${compareDiffsOnly ? 'checked' : ''} style="cursor: pointer;">
+              <span>Differences Only</span>
+            </label>
+            <span style="font-size: 11px; color: var(--text-muted);">★ indicates winning spec</span>
+          </div>
         </div>
 
         <div class="compare-table-responsive-wrapper">
@@ -5181,30 +5487,30 @@ async function renderCompareView() {
                 <th class="sticky-col">Specification</th>
                 ${products.map(p => `
                   <th>
-                    <div style="font-size: 12px; font-weight: 700; color: var(--text-primary); line-height: 1.3;" title="${escapeHTML(p.title)}">
-                      ${escapeHTML(truncateText(p.title, 28))}
+                    <div style="font-size: 12px; font-weight: 700; color: var(--text-primary);" title="${escapeHTML(p.title)}">
+                      ${escapeHTML(truncateText(p.title, 26))}
                     </div>
                     <div style="font-size: 13px; font-weight: 800; color: var(--brand-orange); margin-top: 4px;">
-                      ${fmtINR(p.price)}
+                      ${fmtINR(p.best_offer ? p.best_offer.current_price : 0)}
                     </div>
                   </th>
                 `).join("")}
               </tr>
             </thead>
             <tbody>
-              ${specRows.map(row => {
-                const isDiff = row.is_different;
-                const winnerKey = row.highlight_best_key;
+              ${(compareDiffsOnly ? specTable.rows.filter(r => r.is_difference) : specTable.rows).map(row => {
+                const isDiff = row.is_difference;
+                const winIdx = row.winner_index;
 
                 return `
                   <tr class="${isDiff ? 'row-diff' : ''}">
                     <td class="sticky-col">
-                      ${escapeHTML(row.label)}
+                      ${escapeHTML(row.display_name)}
                       ${isDiff ? `<span class="spec-diff-pill">Diff</span>` : ""}
                     </td>
-                    ${products.map(p => {
-                      const val = row.values ? row.values[p.variant_key] : null;
-                      const isWinner = winnerKey && winnerKey === p.variant_key;
+                    ${products.map((p, pIdx) => {
+                      const val = row.values ? row.values[pIdx] : "Not available";
+                      const isWinner = winIdx === pIdx;
 
                       if (!val || val === "Not available") {
                         return `<td><span class="spec-na">Not available</span></td>`;
@@ -5224,39 +5530,59 @@ async function renderCompareView() {
         </div>
       </div>
 
-      <!-- 5. Multi-Store Offer Ladder (when multiple offers exist) -->
-      ${products.some(p => p.all_offers && p.all_offers.length > 1) ? `
-        <div class="compare-stores-card">
-          <h4>🏪 Store Price Comparison Across Verified Retailers</h4>
-          <p style="font-size: 12px; color: var(--text-muted); margin: 0 0 16px 0;">Live price comparison across verified merchants for identical models:</p>
-          <div style="display: flex; flex-direction: column; gap: 16px;">
-            ${products.filter(p => p.all_offers && p.all_offers.length > 0).map(p => `
-              <div style="background: var(--bg-surface-subtle); border-radius: 8px; padding: 14px; border: 1px solid var(--border-subtle);">
-                <strong style="font-size: 13px; color: var(--text-primary); display: block; margin-bottom: 8px;">${escapeHTML(p.title)}</strong>
-                <div style="display: flex; flex-direction: column; gap: 8px;">
-                  ${p.all_offers.map(off => `
-                    <div class="compare-store-row">
-                      <div style="display: flex; align-items: center; gap: 8px;">
-                        <span style="font-weight: 700; font-size: 13px;">🏪 ${escapeHTML(off.store_name)}</span>
-                        ${off.seller_name ? `<span style="font-size: 11px; color: var(--text-dim);">(Seller: ${escapeHTML(off.seller_name)})</span>` : ""}
-                      </div>
-                      <div style="display: flex; align-items: center; gap: 12px;">
-                        <strong style="font-size: 14px; color: var(--text-primary);">${fmtINR(off.price)}</strong>
-                        <a href="${escapeHTML(off.url)}" target="_blank" rel="noopener noreferrer" class="btn-ghost-nav" style="font-size: 11px; padding: 3px 8px;">
-                          View Deal ↗
-                        </a>
-                      </div>
-                    </div>
-                  `).join("")}
-                </div>
-              </div>
-            `).join("")}
-          </div>
+      <!-- 7. Data Transparency Audit Drawer -->
+      <div class="transparency-drawer">
+        <div class="transparency-header" onclick="toggleTransparencyDrawer()">
+          <span>🛡️ Data Integrity & Zero-Hallucination Audit</span>
+          <span id="transparency-toggle-icon">▼</span>
         </div>
-      ` : ""}
+        <div id="transparency-drawer-body" class="transparency-body">
+          ${(data.data_gaps && data.data_gaps.length > 0) ? data.data_gaps.map(g => `
+            <div class="transparency-product-card">
+              <strong style="display: block; margin-bottom: 6px; color: var(--text-primary);">${escapeHTML(truncateText(g.product_title, 32))}</strong>
+              <div style="margin-bottom: 6px;">
+                <span style="font-size: 11px; font-weight: 700; color: #d97706;">Unindexed Data Points:</span>
+                <ul style="margin: 4px 0 0 16px; padding: 0;">
+                  ${g.missing_fields.map(mf => `<li style="color: var(--text-dim);">${escapeHTML(mf)}</li>`).join("")}
+                </ul>
+              </div>
+              <div style="font-size: 11px; color: var(--text-muted); font-style: italic;">
+                ${escapeHTML(g.impact)}
+              </div>
+            </div>
+          `).join("") : (verdict.data_transparency_audit || []).map(aud => `
+            <div class="transparency-product-card">
+              <strong style="display: block; margin-bottom: 6px; color: var(--text-primary);">${escapeHTML(truncateText(aud.title, 32))}</strong>
+              <div style="margin-bottom: 6px;">
+                <span style="font-size: 11px; font-weight: 700; color: #059669;">Verified Signals:</span>
+                <ul style="margin: 4px 0 0 16px; padding: 0;">
+                  ${aud.verified_attributes.map(va => `<li style="color: var(--text-muted);">${escapeHTML(va)}</li>`).join("")}
+                </ul>
+              </div>
+              <div>
+                <span style="font-size: 11px; font-weight: 700; color: #d97706;">Unindexed Signals:</span>
+                <ul style="margin: 4px 0 0 16px; padding: 0;">
+                  ${aud.missing_attributes.map(ma => `<li style="color: var(--text-dim);">${escapeHTML(ma)}</li>`).join("")}
+                </ul>
+              </div>
+            </div>
+          `).join("")}
+        </div>
+      </div>
+
+      <!-- 8. Smart Comparable Suggestions Strip -->
+      <div id="compare-suggestions-container" class="suggest-strip" style="display: none;">
+        <strong style="font-size: 14px; color: var(--text-primary);">💡 Also in this Category & Price Band</strong>
+        <p style="font-size: 12px; color: var(--text-muted); margin: 2px 0 10px 0;">Add a comparable product to this comparison with 1 click:</p>
+        <div id="compare-suggestions-grid" class="suggest-grid"></div>
+      </div>
     `;
 
     container.innerHTML = html;
+
+    // Load smart suggestions asynchronously
+    loadComparisonSuggestions(keys[0]);
+
   } catch (err) {
     console.error("Comparison load failure:", err);
     container.innerHTML = `
@@ -5271,6 +5597,98 @@ async function renderCompareView() {
       </div>
     `;
   }
+}
+
+function removeCompareItem(variantKey) {
+  const list = getCompareList();
+  list.delete(variantKey);
+  saveCompareSelection(list);
+
+  let currentKeys = (getQueryParamFromHash("keys") || "").split(",").map(k => k.trim()).filter(Boolean);
+  currentKeys = currentKeys.filter(k => k !== variantKey);
+
+  if (currentKeys.length >= 2) {
+    window.location.hash = `#/compare?keys=${encodeURIComponent(currentKeys.join(','))}`;
+  } else {
+    window.location.hash = `#/compare`;
+  }
+  updateCompareUI();
+}
+
+function copyCompareShareLink() {
+  const url = window.location.href;
+  navigator.clipboard.writeText(url).then(() => {
+    showCompareNotification("Comparison share link copied to clipboard!", "success");
+  }).catch(() => {
+    showCompareNotification("Could not copy link automatically.", "warning");
+  });
+}
+
+function toggleTransparencyDrawer() {
+  const body = document.getElementById("transparency-drawer-body");
+  const icon = document.getElementById("transparency-toggle-icon");
+  if (!body) return;
+  if (body.style.display === "none") {
+    body.style.display = "grid";
+    if (icon) icon.textContent = "▼";
+  } else {
+    body.style.display = "none";
+    if (icon) icon.textContent = "▶";
+  }
+}
+
+async function loadComparisonSuggestions(firstKey) {
+  if (!firstKey) return;
+  const container = document.getElementById("compare-suggestions-container");
+  const grid = document.getElementById("compare-suggestions-grid");
+  if (!container || !grid) return;
+
+  try {
+    const res = await fetchWithTimeout(`${API_BASE}/compare/suggest?key=${encodeURIComponent(firstKey)}&limit=3`, {}, 5000);
+    if (!res.ok) return;
+    const data = await res.json();
+    const suggs = data.suggestions || [];
+    if (suggs.length === 0) return;
+
+    grid.innerHTML = suggs.map(s => {
+      const img = s.image_url || "https://images.unsplash.com/photo-1526170375885-4d8ecf77b99f?auto=format&fit=crop&w=400&q=80";
+      return `
+        <div class="suggest-card">
+          <div style="display: flex; gap: 10px; align-items: center;">
+            <img src="${escapeHTML(safeUrl(img))}" alt="" style="width: 44px; height: 44px; object-fit: contain; border-radius: 4px;" />
+            <div>
+              <strong style="font-size: 12px; color: var(--text-primary); display: block;" title="${escapeHTML(s.title)}">${escapeHTML(truncateText(s.title, 24))}</strong>
+              <span style="font-size: 12px; font-weight: 800; color: var(--brand-orange);">${fmtINR(s.current_price)}</span>
+            </div>
+          </div>
+          <button onclick="addSuggestedProductToCompare('${escapeHTML(s.variant_key)}', '${escapeHTML(s.title)}', ${s.current_price}, '${escapeHTML(s.image_url || '')}')" class="btn-ghost-nav" style="width: 100%; font-size: 11px; padding: 4px;">
+            + Add to Compare
+          </button>
+        </div>
+      `;
+    }).join("");
+
+    container.style.display = "block";
+  } catch (e) {
+    // Fail silently for secondary suggestions
+  }
+}
+
+function addSuggestedProductToCompare(variantKey, title, price, imageUrl) {
+  const list = getCompareList();
+  if (list.size >= 4) {
+    showCompareNotification("Maximum 4 products allowed in comparison.", "warning");
+    return;
+  }
+  list.set(variantKey, { variant_key: variantKey, title: title, price: price, image_url: imageUrl });
+  saveCompareSelection(list);
+
+  let currentKeys = (getQueryParamFromHash("keys") || "").split(",").map(k => k.trim()).filter(Boolean);
+  if (!currentKeys.includes(variantKey)) {
+    currentKeys.push(variantKey);
+  }
+  window.location.hash = `#/compare?keys=${encodeURIComponent(currentKeys.join(','))}`;
+  updateCompareUI();
 }
 
 // ==========================================================================

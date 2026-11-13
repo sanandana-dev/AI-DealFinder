@@ -18,6 +18,8 @@ from typing import Dict, List, Optional
 import re
 
 logger = logging.getLogger("dealfinder.orchestrator")
+from .services.circuit_breaker_manager import circuit_breaker_manager
+from .services.price_intelligence import format_freshness_and_status
 
 _background_tasks: set[asyncio.Task] = set()
 
@@ -620,6 +622,14 @@ def _build_unified_products(variant_results: List[VariantResult]) -> List[Unifie
             o = so.offer
             disc = round(((o.mrp - o.final_price) / o.mrp) * 100, 2) if (o.mrp and o.mrp > o.final_price) else None
             ver_pct, ver_basis = compute_verified_discount(o.final_price, so.history) if hasattr(so, "history") and so.history else (None, "insufficient price history")
+            r_name = getattr(o, "store_name", o.store_id)
+            c_state = circuit_breaker_manager.get_state(r_name)
+            is_in_stock = (o.availability.value == "in_stock" if hasattr(o.availability, "value") else str(o.availability) == "in_stock")
+            v_stat, d_fresh = format_freshness_and_status(
+                observed_at=o.checked_at if hasattr(o, "checked_at") else datetime.now(timezone.utc),
+                circuit_state=c_state,
+                in_stock=is_in_stock,
+            )
             all_store_offers.append(
                 UnifiedProductOffer(
                     store=o.store_name,
@@ -638,6 +648,11 @@ def _build_unified_products(variant_results: List[VariantResult]) -> List[Unifie
                     displayed_discount_pct=disc,
                     verified_discount_pct=ver_pct,
                     verified_discount_basis=ver_basis,
+                    retailer_name=r_name,
+                    currency=getattr(o, "currency", "INR") or "INR",
+                    in_stock=is_in_stock,
+                    verification_status=v_stat,
+                    data_freshness=d_fresh,
                 )
             )
 
@@ -645,6 +660,17 @@ def _build_unified_products(variant_results: List[VariantResult]) -> List[Unifie
         best_ver_pct, best_ver_basis = compute_verified_discount(best_o.final_price, best.history) if hasattr(best, "history") and best.history else (None, "insufficient price history")
         stores_count = len({o.store_id for o in all_store_offers})
         min_p = min((o.price for o in all_store_offers), default=best_o.final_price)
+
+        from .services.price_explanation import generate_price_intelligence_explanation
+        price_exp = generate_price_intelligence_explanation(
+            current_price=best_o.final_price,
+            mrp=best_o.mrp,
+            history_stats=best.history if hasattr(best, "history") else None,
+            deal_score=best.deal_score,
+            recommendation_override=getattr(best, "recommendation", None),
+            distinct_stores=stores_count,
+            last_updated_at=best_o.checked_at.isoformat() if hasattr(best_o.checked_at, "isoformat") else str(best_o.checked_at),
+        )
 
         # Same-product-cheaper calculation
         cheapest_offer = min(all_store_offers, key=lambda x: x.price) if all_store_offers else None
@@ -692,9 +718,15 @@ def _build_unified_products(variant_results: List[VariantResult]) -> List[Unifie
                 match_method=getattr(best_o, "match_method", None),
                 displayed_discount_pct=best_disc,
                 verified_discount_pct=best_ver_pct,
-                verified_discount_basis=best_ver_basis,
+                verified_discount_basis=best_ver_basis or price_exp["historical_comparison"]["reference_label"],
                 cheapest_elsewhere_savings=cheapest_savings,
                 cheapest_elsewhere_store=cheapest_store,
+                price_explanation=price_exp,
+                hbpr_score=getattr(best, "hbpr_score", None) or getattr(vr, "hbpr_score", None),
+                recommendation_badge=getattr(best, "recommendation_badge", None) or getattr(vr, "recommendation_badge", None),
+                badge_label=getattr(best, "badge_label", None) or getattr(vr, "badge_label", None),
+                attribution_text=getattr(best, "attribution_text", None) or getattr(vr, "attribution_text", None),
+                hbpr_subscores=getattr(best, "hbpr_subscores", None) or getattr(vr, "hbpr_subscores", None),
             )
         )
     return items

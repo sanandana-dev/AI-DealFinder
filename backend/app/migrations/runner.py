@@ -114,7 +114,10 @@ def get_pending_migrations(
     candidates = sorted(
         [
             f for f in mdir.glob("*.sql")
-            if not f.name.endswith(".down.sql") and not f.name.startswith(".")
+            if not f.name.endswith(".down.sql")
+            and not f.name.endswith("_pg.sql")
+            and not f.name.endswith(".pg.sql")
+            and not f.name.startswith(".")
         ],
         key=lambda p: p.name,
     )

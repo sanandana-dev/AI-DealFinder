@@ -790,7 +790,13 @@ def check_offer_relevance(
     if not query_has_accessory and not accessory_allowed:
         for w in _ACCESSORY_GATE_WORDS:
             if re.search(rf"\b{w}\b", title_low):
-                return False, f"accessory term detected: '{w}'"
+                is_bundled = bool(
+                    re.search(rf"\b(?:with|w/|incl|including|includes|bundled with|plus|\+)\b[^.,;()]*\b{w}\b", title_low)
+                    or re.search(rf"\b{w}\b[^.,;()]*\b(?:included|in the box|inside)\b", title_low)
+                    or re.search(rf"\b(?:without|no)\s+{w}\b", title_low)
+                )
+                if not is_bundled:
+                    return False, f"accessory term detected: '{w}'"
 
     # (b) Lack of digit-bearing model token from query
     model_terms = intent_model_terms or []

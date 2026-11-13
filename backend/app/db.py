@@ -42,7 +42,17 @@ CREATE TABLE IF NOT EXISTS price_history (
     offer_id TEXT,
     extraction_method TEXT DEFAULT 'fallback_text',
     fetched_at TEXT,
-    trusted INTEGER NOT NULL DEFAULT 1
+    trusted INTEGER NOT NULL DEFAULT 1,
+    variant_key_version INTEGER DEFAULT 1,
+    product_price_id INTEGER,
+    marketplace_id INTEGER,
+    seller_id INTEGER,
+    selling_price REAL,
+    shipping_charge REAL DEFAULT 0.0,
+    coupon_discount REAL DEFAULT 0.0,
+    currency TEXT DEFAULT 'INR',
+    in_stock INTEGER DEFAULT 1,
+    source_type TEXT DEFAULT 'LIVE_SCRAPE'
 );
 CREATE INDEX IF NOT EXISTS idx_history_variant ON price_history(variant_key, observed_at);
 CREATE INDEX IF NOT EXISTS idx_history_variant_store ON price_history(variant_key, store_id, observed_at);
@@ -211,7 +221,23 @@ CREATE TABLE IF NOT EXISTS products (
     q3_price REAL,
     score_updated_at TEXT,
     primary_category TEXT,
-    subcategory TEXT
+    subcategory TEXT,
+    title TEXT,
+    normalized_title TEXT,
+    category_path TEXT,
+    is_synthetic INTEGER DEFAULT 0,
+    variant_key_version INTEGER DEFAULT 1,
+    variant_attributes TEXT,
+    variant_fingerprint TEXT,
+    data_quality_status TEXT,
+    created_at TEXT,
+    updated_at TEXT,
+    gtin_ean TEXT,
+    model_number TEXT,
+    gtin TEXT,
+    mpn TEXT,
+    brand_tier TEXT DEFAULT 'TIER_3',
+    specifications TEXT DEFAULT '{}'
 );
 CREATE INDEX IF NOT EXISTS idx_products_brand ON products(brand);
 CREATE INDEX IF NOT EXISTS idx_products_category ON products(category);
@@ -230,9 +256,42 @@ CREATE TABLE IF NOT EXISTS offers (
     availability TEXT,
     seller_name TEXT,
     seller_rating REAL,
+    product_rating REAL,
+    product_rating_count INTEGER,
     extraction_method TEXT,
     last_seen_at TEXT NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS product_specs (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    product_id TEXT NOT NULL,
+    spec_key TEXT NOT NULL,
+    spec_value TEXT NOT NULL,
+    unit TEXT,
+    source TEXT NOT NULL,
+    source_url TEXT,
+    extracted_at TEXT NOT NULL,
+    confidence REAL NOT NULL,
+    UNIQUE(product_id, spec_key, source)
+);
+CREATE INDEX IF NOT EXISTS idx_product_specs_product ON product_specs(product_id, spec_key);
+
+CREATE TABLE IF NOT EXISTS offer_policy (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    offer_id TEXT,
+    variant_key TEXT NOT NULL,
+    store_id TEXT NOT NULL,
+    return_days INTEGER,
+    warranty_months INTEGER,
+    delivery_days INTEGER,
+    delivery_fee REAL,
+    return_policy_summary TEXT,
+    warranty_summary TEXT,
+    source TEXT NOT NULL,
+    observed_at TEXT NOT NULL,
+    UNIQUE(variant_key, store_id)
+);
+CREATE INDEX IF NOT EXISTS idx_offer_policy_variant ON offer_policy(variant_key, store_id);
 CREATE INDEX IF NOT EXISTS idx_offers_product ON offers(product_id);
 CREATE INDEX IF NOT EXISTS idx_offers_store ON offers(store_id);
 CREATE INDEX IF NOT EXISTS idx_offers_product_price ON offers(product_id, current_price ASC);
@@ -489,6 +548,191 @@ CREATE TABLE IF NOT EXISTS ultra_cart_items (
 );
 CREATE INDEX IF NOT EXISTS idx_ultra_cart_items_cart ON ultra_cart_items(cart_id);
 CREATE INDEX IF NOT EXISTS idx_ultra_cart_items_product ON ultra_cart_items(product_id);
+
+-- Marketplaces Table
+CREATE TABLE IF NOT EXISTS marketplaces (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    slug TEXT UNIQUE NOT NULL,
+    name TEXT NOT NULL,
+    base_url TEXT NOT NULL,
+    country_code TEXT DEFAULT 'IN',
+    default_currency TEXT DEFAULT 'INR',
+    is_active INTEGER DEFAULT 1,
+    created_at TEXT NOT NULL
+);
+
+INSERT OR IGNORE INTO marketplaces (slug, name, base_url, country_code, default_currency, is_active, created_at)
+VALUES 
+    ('amazon-in', 'Amazon India', 'https://www.amazon.in', 'IN', 'INR', 1, CURRENT_TIMESTAMP),
+    ('flipkart', 'Flipkart', 'https://www.flipkart.com', 'IN', 'INR', 1, CURRENT_TIMESTAMP),
+    ('croma', 'Croma', 'https://www.croma.com', 'IN', 'INR', 1, CURRENT_TIMESTAMP),
+    ('tatacliq', 'Tata CLiQ', 'https://www.tatacliq.com', 'IN', 'INR', 1, CURRENT_TIMESTAMP),
+    ('pricelists-global', 'Pricelists.org', 'https://pricelists.org', 'GLOBAL', 'INR', 1, CURRENT_TIMESTAMP);
+
+-- Sellers Table
+CREATE TABLE IF NOT EXISTS sellers (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    marketplace_id INTEGER NOT NULL REFERENCES marketplaces(id) ON DELETE CASCADE,
+    external_seller_id TEXT,
+    name TEXT NOT NULL,
+    rating REAL,
+    is_official_brand_store INTEGER DEFAULT 0,
+    created_at TEXT NOT NULL,
+    platform_seller_id TEXT,
+    seller_name TEXT,
+    verification_tier TEXT DEFAULT 'UNVERIFIED',
+    positive_feedback_count INTEGER DEFAULT 0,
+    negative_feedback_count INTEGER DEFAULT 0,
+    fulfillment_rate REAL DEFAULT 98.00,
+    cancellation_rate REAL DEFAULT 0.00,
+    updated_at TEXT,
+    UNIQUE (marketplace_id, name)
+);
+
+-- Product Marketplace Listings (product_prices)
+CREATE TABLE IF NOT EXISTS product_prices (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    product_id TEXT NOT NULL REFERENCES products(product_id) ON DELETE CASCADE,
+    marketplace_id INTEGER NOT NULL REFERENCES marketplaces(id) ON DELETE CASCADE,
+    seller_id INTEGER REFERENCES sellers(id) ON DELETE SET NULL,
+    external_id TEXT NOT NULL,
+    product_url TEXT NOT NULL,
+    currency TEXT DEFAULT 'INR' NOT NULL,
+    current_mrp REAL,
+    current_selling_price REAL NOT NULL,
+    shipping_charge REAL DEFAULT 0.00,
+    coupon_discount REAL DEFAULT 0.00,
+    bank_offer_text TEXT,
+    in_stock INTEGER DEFAULT 1,
+    dataset_source TEXT NOT NULL,
+    last_observed_at TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    UNIQUE (marketplace_id, external_id)
+);
+
+CREATE TABLE IF NOT EXISTS discount_events (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    product_price_id INTEGER NOT NULL REFERENCES product_prices(id) ON DELETE CASCADE,
+    event_type TEXT NOT NULL,
+    previous_price REAL,
+    new_price REAL,
+    previous_mrp REAL,
+    new_mrp REAL,
+    advertised_discount_pct REAL,
+    real_discount_pct REAL,
+    detected_at TEXT NOT NULL,
+    evidence_json TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS price_detection_results (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    product_id TEXT NOT NULL REFERENCES products(product_id) ON DELETE CASCADE,
+    product_price_id INTEGER UNIQUE NOT NULL REFERENCES product_prices(id) ON DELETE CASCADE,
+    deal_score INTEGER NOT NULL CHECK (deal_score >= 0 AND deal_score <= 100),
+    deal_classification TEXT NOT NULL,
+    confidence_level TEXT NOT NULL,
+    confidence_score REAL NOT NULL,
+    observation_count INTEGER NOT NULL,
+    history_span_days INTEGER NOT NULL,
+    current_price REAL NOT NULL,
+    current_mrp REAL,
+    avg_7d REAL,
+    avg_30d REAL,
+    avg_90d REAL,
+    avg_180d REAL,
+    historical_min REAL NOT NULL,
+    historical_max REAL NOT NULL,
+    median_price REAL NOT NULL,
+    advertised_discount_pct REAL,
+    true_discount_vs_median_pct REAL,
+    true_discount_vs_90d_pct REAL,
+    trap_flags TEXT DEFAULT '[]',
+    score_breakdown TEXT NOT NULL,
+    evaluated_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS dataset_imports (
+    id TEXT PRIMARY KEY,
+    filename TEXT NOT NULL,
+    file_format TEXT NOT NULL,
+    dataset_source TEXT NOT NULL,
+    status TEXT NOT NULL,
+    total_rows INTEGER DEFAULT 0,
+    processed_rows INTEGER DEFAULT 0,
+    inserted_products INTEGER DEFAULT 0,
+    updated_products INTEGER DEFAULT 0,
+    duplicate_rows INTEGER DEFAULT 0,
+    invalid_rows INTEGER DEFAULT 0,
+    error_log TEXT DEFAULT '[]',
+    started_at TEXT NOT NULL,
+    completed_at TEXT
+);
+
+CREATE INDEX IF NOT EXISTS idx_product_prices_product ON product_prices (product_id);
+CREATE INDEX IF NOT EXISTS idx_product_prices_marketplace ON product_prices (marketplace_id, external_id);
+CREATE INDEX IF NOT EXISTS idx_discount_events_price ON discount_events (product_price_id, detected_at DESC);
+CREATE INDEX IF NOT EXISTS idx_detection_score ON price_detection_results (deal_classification, deal_score DESC);
+CREATE INDEX IF NOT EXISTS idx_detection_product ON price_detection_results (product_id);
+CREATE INDEX IF NOT EXISTS idx_dataset_imports_status ON dataset_imports (status, started_at DESC);
+
+CREATE TABLE IF NOT EXISTS price_observations (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    product_id TEXT NOT NULL,
+    retailer_name VARCHAR(50) NOT NULL,
+    price NUMERIC(12, 2) NOT NULL,
+    currency VARCHAR(3) DEFAULT 'INR',
+    in_stock BOOLEAN DEFAULT 1,
+    source_type VARCHAR(30) NOT NULL,
+    verification_status VARCHAR(30) NOT NULL,
+    observed_at TEXT NOT NULL DEFAULT (CURRENT_TIMESTAMP)
+);
+
+CREATE INDEX IF NOT EXISTS idx_obs_product_retailer ON price_observations (product_id, retailer_name, observed_at DESC);
+CREATE INDEX IF NOT EXISTS idx_obs_observed_at ON price_observations (observed_at DESC);
+
+CREATE TABLE IF NOT EXISTS retailer_circuit_states (
+    retailer_name VARCHAR(50) PRIMARY KEY,
+    state VARCHAR(20) DEFAULT 'CLOSED',
+    failure_count INT DEFAULT 0,
+    cooldown_until TEXT,
+    last_error_status INT,
+    updated_at TEXT DEFAULT (CURRENT_TIMESTAMP)
+);
+
+CREATE TABLE IF NOT EXISTS product_price_history (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    product_id TEXT NOT NULL,
+    recorded_price REAL NOT NULL,
+    recorded_at TEXT NOT NULL DEFAULT (CURRENT_TIMESTAMP)
+);
+
+CREATE INDEX IF NOT EXISTS idx_price_history_lookup ON product_price_history(product_id, recorded_at DESC);
+
+CREATE TABLE IF NOT EXISTS product_intelligence (
+    product_id TEXT PRIMARY KEY,
+    seller_id TEXT,
+    raw_rating_avg REAL DEFAULT 0.00,
+    review_count INTEGER DEFAULT 0,
+    bayes_rating REAL DEFAULT 0.000,
+    authenticity_factor REAL DEFAULT 1.00,
+    review_sentiment_ratio REAL DEFAULT 0.50,
+    rolling_90d_median_price REAL,
+    true_discount_ratio REAL DEFAULT 0.000,
+    fake_discount_flag INTEGER DEFAULT 1,
+    velocity_score REAL DEFAULT 0.000,
+    score_reviews REAL DEFAULT 0.000,
+    score_popularity REAL DEFAULT 0.000,
+    score_seller REAL DEFAULT 0.000,
+    score_quality REAL DEFAULT 0.000,
+    score_deal REAL DEFAULT 0.000,
+    score_final REAL DEFAULT 0.000,
+    recommendation_badge TEXT DEFAULT 'WAIT',
+    attribution_text TEXT,
+    updated_at TEXT NOT NULL DEFAULT (CURRENT_TIMESTAMP)
+);
+
+CREATE INDEX IF NOT EXISTS idx_intel_composite ON product_intelligence(product_id, recommendation_badge);
+CREATE INDEX IF NOT EXISTS idx_intel_score_final ON product_intelligence(score_final DESC);
 
 """
 
@@ -914,6 +1158,45 @@ def _init_db_once() -> None:
             existing_offer_img_cols = {row["name"] for row in cur_offers_img.fetchall()}
             if "image_url" not in existing_offer_img_cols:
                 conn.execute("ALTER TABLE offers ADD COLUMN image_url TEXT")
+            if "product_rating" not in existing_offer_img_cols:
+                conn.execute("ALTER TABLE offers ADD COLUMN product_rating REAL")
+            if "product_rating_count" not in existing_offer_img_cols:
+                conn.execute("ALTER TABLE offers ADD COLUMN product_rating_count INTEGER")
+
+            conn.execute("""
+            CREATE TABLE IF NOT EXISTS product_specs (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                product_id TEXT NOT NULL,
+                spec_key TEXT NOT NULL,
+                spec_value TEXT NOT NULL,
+                unit TEXT,
+                source TEXT NOT NULL,
+                source_url TEXT,
+                extracted_at TEXT NOT NULL,
+                confidence REAL NOT NULL,
+                UNIQUE(product_id, spec_key, source)
+            )
+            """)
+            conn.execute("CREATE INDEX IF NOT EXISTS idx_product_specs_product ON product_specs(product_id, spec_key)")
+
+            conn.execute("""
+            CREATE TABLE IF NOT EXISTS offer_policy (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                offer_id TEXT,
+                variant_key TEXT NOT NULL,
+                store_id TEXT NOT NULL,
+                return_days INTEGER,
+                warranty_months INTEGER,
+                delivery_days INTEGER,
+                delivery_fee REAL,
+                return_policy_summary TEXT,
+                warranty_summary TEXT,
+                source TEXT NOT NULL,
+                observed_at TEXT NOT NULL,
+                UNIQUE(variant_key, store_id)
+            )
+            """)
+            conn.execute("CREATE INDEX IF NOT EXISTS idx_offer_policy_variant ON offer_policy(variant_key, store_id)")
 
             # Check/add columns to scheduler_runs (Observability for 3-tier plans)
             cur_sched = conn.execute("PRAGMA table_info(scheduler_runs)")
@@ -1234,6 +1517,110 @@ def _backfill_price_daily(conn: sqlite3.Connection) -> None:
         logger.warning("[DB] price_daily backfill notice: %s", e)
 
 
+def create_investigation(
+    canonical_url: str,
+    store_id: str,
+    investigation_id: Optional[str] = None,
+    stages_json: Optional[str] = None,
+) -> str:
+    inv_id = investigation_id or uuid.uuid4().hex
+    now_iso = datetime.now(timezone.utc).isoformat()
+    with _lock:
+        conn = get_conn()
+        try:
+            conn.execute(
+                """
+                INSERT INTO investigations (id, canonical_url, store_id, status, stage, stages_json, created_at, updated_at)
+                VALUES (?, ?, ?, 'running', 'detected', ?, ?, ?)
+                """,
+                (inv_id, canonical_url, store_id, stages_json or "[]", now_iso, now_iso),
+            )
+            conn.commit()
+            return inv_id
+        finally:
+            conn.close()
+
+
+def get_investigation_by_canonical_url(canonical_url: str) -> Optional[Dict[str, Any]]:
+    with _lock:
+        conn = get_conn()
+        try:
+            cur = conn.execute(
+                """
+                SELECT id, canonical_url, store_id, status, stage, stages_json, result_json, error, created_at, updated_at, finished_at
+                FROM investigations
+                WHERE canonical_url = ?
+                ORDER BY created_at DESC
+                LIMIT 1
+                """,
+                (canonical_url,),
+            )
+            row = cur.fetchone()
+            return dict(row) if row else None
+        finally:
+            conn.close()
+
+
+def get_investigation(investigation_id: str) -> Optional[Dict[str, Any]]:
+    with _lock:
+        conn = get_conn()
+        try:
+            cur = conn.execute(
+                """
+                SELECT id, canonical_url, store_id, status, stage, stages_json, result_json, error, created_at, updated_at, finished_at
+                FROM investigations
+                WHERE id = ?
+                """,
+                (investigation_id,),
+            )
+            row = cur.fetchone()
+            return dict(row) if row else None
+        finally:
+            conn.close()
+
+
+def update_investigation(
+    investigation_id: str,
+    stage: Optional[str] = None,
+    stages_json: Optional[str] = None,
+    status: Optional[str] = None,
+    result_json: Optional[str] = None,
+    error: Optional[str] = None,
+    finished: bool = False,
+) -> None:
+    now_iso = datetime.now(timezone.utc).isoformat()
+    sets = ["updated_at = ?"]
+    params = [now_iso]
+    if stage is not None:
+        sets.append("stage = ?")
+        params.append(stage)
+    if stages_json is not None:
+        sets.append("stages_json = ?")
+        params.append(stages_json)
+    if status is not None:
+        sets.append("status = ?")
+        params.append(status)
+    if result_json is not None:
+        sets.append("result_json = ?")
+        params.append(result_json)
+    if error is not None:
+        sets.append("error = ?")
+        params.append(error)
+    if finished:
+        sets.append("finished_at = ?")
+        params.append(now_iso)
+    params.append(investigation_id)
+
+    with _lock:
+        conn = get_conn()
+        try:
+            sql = f"UPDATE investigations SET {', '.join(sets)} WHERE id = ?"
+            conn.execute(sql, params)
+            conn.commit()
+        finally:
+            conn.close()
+
+
 def _cleanup_investigations(conn: sqlite3.Connection) -> None:
     """Mark stale running investigations as failed, and purge investigations older than 7 days."""
     try:
@@ -1251,266 +1638,135 @@ def _cleanup_investigations(conn: sqlite3.Connection) -> None:
 
 
 def record_price_observation(
-    variant_key: str,
-    store_id: str,
-    price: float,
-    mrp: Optional[float],
-    observed_at: datetime,
+    variant_key: Optional[str] = None,
+    store_id: Optional[str] = None,
+    price: float = 0.0,
+    mrp: Optional[float] = None,
+    observed_at: Optional[Any] = None,
     availability: str = "in_stock",
     seller_name: Optional[str] = None,
     offer_id: Optional[str] = None,
     extraction_method: str = "fallback_text",
     fetched_at: Optional[datetime] = None,
     trusted: int = 1,
-) -> None:
-    avail_str = availability.value if hasattr(availability, "value") else str(availability)
-    if avail_str.lower() != "in_stock" or price <= 0:
-        return
+    *,
+    product_id: Optional[str] = None,
+    retailer_name: Optional[str] = None,
+    currency: str = "INR",
+    in_stock: bool = True,
+    source_type: Optional[str] = None,
+    verification_status: Optional[str] = None,
+) -> Optional[int]:
+    pid = product_id or variant_key
+    rname = retailer_name or store_id
+    vkey = variant_key or product_id
+    sid = store_id or retailer_name
+    obs_time = observed_at or datetime.now(timezone.utc)
 
-    with _lock:
-        conn = get_conn()
-        try:
-            if isinstance(observed_at, str):
-                obs_dt = datetime.fromisoformat(observed_at)
-                iso_ts = observed_at
-            else:
-                obs_dt = observed_at
-                iso_ts = observed_at.isoformat()
-
-            f_iso_ts = (fetched_at or obs_dt).isoformat() if isinstance((fetched_at or obs_dt), datetime) else str(fetched_at or obs_dt)
-
-            conn.execute(
-                """
-                INSERT INTO price_history (
-                    variant_key, store_id, price, mrp, observed_at, product_id, timestamp,
-                    availability, seller_name, offer_id, extraction_method, fetched_at, trusted
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                ON CONFLICT(variant_key, store_id, DATE(observed_at)) DO UPDATE SET
-                    price = excluded.price,
-                    mrp = excluded.mrp,
-                    observed_at = excluded.observed_at,
-                    timestamp = excluded.timestamp,
-                    availability = excluded.availability,
-                    seller_name = excluded.seller_name,
-                    offer_id = excluded.offer_id,
-                    extraction_method = excluded.extraction_method,
-                    fetched_at = excluded.fetched_at,
-                    trusted = excluded.trusted
-                """,
-                (variant_key, store_id, price, mrp, iso_ts, variant_key, iso_ts,
-                 avail_str, seller_name, offer_id, extraction_method, f_iso_ts, trusted),
-            )
-
-            # Maintain price_daily in the same transaction
-            day = get_scheduler_day(observed_at)
-            conn.execute(
-                """
-                INSERT INTO price_daily (
-                    variant_key, store_id, day, obs_count, sum_price, min_price, max_price, last_price,
-                    min_mrp, max_mrp, last_mrp, first_observed_at, last_observed_at
-                ) VALUES (?, ?, ?, 1, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                ON CONFLICT(variant_key, store_id, day) DO UPDATE SET
-                    obs_count = obs_count + 1,
-                    sum_price = sum_price + excluded.sum_price,
-                    min_price = MIN(min_price, excluded.min_price),
-                    max_price = MAX(max_price, excluded.max_price),
-                    last_price = excluded.last_price,
-                    min_mrp = CASE 
-                        WHEN excluded.min_mrp IS NOT NULL AND min_mrp IS NOT NULL THEN MIN(min_mrp, excluded.min_mrp)
-                        WHEN excluded.min_mrp IS NOT NULL THEN excluded.min_mrp
-                        ELSE min_mrp
-                    END,
-                    max_mrp = CASE 
-                        WHEN excluded.max_mrp IS NOT NULL AND max_mrp IS NOT NULL THEN MAX(max_mrp, excluded.max_mrp)
-                        WHEN excluded.max_mrp IS NOT NULL THEN excluded.max_mrp
-                        ELSE max_mrp
-                    END,
-                    last_mrp = CASE 
-                        WHEN excluded.last_mrp IS NOT NULL THEN excluded.last_mrp 
-                        ELSE last_mrp 
-                    END,
-                    last_observed_at = excluded.last_observed_at
-                """,
-                (variant_key, store_id, day, price, price, price, price, mrp, mrp, mrp, iso_ts, iso_ts),
-            )
-            conn.commit()
-        finally:
-            conn.close()
-
-
-def get_daily_series(
-    variant_key: str, store_id: Optional[str] = None, days: int = 180, now: Optional[datetime] = None
-) -> List[sqlite3.Row]:
-    """Retrieve day-aggregated price_daily records, ordered by day ASC."""
-    now = now or datetime.now(timezone.utc)
-    from .config import settings
-    tz_str = getattr(settings, "scheduler_timezone", "Asia/Kolkata")
-    try:
-        import zoneinfo
-        tz = zoneinfo.ZoneInfo(tz_str)
-    except Exception:
-        tz = timezone.utc
-    cutoff_day = (now.astimezone(tz) - timedelta(days=days)).strftime("%Y-%m-%d")
-
-    with _lock:
-        conn = get_conn()
-        try:
-            if store_id:
+    # 1. If called for Trust Ledger (or if retailer_name/product_id/verification_status specified)
+    last_id = None
+    if product_id is not None or verification_status is not None or source_type is not None:
+        rec_at = obs_time.isoformat() if hasattr(obs_time, "isoformat") else str(obs_time)
+        with _lock:
+            conn = get_conn()
+            try:
                 cur = conn.execute(
                     """
-                    SELECT variant_key, store_id, day, obs_count, sum_price, min_price, max_price, last_price,
-                           min_mrp, max_mrp, last_mrp, first_observed_at, last_observed_at,
-                           (sum_price / obs_count) as daily_avg
-                    FROM price_daily
-                    WHERE variant_key = ? AND store_id = ? AND day >= ?
-                    ORDER BY day ASC
+                    INSERT INTO price_observations (
+                        product_id, retailer_name, price, currency, in_stock,
+                        source_type, verification_status, observed_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
                     """,
-                    (variant_key, store_id, cutoff_day),
+                    (
+                        pid,
+                        rname,
+                        float(price),
+                        currency,
+                        1 if in_stock else 0,
+                        source_type or "LIVE_SCRAPE",
+                        verification_status or "LIVE_VERIFIED",
+                        rec_at,
+                    ),
                 )
-            else:
-                cur = conn.execute(
+                conn.commit()
+                last_id = cur.lastrowid
+            finally:
+                conn.close()
+
+    # 2. Maintain price_history and price_daily if valid vkey and sid
+    if vkey and sid:
+        avail_str = availability.value if hasattr(availability, "value") else str(availability)
+        if avail_str.lower() != "in_stock" or price <= 0:
+            return last_id
+
+        with _lock:
+            conn = get_conn()
+            try:
+                if isinstance(obs_time, str):
+                    obs_dt = datetime.fromisoformat(obs_time)
+                    iso_ts = obs_time
+                else:
+                    obs_dt = obs_time
+                    iso_ts = obs_time.isoformat()
+
+                f_iso_ts = (fetched_at or obs_dt).isoformat() if isinstance((fetched_at or obs_dt), datetime) else str(fetched_at or obs_dt)
+
+                conn.execute(
                     """
-                    SELECT variant_key, store_id, day, obs_count, sum_price, min_price, max_price, last_price,
-                           min_mrp, max_mrp, last_mrp, first_observed_at, last_observed_at,
-                           (sum_price / obs_count) as daily_avg
-                    FROM price_daily
-                    WHERE variant_key = ? AND day >= ?
-                    ORDER BY day ASC
+                    INSERT INTO price_history (
+                        variant_key, store_id, price, mrp, observed_at, product_id, timestamp,
+                        availability, seller_name, offer_id, extraction_method, fetched_at, trusted
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    ON CONFLICT(variant_key, store_id, DATE(observed_at)) DO UPDATE SET
+                        price = excluded.price,
+                        mrp = excluded.mrp,
+                        observed_at = excluded.observed_at,
+                        timestamp = excluded.timestamp,
+                        availability = excluded.availability,
+                        seller_name = excluded.seller_name,
+                        offer_id = excluded.offer_id,
+                        extraction_method = excluded.extraction_method,
+                        fetched_at = excluded.fetched_at,
+                        trusted = excluded.trusted
                     """,
-                    (variant_key, cutoff_day),
+                    (vkey, sid, price, mrp, iso_ts, vkey, iso_ts,
+                     avail_str, seller_name, offer_id, extraction_method, f_iso_ts, trusted),
                 )
-            return cur.fetchall()
-        finally:
-            conn.close()
 
+                # Maintain price_daily in the same transaction
+                day = get_scheduler_day(obs_dt)
+                conn.execute(
+                    """
+                    INSERT INTO price_daily (
+                        variant_key, store_id, day, obs_count, sum_price, min_price, max_price, last_price,
+                        min_mrp, max_mrp, last_mrp, first_observed_at, last_observed_at
+                    ) VALUES (?, ?, ?, 1, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    ON CONFLICT(variant_key, store_id, day) DO UPDATE SET
+                        obs_count = price_daily.obs_count + 1,
+                        sum_price = price_daily.sum_price + excluded.last_price,
+                        min_price = MIN(price_daily.min_price, excluded.last_price),
+                        max_price = MAX(price_daily.max_price, excluded.last_price),
+                        last_price = excluded.last_price,
+                        min_mrp = CASE
+                            WHEN excluded.last_mrp IS NULL THEN price_daily.min_mrp
+                            WHEN price_daily.min_mrp IS NULL THEN excluded.last_mrp
+                            ELSE MIN(price_daily.min_mrp, excluded.last_mrp)
+                        END,
+                        max_mrp = CASE
+                            WHEN excluded.last_mrp IS NULL THEN price_daily.max_mrp
+                            WHEN price_daily.max_mrp IS NULL THEN excluded.last_mrp
+                            ELSE MAX(price_daily.max_mrp, excluded.last_mrp)
+                        END,
+                        last_mrp = COALESCE(excluded.last_mrp, price_daily.last_mrp),
+                        last_observed_at = excluded.last_observed_at
+                    """,
+                    (vkey, sid, day, price, price, price, price, mrp, mrp, mrp, iso_ts, iso_ts),
+                )
+                conn.commit()
+            finally:
+                conn.close()
 
-def create_investigation(
-    canonical_url: str,
-    store_id: str,
-    investigation_id: Optional[str] = None,
-    stages_json: Optional[str] = None,
-) -> str:
-    inv_id = investigation_id or uuid.uuid4().hex
-    now_iso = datetime.now(timezone.utc).isoformat()
-    with _lock:
-        conn = get_conn()
-        try:
-            conn.execute(
-                """
-                INSERT INTO investigations (
-                    id, canonical_url, store_id, status, stage, stages_json, result_json, error, created_at, updated_at
-                ) VALUES (?, ?, ?, 'running', 'detected', ?, NULL, NULL, ?, ?)
-                """,
-                (inv_id, canonical_url, store_id, stages_json or "[]", now_iso, now_iso),
-            )
-            conn.commit()
-            return inv_id
-        finally:
-            conn.close()
-
-
-def get_investigation(investigation_id: str) -> Optional[dict]:
-    with _lock:
-        conn = get_conn()
-        try:
-            cur = conn.execute("SELECT * FROM investigations WHERE id = ?", (investigation_id,))
-            row = cur.fetchone()
-            return dict(row) if row else None
-        finally:
-            conn.close()
-
-
-def get_investigation_by_canonical_url(canonical_url: str) -> Optional[dict]:
-    with _lock:
-        conn = get_conn()
-        try:
-            cur = conn.execute(
-                "SELECT * FROM investigations WHERE canonical_url = ? ORDER BY created_at DESC LIMIT 1",
-                (canonical_url,),
-            )
-            row = cur.fetchone()
-            return dict(row) if row else None
-        finally:
-            conn.close()
-
-
-def update_investigation(
-    investigation_id: str,
-    status: Optional[str] = None,
-    stage: Optional[str] = None,
-    stages_json: Optional[str] = None,
-    result_json: Optional[str] = None,
-    error: Optional[str] = None,
-    finished: bool = False,
-) -> None:
-    now_iso = datetime.now(timezone.utc).isoformat()
-    fields = ["updated_at = ?"]
-    params = [now_iso]
-    if status is not None:
-        fields.append("status = ?")
-        params.append(status)
-    if stage is not None:
-        fields.append("stage = ?")
-        params.append(stage)
-    if stages_json is not None:
-        fields.append("stages_json = ?")
-        params.append(stages_json)
-    if result_json is not None:
-        fields.append("result_json = ?")
-        params.append(result_json)
-    if error is not None:
-        fields.append("error = ?")
-        params.append(error)
-    if finished:
-        fields.append("finished_at = ?")
-        params.append(now_iso)
-    params.append(investigation_id)
-
-    with _lock:
-        conn = get_conn()
-        try:
-            conn.execute(
-                f"UPDATE investigations SET {', '.join(fields)} WHERE id = ?",
-                tuple(params),
-            )
-            conn.commit()
-        finally:
-            conn.close()
-
-
-def get_empirical_price_observations(
-    variant_key: str, days: int = 90, now: Optional[datetime] = None
-) -> List[sqlite3.Row]:
-    """Retrieve normalized trailing observations for empirical deal score evaluation."""
-    now = now or datetime.now(timezone.utc)
-    cutoff = (now - timedelta(days=days)).isoformat()
-    with _lock:
-        conn = get_conn()
-        try:
-            cur = conn.execute(
-                """
-                SELECT 
-                    DATE(observed_at) as obs_date,
-                    store_id,
-                    MIN(price) as daily_floor,
-                    AVG(mrp) as daily_mrp,
-                    observed_at,
-                    availability,
-                    seller_name
-                FROM price_history 
-                WHERE variant_key = ? 
-                  AND price > 0 
-                  AND observed_at >= ?
-                  AND availability = 'in_stock'
-                  AND trusted = 1
-                GROUP BY DATE(observed_at), store_id
-                ORDER BY observed_at ASC
-                """,
-                (variant_key, cutoff),
-            )
-            return cur.fetchall()
-        finally:
-            conn.close()
+    return last_id
 
 
 def get_history(variant_key: str) -> List[sqlite3.Row]:
@@ -1529,6 +1785,44 @@ def get_history(variant_key: str) -> List[sqlite3.Row]:
                 """,
                 (variant_key,),
             )
+            return cur.fetchall()
+        finally:
+            conn.close()
+
+
+def get_daily_series(
+    variant_key: str,
+    store_id: Optional[str] = None,
+    days: int = 180,
+    now: Optional[datetime] = None,
+) -> List[sqlite3.Row]:
+    now = now or datetime.now(timezone.utc)
+    cutoff_day = (now - timedelta(days=days)).strftime("%Y-%m-%d")
+    with _lock:
+        conn = get_conn()
+        try:
+            if store_id:
+                cur = conn.execute(
+                    """
+                    SELECT variant_key, store_id, day, obs_count, sum_price, min_price, max_price, last_price, min_mrp, max_mrp, last_mrp,
+                           (sum_price * 1.0 / obs_count) as daily_avg, first_observed_at, last_observed_at
+                    FROM price_daily
+                    WHERE variant_key = ? AND store_id = ? AND day >= ?
+                    ORDER BY day ASC
+                    """,
+                    (variant_key, store_id, cutoff_day),
+                )
+            else:
+                cur = conn.execute(
+                    """
+                    SELECT variant_key, store_id, day, obs_count, sum_price, min_price, max_price, last_price, min_mrp, max_mrp, last_mrp,
+                           (sum_price * 1.0 / obs_count) as daily_avg, first_observed_at, last_observed_at
+                    FROM price_daily
+                    WHERE variant_key = ? AND day >= ?
+                    ORDER BY day ASC
+                    """,
+                    (variant_key, cutoff_day),
+                )
             return cur.fetchall()
         finally:
             conn.close()
@@ -2168,6 +2462,8 @@ def upsert_offer(
     extraction_method: str = "fallback_text",
     affiliate_url: Optional[str] = None,
     has_affiliate_link: bool = False,
+    product_rating: Optional[float] = None,
+    product_rating_count: Optional[int] = None,
 ) -> str:
     key_str = f"{store_id}:{url}"
     offer_id = hashlib.sha256(key_str.encode("utf-8")).hexdigest()
@@ -2183,15 +2479,16 @@ def upsert_offer(
                     INSERT INTO offers (
                         offer_id, product_id, store_id, store_name, url,
                         affiliate_url, has_affiliate_link, current_price, mrp,
-                        availability, seller_name, seller_rating,
+                        availability, seller_name, seller_rating, product_rating, product_rating_count,
                         extraction_method, last_seen_at
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     """,
                     (
                         offer_id, product_id, store_id, store_name, url,
                         affiliate_url, 1 if has_affiliate_link else 0,
                         current_price, mrp, availability, seller_name,
-                        seller_rating, extraction_method, now_iso,
+                        seller_rating, product_rating, product_rating_count,
+                        extraction_method, now_iso,
                     ),
                 )
             else:
@@ -2208,6 +2505,8 @@ def upsert_offer(
                         availability = ?,
                         seller_name = COALESCE(?, seller_name),
                         seller_rating = COALESCE(?, seller_rating),
+                        product_rating = COALESCE(?, product_rating),
+                        product_rating_count = COALESCE(?, product_rating_count),
                         extraction_method = ?,
                         last_seen_at = ?
                     WHERE offer_id = ?
@@ -2216,6 +2515,7 @@ def upsert_offer(
                         product_id, store_name, url, affiliate_url,
                         1 if has_affiliate_link else 0, current_price, mrp,
                         availability, seller_name, seller_rating,
+                        product_rating, product_rating_count,
                         extraction_method, now_iso, offer_id,
                     ),
                 )
@@ -3011,7 +3311,8 @@ def format_deal_row(deal: Union[sqlite3.Row, Dict[str, Any]]) -> Dict[str, Any]:
     raw_score = d.get("deal_score")
     median_90 = d.get("median_90d")
     min_90 = d.get("min_90d")
-    current_p = float(d.get("current_price") or 0.0)
+    current_p = float(d.get("current_price") if d.get("current_price") is not None else (d.get("price") or 0.0))
+    mrp_val = float(d.get("mrp")) if d.get("mrp") is not None else None
 
     # Determine observation days
     raw_obs_days = d.get("observation_days")
@@ -3106,6 +3407,26 @@ def format_deal_row(deal: Union[sqlite3.Row, Dict[str, Any]]) -> Dict[str, Any]:
         "scoreUpdatedAt": d.get("score_updated_at") or d.get("last_seen_at"),
         "discount_status": d.get("discount_status") or "unverified",
     })
+
+    try:
+        from .services.price_explanation import generate_price_intelligence_explanation
+        pe = generate_price_intelligence_explanation(
+            current_price=current_p,
+            mrp=mrp_val,
+            median_90d=median_90,
+            deal_score=deal_score_val,
+            raw_rec=rec,
+            observation_days=obs_days,
+            observation_count=int(d.get("observation_count") or 0),
+        )
+        d["price_explanation"] = pe
+        d["displayed_discount_pct"] = pe["listed_discount"]["percentage"]
+        hc = pe.get("historical_comparison") or pe.get("historical_reference") or {}
+        d["verified_discount_pct"] = hc.get("difference_pct")
+        d["verified_discount_basis"] = hc.get("reference_label") or hc.get("reference_type")
+    except Exception:
+        pass
+
     return d
 
 
@@ -4203,15 +4524,16 @@ def batch_persist_search_results(
                             INSERT INTO offers (
                                 offer_id, product_id, store_id, store_name, url,
                                 affiliate_url, has_affiliate_link, current_price, mrp,
-                                availability, seller_name, seller_rating,
+                                availability, seller_name, seller_rating, product_rating, product_rating_count,
                                 extraction_method, last_seen_at
-                            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                             """,
                             (
                                 o["offer_id"], o["product_id"], o["store_id"], o["store_name"], o["url"],
                                 o.get("affiliate_url"), 1 if o.get("has_affiliate_link") else 0,
                                 o.get("current_price"), o.get("mrp"), o.get("availability", "in_stock"), o.get("seller_name"),
-                                o.get("seller_rating"), o.get("extraction_method", "fallback_text"), o["now_iso"],
+                                o.get("seller_rating"), o.get("product_rating"), o.get("product_rating_count"),
+                                o.get("extraction_method", "fallback_text"), o["now_iso"],
                             ),
                         )
                     else:
@@ -4223,6 +4545,8 @@ def batch_persist_search_results(
                                 availability = ?,
                                 seller_name = COALESCE(?, seller_name),
                                 seller_rating = COALESCE(?, seller_rating),
+                                product_rating = COALESCE(?, product_rating),
+                                product_rating_count = COALESCE(?, product_rating_count),
                                 extraction_method = ?,
                                 affiliate_url = COALESCE(?, affiliate_url),
                                 has_affiliate_link = CASE WHEN ? IS NOT NULL THEN 1 ELSE has_affiliate_link END,
@@ -4231,7 +4555,9 @@ def batch_persist_search_results(
                             """,
                             (
                                 o.get("current_price"), o.get("mrp"), o.get("availability", "in_stock"),
-                                o.get("seller_name"), o.get("seller_rating"), o.get("extraction_method", "fallback_text"),
+                                o.get("seller_name"), o.get("seller_rating"),
+                                o.get("product_rating"), o.get("product_rating_count"),
+                                o.get("extraction_method", "fallback_text"),
                                 o.get("affiliate_url"), o.get("affiliate_url"), o["now_iso"],
                                 o["offer_id"],
                             ),
@@ -4452,3 +4778,365 @@ def set_ai_db_cache(
             conn.close()
 
 
+
+
+def save_product_intelligence(data: dict) -> None:
+    """Insert or update a product's HBPR-DCC intelligence scores and badges."""
+    now_iso = datetime.now(timezone.utc).isoformat()
+    product_id = data["product_id"]
+    with _lock:
+        conn = get_conn()
+        try:
+            conn.execute(
+                """
+                INSERT INTO product_intelligence (
+                    product_id, seller_id, raw_rating_avg, review_count, bayes_rating,
+                    authenticity_factor, review_sentiment_ratio, rolling_90d_median_price,
+                    true_discount_ratio, fake_discount_flag, velocity_score,
+                    score_reviews, score_popularity, score_seller, score_quality,
+                    score_deal, score_final, recommendation_badge, attribution_text, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(product_id) DO UPDATE SET
+                    seller_id = excluded.seller_id,
+                    raw_rating_avg = excluded.raw_rating_avg,
+                    review_count = excluded.review_count,
+                    bayes_rating = excluded.bayes_rating,
+                    authenticity_factor = excluded.authenticity_factor,
+                    review_sentiment_ratio = excluded.review_sentiment_ratio,
+                    rolling_90d_median_price = excluded.rolling_90d_median_price,
+                    true_discount_ratio = excluded.true_discount_ratio,
+                    fake_discount_flag = excluded.fake_discount_flag,
+                    velocity_score = excluded.velocity_score,
+                    score_reviews = excluded.score_reviews,
+                    score_popularity = excluded.score_popularity,
+                    score_seller = excluded.score_seller,
+                    score_quality = excluded.score_quality,
+                    score_deal = excluded.score_deal,
+                    score_final = excluded.score_final,
+                    recommendation_badge = excluded.recommendation_badge,
+                    attribution_text = excluded.attribution_text,
+                    updated_at = excluded.updated_at
+                """,
+                (
+                    product_id,
+                    data.get("seller_id"),
+                    float(data.get("raw_rating_avg", 0.0)),
+                    int(data.get("review_count", 0)),
+                    float(data.get("bayes_rating", 0.0)),
+                    float(data.get("authenticity_factor", 1.0)),
+                    float(data.get("review_sentiment_ratio", 0.5)),
+                    float(data["rolling_90d_median_price"]) if data.get("rolling_90d_median_price") is not None else None,
+                    float(data.get("true_discount_ratio", 0.0)),
+                    int(data.get("fake_discount_flag", 1)),
+                    float(data.get("velocity_score", 0.0)),
+                    float(data.get("score_reviews", 0.0)),
+                    float(data.get("score_popularity", 0.0)),
+                    float(data.get("score_seller", 0.0)),
+                    float(data.get("score_quality", 0.0)),
+                    float(data.get("score_deal", 0.0)),
+                    float(data.get("score_final", 0.0)),
+                    str(data.get("recommendation_badge", "WAIT")),
+                    str(data.get("attribution_text", "")),
+                    now_iso,
+                ),
+            )
+            conn.commit()
+        finally:
+            conn.close()
+
+
+def get_product_intelligence(product_id: str) -> Optional[dict]:
+    """Retrieve precomputed HBPR-DCC intelligence for a product."""
+    conn = get_conn()
+    try:
+        row = conn.execute(
+            "SELECT * FROM product_intelligence WHERE product_id = ?",
+            (product_id,),
+        ).fetchone()
+        return dict(row) if row else None
+    finally:
+        conn.close()
+
+
+def get_batch_product_intelligence(product_ids: List[str]) -> Dict[str, dict]:
+    """Retrieve precomputed HBPR-DCC intelligence for a batch of products."""
+    if not product_ids:
+        return {}
+    conn = get_conn()
+    try:
+        placeholders = ",".join(["?"] * len(product_ids))
+        rows = conn.execute(
+            f"SELECT * FROM product_intelligence WHERE product_id IN ({placeholders})",
+            product_ids,
+        ).fetchall()
+        return {r["product_id"]: dict(r) for r in rows}
+    finally:
+        conn.close()
+
+
+def record_product_price(product_id: str, recorded_price: float, recorded_at: Optional[str] = None) -> int:
+    """Record an observation in product_price_history."""
+    rec_at = recorded_at or datetime.now(timezone.utc).isoformat()
+    with _lock:
+        conn = get_conn()
+        try:
+            cursor = conn.execute(
+                """
+                INSERT INTO product_price_history (product_id, recorded_price, recorded_at)
+                VALUES (?, ?, ?)
+                """,
+                (product_id, float(recorded_price), rec_at),
+            )
+            conn.commit()
+            return cursor.lastrowid
+        finally:
+            conn.close()
+
+
+def get_product_price_history(product_id: str, limit: int = 100) -> List[dict]:
+    """Retrieve longitudinal price history for a product."""
+    conn = get_conn()
+    try:
+        rows = conn.execute(
+            """
+            SELECT * FROM product_price_history
+            WHERE product_id = ?
+            ORDER BY recorded_at DESC
+            LIMIT ?
+            """,
+            (product_id, limit),
+        ).fetchall()
+        return [dict(r) for r in rows]
+    finally:
+        conn.close()
+
+
+def get_retailer_circuit_state(retailer_name: str) -> Optional[dict]:
+    """Retrieve circuit breaker state for a retailer."""
+    conn = get_conn()
+    try:
+        row = conn.execute(
+            "SELECT * FROM retailer_circuit_states WHERE retailer_name = ?",
+            (retailer_name,),
+        ).fetchone()
+        return dict(row) if row else None
+    finally:
+        conn.close()
+
+
+def upsert_retailer_circuit_state(data: dict) -> None:
+    """Insert or update circuit breaker state for a retailer."""
+    now_iso = datetime.now(timezone.utc).isoformat()
+    with _lock:
+        conn = get_conn()
+        try:
+            conn.execute(
+                """
+                INSERT INTO retailer_circuit_states (
+                    retailer_name, state, failure_count, cooldown_until, last_error_status, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?)
+                ON CONFLICT(retailer_name) DO UPDATE SET
+                    state = excluded.state,
+                    failure_count = excluded.failure_count,
+                    cooldown_until = excluded.cooldown_until,
+                    last_error_status = excluded.last_error_status,
+                    updated_at = excluded.updated_at
+                """,
+                (
+                    data["retailer_name"],
+                    data.get("state", "CLOSED"),
+                    int(data.get("failure_count", 0)),
+                    data.get("cooldown_until"),
+                    data.get("last_error_status"),
+                    now_iso,
+                ),
+            )
+            conn.commit()
+        finally:
+            conn.close()
+
+
+
+
+
+def get_latest_price_observations(product_id: str, limit: int = 10) -> List[dict]:
+    """Retrieve latest Trust Ledger price observations for a product."""
+    conn = get_conn()
+    try:
+        rows = conn.execute(
+            """
+            SELECT * FROM price_observations
+            WHERE product_id = ?
+            ORDER BY observed_at DESC
+            LIMIT ?
+            """,
+            (product_id, limit),
+        ).fetchall()
+        return [dict(r) for r in rows]
+    finally:
+        conn.close()
+
+
+def set_retailer_circuit_state(
+    retailer_name: str,
+    state: str = "CLOSED",
+    failure_count: int = 0,
+    cooldown_until: Optional[str] = None,
+    last_error_status: Optional[int] = None,
+) -> None:
+    """Alias for upsert_retailer_circuit_state."""
+    upsert_retailer_circuit_state({
+        "retailer_name": retailer_name,
+        "state": state,
+        "failure_count": failure_count,
+        "cooldown_until": cooldown_until,
+        "last_error_status": last_error_status,
+    })
+
+
+def upsert_product_spec(
+    product_id: str,
+    spec_key: str,
+    spec_value: str,
+    unit: Optional[str] = None,
+    source: str = "extracted",
+    source_url: Optional[str] = None,
+    confidence: float = 0.9,
+    extracted_at: Optional[str] = None,
+) -> None:
+    extracted_at = extracted_at or datetime.now(timezone.utc).isoformat()
+    with _lock:
+        conn = get_conn()
+        try:
+            conn.execute(
+                """
+                INSERT INTO product_specs (
+                    product_id, spec_key, spec_value, unit, source, source_url, extracted_at, confidence
+                )
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(product_id, spec_key, source) DO UPDATE SET
+                    spec_value = excluded.spec_value,
+                    unit = excluded.unit,
+                    confidence = excluded.confidence,
+                    extracted_at = excluded.extracted_at,
+                    source_url = excluded.source_url
+                """,
+                (product_id, spec_key, spec_value, unit, source, source_url, extracted_at, confidence),
+            )
+            conn.commit()
+        finally:
+            conn.close()
+
+
+def get_product_specs(product_id: str) -> List[Dict[str, Any]]:
+    with _lock:
+        conn = get_conn()
+        try:
+            cur = conn.execute(
+                """
+                SELECT product_id, spec_key, spec_value, unit, source, source_url, extracted_at, confidence
+                FROM product_specs
+                WHERE product_id = ?
+                ORDER BY confidence DESC
+                """,
+                (product_id,),
+            )
+            return [dict(r) for r in cur.fetchall()]
+        finally:
+            conn.close()
+
+
+def get_batch_product_specs(product_ids: List[str]) -> Dict[str, List[Dict[str, Any]]]:
+    if not product_ids:
+        return {}
+    res: Dict[str, List[Dict[str, Any]]] = {pid: [] for pid in product_ids}
+    with _lock:
+        conn = get_conn()
+        try:
+            placeholders = ",".join("?" for _ in product_ids)
+            cur = conn.execute(
+                f"""
+                SELECT product_id, spec_key, spec_value, unit, source, source_url, extracted_at, confidence
+                FROM product_specs
+                WHERE product_id IN ({placeholders})
+                ORDER BY confidence DESC
+                """,
+                tuple(product_ids),
+            )
+            for r in cur.fetchall():
+                d = dict(r)
+                res[d["product_id"]].append(d)
+            return res
+        finally:
+            conn.close()
+
+
+def upsert_offer_policy(
+    variant_key: str,
+    store_id: str,
+    return_days: Optional[int] = None,
+    warranty_months: Optional[int] = None,
+    delivery_days: Optional[int] = None,
+    delivery_fee: Optional[float] = None,
+    return_policy_summary: Optional[str] = None,
+    warranty_summary: Optional[str] = None,
+    source: str = "store_policy",
+    offer_id: Optional[str] = None,
+) -> None:
+    now_iso = datetime.now(timezone.utc).isoformat()
+    with _lock:
+        conn = get_conn()
+        try:
+            conn.execute(
+                """
+                INSERT INTO offer_policy (
+                    offer_id, variant_key, store_id, return_days, warranty_months,
+                    delivery_days, delivery_fee, return_policy_summary, warranty_summary,
+                    source, observed_at
+                )
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(variant_key, store_id) DO UPDATE SET
+                    return_days = COALESCE(excluded.return_days, offer_policy.return_days),
+                    warranty_months = COALESCE(excluded.warranty_months, offer_policy.warranty_months),
+                    delivery_days = COALESCE(excluded.delivery_days, offer_policy.delivery_days),
+                    delivery_fee = COALESCE(excluded.delivery_fee, offer_policy.delivery_fee),
+                    return_policy_summary = COALESCE(excluded.return_policy_summary, offer_policy.return_policy_summary),
+                    warranty_summary = COALESCE(excluded.warranty_summary, offer_policy.warranty_summary),
+                    source = excluded.source,
+                    observed_at = excluded.observed_at
+                """,
+                (
+                    offer_id, variant_key, store_id, return_days, warranty_months,
+                    delivery_days, delivery_fee, return_policy_summary, warranty_summary,
+                    source, now_iso
+                ),
+            )
+            conn.commit()
+        finally:
+            conn.close()
+
+
+def get_offer_policies_for_variants(variant_keys: List[str]) -> Dict[str, List[Dict[str, Any]]]:
+    if not variant_keys:
+        return {}
+    res: Dict[str, List[Dict[str, Any]]] = {vk: [] for vk in variant_keys}
+    with _lock:
+        conn = get_conn()
+        try:
+            placeholders = ",".join("?" for _ in variant_keys)
+            cur = conn.execute(
+                f"""
+                SELECT id, offer_id, variant_key, store_id, return_days, warranty_months,
+                       delivery_days, delivery_fee, return_policy_summary, warranty_summary,
+                       source, observed_at
+                FROM offer_policy
+                WHERE variant_key IN ({placeholders})
+                """,
+                tuple(variant_keys),
+            )
+            for r in cur.fetchall():
+                d = dict(r)
+                res[d["variant_key"]].append(d)
+            return res
+        finally:
+            conn.close()

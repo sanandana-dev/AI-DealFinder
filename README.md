@@ -754,3 +754,46 @@ node --test frontend_tests/test_investigate.mjs
 
 
 
+
+---
+
+### Decision-First Product Comparison Engine
+
+DealFinder features an enterprise-grade, Decision-First Multi-Product Comparison Engine that evaluates 2 to 4 products side-by-side strictly from local indexed database records (SLA: p95 < 300ms; zero live scraping on comparison requests).
+
+#### Core Intelligence Principles
+1. **Zero Hallucination Policy:** Specifications, reviews, ratings, seller metrics, and policies are never fabricated. Missing fields serialize as `null` with a machine-readable reason code (`"not_collected"`, `"insufficient_history"`, `"conflicting_sources"`) and render neutrally as `"Not available"`.
+2. **Dynamic Weight Renormalization:** Missing domains do not penalize a product with score 0. Active weights across present domains (`price_value`, `spec`, `review`, `seller`, `availability_freshness`) are dynamically renormalized to sum to 1.0. Data coverage is tracked transparently.
+3. **Decisive Verdict Guardrails:**
+   - Minimum Data Coverage: $\ge 0.50$ required for all compared products; otherwise yields `insufficient_data`.
+   - Margin Threshold: A winner must lead by $\ge 5.0$ composite points; otherwise yields `too_close_to_call`.
+   - Out-of-Stock Disqualification: Out-of-stock items can never be declared the overall winner.
+   - Order Invariance: Comparing $[A, B]$ produces identical scores, margins, and verdict as $[B, A]$.
+4. **Honest Date Windows:** 30d, 90d, and 180d historical statistics are provided ONLY when the real longitudinal span supports them. If only 12 days exist, DealFinder labels "12 days of data" and marks 90d/180d windows unavailable.
+5. **Bayesian Review Adjustments:**
+   $$RV = \frac{v}{v+m} \cdot R + \frac{m}{v+m} \cdot C$$
+   Prior count $m = 50$, category mean fallback $C = 4.0$. Ensures 4.5★ from 12,000 verified buyers reliably outranks 4.9★ from 7 unverified reviews.
+6. **Marginal Value ROI:**
+   Calculates extra cost, extra score, and points per ₹1,000 INR premium, classifying upgrades into deterministic bands: `clearly_worth_it`, `marginal`, `not_worth_it`, and `cannot_assess`.
+
+#### Comparison Endpoints
+
+##### 1. Head-to-Head Comparison
+```http
+GET /api/v1/compare?keys=var_iphone16_128,var_galaxy_s24_256&persona=budget&profile=smartphones
+```
+**Query Parameters:**
+- `keys` (required): 2 to 4 comma-separated variant keys or product IDs. Validates against duplicate keys (400), under-minimum (400), over-maximum (400), and nonexistent keys (404).
+- `persona` (optional): Buyer persona weighting profile (`budget`, `performance`, `long_term`).
+- `profile` (optional): Category specification weighting override (`smartphones`, `laptops`, `tvs`, `audio`, `appliances`, `kitchen`, `generic`).
+
+##### 2. Smart Comparable Suggestions
+```http
+GET /api/v1/compare/suggest?key=var_iphone16_128&limit=6
+```
+Returns peer items in the same category within a $\pm 35\%$ price band, prioritized by in-stock availability and Deal Score.
+
+#### Database Schema Additions
+- `offers.product_rating` (`REAL`) & `offers.product_rating_count` (`INTEGER`): Separates customer product reviews from merchant seller ratings.
+- `product_specs` (`product_id`, `spec_key`, `spec_value`, `unit`, `source`, `source_url`, `extracted_at`, `confidence`): Long-form specification storage with indexed `(product_id, spec_key)`.
+- `offer_policy` (`variant_key`, `store_id`, `return_days`, `warranty_months`, `delivery_days`, `delivery_fee`, `source_url`, `last_checked_at`): Verified retailer terms.

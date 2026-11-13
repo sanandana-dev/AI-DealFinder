@@ -117,19 +117,56 @@ class SearchRouter:
         # 4. Check Cache with canonical intent key for equivalent searches
         cache_key = pq.canonical_cache_key()
         if use_cache:
-            # Verify DB cache hasn't been cleared
+            # Step 4a: Fast In-Memory LRU Cache check (< 1ms hit)
+            mem_cached = await self.cache.get(cache_key)
+            if mem_cached and getattr(mem_cached, "results", None) and mem_cached.status != "all_failed":
+                logger.info(f"[SearchRouter] In-memory cache hit for '{query}' (canonical_key={cache_key})")
+                return self._post_process_response(
+                    mem_cached.model_copy(deep=True), intent, min_deal_score, sort_by, int((time.perf_counter() - start_time) * 1000)
+                )
+
+            # Step 4b: Persistent SQLite Cache check (15m TTL)
             from datetime import timedelta
             from .. import db as db_module
             db_cached = db_module.cache_get(cache_key, timedelta(minutes=15))
             if db_cached:
                 try:
                     cached_resp = SearchResponse.model_validate_json(db_cached)
-                    logger.info(f"[SearchRouter] Cache hit for '{query}' (canonical_key={cache_key})")
-                    return self._post_process_response(
-                        cached_resp, intent, min_deal_score, sort_by, int((time.perf_counter() - start_time) * 1000)
-                    )
+                    if cached_resp.results and len(cached_resp.results) > 0 and cached_resp.status != "all_failed":
+                        logger.info(f"[SearchRouter] DB cache hit for '{query}' (canonical_key={cache_key})")
+                        await self.cache.set(cache_key, cached_resp, ttl_seconds=900)
+                        return self._post_process_response(
+                            cached_resp.model_copy(deep=True), intent, min_deal_score, sort_by, int((time.perf_counter() - start_time) * 1000)
+                        )
                 except Exception:
                     pass
+
+        async def _try_stale_fallback():
+            mem_stale = await self.cache.get_stale(cache_key)
+            if mem_stale and getattr(mem_stale, "results", None) and len(mem_stale.results) > 0:
+                logger.info(f"[SearchRouter] Returning in-memory stale cache for '{query}'")
+                stale_copy = mem_stale.model_copy(deep=True)
+                stale_copy.status = "stale"
+                stale_copy.warnings = list(set((stale_copy.warnings or []) + [
+                    "Retailers temporarily busy/rate-limited — displaying cached verified deals."
+                ]))
+                return stale_copy
+            try:
+                from datetime import timedelta
+                from .. import db as db_module
+                db_stale = db_module.cache_get(cache_key, timedelta(hours=24))
+                if db_stale:
+                    parsed_stale = SearchResponse.model_validate_json(db_stale)
+                    if parsed_stale.results and len(parsed_stale.results) > 0:
+                        logger.info(f"[SearchRouter] Returning DB stale cache for '{query}'")
+                        parsed_stale.status = "stale"
+                        parsed_stale.warnings = list(set((parsed_stale.warnings or []) + [
+                            "Retailers temporarily busy/rate-limited — displaying cached verified deals."
+                        ]))
+                        return parsed_stale
+            except Exception:
+                pass
+            return None
 
         # 5. Filter Store Adapters based on Category Strategy
         all_adapters = self.adapters if self.adapters is not None else real_adapters()
@@ -151,57 +188,74 @@ class SearchRouter:
 
         async def _execute_search_job() -> SearchResponse:
             from .. import db as db_module
+            from ..services.dataset_search import dataset_search_service
 
-            if strategy.has_staged_search():
-                tier_1_adapters = strategy.get_tier_adapters(all_adapters, 1)
-                tier_2_adapters = strategy.get_tier_adapters(all_adapters, 2)
+            # Priority 1: Query local dataset catalog (10,000+ verified products, < 15ms)
+            ds_data = dataset_search_service.search(
+                query=clean_search_query or query,
+                parsed_intent=pq,
+                category=category or primary_cat,
+                subcategory=subcategory or sub_cat,
+                min_price=min_price,
+                max_price=max_price,
+                brand=brand or pq.brand,
+                min_deal_score=min_deal_score,
+                limit=35,
+            )
+            dataset_results: List[VariantResult] = ds_data.get("results", [])
 
+            # Step 3 Decoupling: Local catalog search executes first and NEVER blocks on live scrapers
+            if dataset_results:
                 logger.info(
-                    f"[SearchRouter] Staged search: Launching Stage 1 stores ({[a.store_id for a in tier_1_adapters]})"
+                    f"[SearchRouter] Found {len(dataset_results)} catalog products for '{query}' in local catalog; returning immediately."
                 )
-                try:
-                    resp = await run_search(clean_search_query or query, tier_1_adapters, use_cache=False, intent=pq)
-                except asyncio.CancelledError:
-                    raise
-
-                # Check if Stage 1 yields sufficient relevant results
-                if strategy.is_tier_1_sufficient(resp.results, intent):
-                    logger.info(
-                        f"[SearchRouter] Stage 1 ({[a.store_id for a in tier_1_adapters]}) produced {len(resp.results)} quality results for '{query}'. Early terminating without calling Stage 2."
-                    )
-                else:
-                    logger.info(
-                        f"[SearchRouter] Stage 1 produced {len(resp.results)} results for '{query}'. Continuing to Stage 2 stores ({[a.store_id for a in tier_2_adapters]})."
-                    )
-                    try:
-                        resp_tier_2 = await run_search(clean_search_query or query, tier_2_adapters, use_cache=False, intent=pq)
-                    except asyncio.CancelledError:
-                        raise
-
-                    # Merge Stage 2 results with deduplication
-                    existing_vkeys = {r.variant_key for r in resp.results}
-                    for r2 in resp_tier_2.results:
-                        if r2.variant_key not in existing_vkeys:
-                            resp.results.append(r2)
-                            existing_vkeys.add(r2.variant_key)
-                        else:
-                            for existing_r in resp.results:
-                                if existing_r.variant_key == r2.variant_key:
-                                    existing_r.all_offers.extend(r2.all_offers)
-                                    existing_r.total_offers = len(existing_r.all_offers)
-                                    break
-
-                    resp.sources_checked += resp_tier_2.sources_checked
-                    resp.sources_successful += resp_tier_2.sources_successful
-                    resp.source_errors.extend(resp_tier_2.source_errors)
-                    resp.source_results.extend(resp_tier_2.source_results)
-                    resp.warnings.extend(resp_tier_2.warnings)
+                resp = SearchResponse(
+                    query=query,
+                    status="success",
+                    search_time_ms=0,
+                    stores_compared=max(1, len({o.offer.store_id for r in dataset_results for o in r.all_offers if o.offer})),
+                    products=[],
+                    total_matches=len(dataset_results),
+                    results=list(dataset_results),
+                    sources_checked=1,
+                    sources_successful=1,
+                    source_errors=[],
+                    source_results=[],
+                    warnings=["Displaying verified products from imported catalog; live retailer updates queued."],
+                    parsed_intent=pq,
+                )
             else:
-                # Execute all targeted store adapters concurrently in parallel
-                try:
-                    resp = await run_search(clean_search_query or query, targeted_adapters, use_cache=False, intent=pq)
-                except asyncio.CancelledError:
-                    raise
+                # Fallback to live adapters only when local dataset catalog has 0 matches
+                from ..services.circuit_breaker_manager import circuit_breaker_manager
+                healthy_adapters = [a for a in targeted_adapters if circuit_breaker_manager.can_execute(a.store_id)]
+                live_resp: Optional[SearchResponse] = None
+                if healthy_adapters:
+                    try:
+                        live_resp = await asyncio.wait_for(
+                            run_search(clean_search_query or query, healthy_adapters, use_cache=False, intent=pq),
+                            timeout=3.0,
+                        )
+                    except Exception as e:
+                        logger.warning(f"[SearchRouter] Live retailer scrapers encountered exception: {e}")
+
+                if live_resp is not None:
+                    resp = live_resp
+                else:
+                    resp = SearchResponse(
+                        query=query,
+                        status="no_results",
+                        search_time_ms=0,
+                        stores_compared=0,
+                        products=[],
+                        total_matches=0,
+                        results=[],
+                        sources_checked=len(targeted_adapters),
+                        sources_successful=0,
+                        source_errors=[f"{a.store_id}: temporarily paused or no matching items" for a in targeted_adapters],
+                        source_results=[],
+                        warnings=["No matching products found in catalog or active stores."],
+                        parsed_intent=pq,
+                    )
 
             # Strategy-specific attribute extraction and facet annotation
             extracted_attrs = strategy.extract_attributes(clean_search_query)
@@ -231,16 +285,30 @@ class SearchRouter:
             )
         except asyncio.TimeoutError:
             logger.warning("[SearchRouter] Global search deadline (16s) reached for query '%s'", query)
+            stale_resp = await _try_stale_fallback()
+            if stale_resp:
+                return self._post_process_response(stale_resp, intent, min_deal_score, sort_by, int((time.perf_counter() - start_time) * 1000))
             response = SearchResponse(
                 query=query,
                 status="timeout",
                 search_time_ms=int((time.perf_counter() - start_time) * 1000),
                 stores_compared=0,
                 products=[],
+                total_matches=0,
+                results=[],
+                sources_checked=len(targeted_adapters),
+                sources_successful=0,
+                parsed_intent=pq,
                 warnings=["Search timed out waiting for stores to respond."],
             )
         except asyncio.CancelledError:
             logger.info("[SearchRouter] Search cancelled for query '%s'", query)
+            raise
+        except Exception as exc:
+            logger.warning("[SearchRouter] Upstream error searching '%s': %s", query, exc)
+            stale_resp = await _try_stale_fallback()
+            if stale_resp:
+                return self._post_process_response(stale_resp, intent, min_deal_score, sort_by, int((time.perf_counter() - start_time) * 1000))
             raise
 
         # 6. Apply post-filters and return
@@ -271,6 +339,9 @@ class SearchRouter:
 
         def _get_deal_score(r: VariantResult) -> float:
             best = getattr(r, "best_offer", None)
+            hbpr = getattr(best, "hbpr_score", None) or getattr(r, "hbpr_score", None)
+            if hbpr is not None:
+                return float(hbpr)
             score = getattr(best, "deal_score", None)
             return float(score) if score is not None else -1.0
 
@@ -306,15 +377,21 @@ class SearchRouter:
 
         best_price = min((p.price for p in products), default=None)
         stores_compared = len({so.store_id for p in products for so in p.all_store_offers}) if products else 0
+        if stores_compared == 0 and products:
+            stores_compared = len({p.store for p in products if p.store}) or 1
 
         status_val = response.status
         if status_val != "timeout":
-            if response.sources_checked > 0 and response.sources_successful == 0:
+            if results:
+                status_val = "partial" if (response.sources_checked > 0 and response.sources_successful < response.sources_checked) else "success"
+            elif response.sources_checked > 0 and response.sources_successful == 0:
                 status_val = "all_failed"
-            elif results:
-                status_val = "partial" if response.sources_successful < response.sources_checked else "success"
             else:
-                status_val = "partial" if (response.sources_successful < response.sources_checked and response.sources_successful > 0) else "no_results"
+                status_val = "no_results"
+
+        warnings = list(response.warnings)
+        if (response.source_errors or response.sources_successful < response.sources_checked) and results and not any("catalog" in w.lower() for w in warnings):
+            warnings.insert(0, "Live retail stores are temporarily rate-limited; displaying verified products from imported catalog.")
 
         # Create enriched clone
         enriched = response.model_copy(
@@ -327,6 +404,7 @@ class SearchRouter:
                 "best_price": best_price,
                 "stores_compared": stores_compared or response.stores_compared,
                 "search_time_ms": elapsed_ms,
+                "warnings": warnings,
             }
         )
 

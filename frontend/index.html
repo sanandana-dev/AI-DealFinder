@@ -11,6 +11,7 @@
 
   <!-- Deferred Application Logic -->
   <script src="js/render.js" type="module"></script>
+  <script src="js/price_intelligence.js" type="module"></script>
   <script src="app.js" defer></script>
   <script src="investigate.js" defer></script>
   <script src="ultra.js" defer></script>
@@ -40,6 +41,8 @@
         <li><a href="#section-deal-radar" class="nav-link" id="nav-link-radar">Deal Radar</a></li>
         <li><a href="javascript:void(0)" onclick="openWatchlistModal()" class="nav-link" id="nav-link-watchlist">Watchlist</a></li>
         <li><a href="#/compare" class="nav-link" id="nav-link-compare">Compare</a></li>
+        <li><a href="#/price-trap-detector" class="nav-link" id="nav-link-trap-detector">Price Trap Detector</a></li>
+        <li><a href="#/datasets" class="nav-link" id="nav-link-datasets">Datasets</a></li>
       </nav>
 
       <!-- Right Action Items -->
@@ -314,8 +317,8 @@
           </p>
           <div class="category-banner-metrics">
             <span id="category-metric-count" class="metric-badge">... products</span>
-            <span id="category-metric-stores" class="metric-badge metric-badge-stores">10 stores tracked</span>
-            <span class="metric-badge metric-badge-audit">90-Day Empirical Audit</span>
+            <span id="category-metric-stores" class="metric-badge metric-badge-stores">Stores active</span>
+            <span id="category-metric-audit" class="metric-badge metric-badge-audit">Catalog Verified</span>
           </div>
 
           <!-- Store-Level Live Status Chips (Streaming Feedback) -->
@@ -421,7 +424,70 @@
       </div>
     </div>
 
+
+    <!-- ====================================================================
+         VIEW 6: PRICE TRAP DETECTOR & HISTORICAL PRICE INTELLIGENCE
+         ==================================================================== -->
+    <div id="view-price-trap-detector" class="spa-view" style="display: none; padding: 20px 0 60px 0;">
+      <div class="category-breadcrumb-bar">
+        <div class="category-breadcrumbs">
+          <a href="#dashboard" onclick="navigateToDashboard()">Home</a> / 
+          <span>Price Trap Detector</span>
+        </div>
+        <button onclick="navigateToDashboard()" class="btn-back-dashboard">
+          ← Back to Dashboard
+        </button>
+      </div>
+
+      <!-- Scenario Selector Quick Chips -->
+      <div style="background: var(--bg-card); border: 1px solid var(--border-subtle); border-radius: 12px; padding: 16px 20px; margin-top: 16px;">
+        <div style="font-size: 13px; font-weight: 800; color: var(--text-primary); margin-bottom: 10px; display: flex; align-items: center; gap: 8px;">
+          <span>🎯</span> Explore Verified Price Trap & Deal Scenarios:
+        </div>
+        <div style="display: flex; gap: 8px; flex-wrap: wrap;">
+          <button onclick="window.loadTrapScenario('synth_asus_vivobook_16x')" class="btn-ghost-nav scenario-chip active" style="font-size: 12px; padding: 6px 12px; border: 1px solid var(--border-hover); border-radius: 20px;">
+            🚨 Laptop Price Spike (ASUS Vivobook)
+          </button>
+          <button onclick="window.loadTrapScenario('synth_sony_xm5_black')" class="btn-ghost-nav scenario-chip" style="font-size: 12px; padding: 6px 12px; border: 1px solid var(--border-hover); border-radius: 20px;">
+            ✅ Genuine Deal (Sony XM5)
+          </button>
+          <button onclick="window.loadTrapScenario('synth_noise_pulse_2')" class="btn-ghost-nav scenario-chip" style="font-size: 12px; padding: 6px 12px; border: 1px solid var(--border-hover); border-radius: 20px;">
+            ⚓ Phantom MRP Anchor (Noise Watch)
+          </button>
+          <button onclick="window.loadTrapScenario('synth_prod_8_0')" class="btn-ghost-nav scenario-chip" style="font-size: 12px; padding: 6px 12px; border: 1px solid var(--border-hover); border-radius: 20px;">
+            📈 Yo-Yo Promotional Swings (OnePlus 12)
+          </button>
+          <button onclick="window.loadTrapScenario('synth_prod_4_0')" class="btn-ghost-nav scenario-chip" style="font-size: 12px; padding: 6px 12px; border: 1px solid var(--border-hover); border-radius: 20px;">
+            📱 Apple iPhone 15 Cross-Store
+          </button>
+        </div>
+      </div>
+
+      <div id="price-intelligence-main-container">
+        <!-- Rendered dynamically by frontend/js/price_intelligence.js -->
+      </div>
+    </div>
+
+    <!-- ====================================================================
+         VIEW 7: DATASET MANAGEMENT & PIPELINE TELEMETRY
+         ==================================================================== -->
+    <div id="view-datasets" class="spa-view" style="display: none; padding: 20px 0 60px 0;">
+      <div class="category-breadcrumb-bar">
+        <div class="category-breadcrumbs">
+          <a href="#dashboard" onclick="navigateToDashboard()">Home</a> / 
+          <span>Dataset Management</span>
+        </div>
+        <button onclick="navigateToDashboard()" class="btn-back-dashboard">
+          ← Back to Dashboard
+        </button>
+      </div>
+
+      <div id="dataset-dashboard-container">
+        <!-- Rendered dynamically by frontend/js/price_intelligence.js -->
+      </div>
+    </div>
   </main>
+
 
   <!-- ====================================================================
        MODALS & DIALOGS
@@ -461,6 +527,22 @@
       <div style="display: flex; gap: 10px;">
         <button onclick="closeTrackModal()" class="btn-ghost-nav" style="flex: 1; border: 1px solid var(--border-subtle);">Cancel</button>
         <button onclick="submitTrackPrice()" class="btn-primary-nav" style="flex: 1;">Save Alert</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Price Trap Audit Modal -->
+  <div id="modal-trap-audit" class="modal-overlay" onclick="if(event.target === this) closeTrapAuditModal()">
+    <div class="modal-dialog" style="max-width: 800px; max-height: 88vh; overflow-y: auto;">
+      <div class="modal-header">
+        <h3 class="modal-title" id="trap-audit-modal-title">🚨 Price Trap & Authenticity Audit</h3>
+        <button class="modal-close-btn" onclick="closeTrapAuditModal()">×</button>
+      </div>
+      <div id="trap-audit-modal-content" style="padding-top: 10px;">
+        <div style="text-align: center; padding: 30px; color: var(--text-muted);">
+          <div class="search-spinner-simple" style="margin: 0 auto 12px auto;"></div>
+          Running deep historical price trap analysis...
+        </div>
       </div>
     </div>
   </div>

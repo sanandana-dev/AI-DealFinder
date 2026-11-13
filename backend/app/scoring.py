@@ -58,12 +58,19 @@ def compute_verified_discount(
 ) -> tuple[Optional[float], str]:
     """Returns (verified_discount_pct, basis_description).
     
-    Verified discount is measured against the previous 90-day low if current price
-    beats it, or against the 30-day average price if available.
+    Verified discount is measured against the 90-day median, previous 90-day low,
+    or 30-day average price if available.
     Returns None if there is insufficient historical data.
     """
     if not getattr(history, "sufficient", True):
         return None, "insufficient price history"
+
+    if getattr(history, "median_90d", None) is not None and history.median_90d > 0:
+        if current_price < history.median_90d:
+            pct = compute_discount_pct(history.median_90d, current_price)
+            return pct, f"vs. 90-day median (₹{history.median_90d:,.0f})"
+        else:
+            return 0.0, f"at or above 90-day median (₹{history.median_90d:,.0f})"
 
     if history.low_90d is not None and current_price < history.low_90d:
         pct = compute_discount_pct(history.low_90d, current_price)
@@ -77,7 +84,7 @@ def compute_verified_discount(
                 basis += " (matches 90-day low)"
             return pct, basis
         else:
-            return 0.0, f"price is above 30-day average (₹{history.avg_30d:,.0f})"
+            return 0.0, f"above 30-day average (₹{history.avg_30d:,.0f})"
 
     if history.low_90d is not None:
         if current_price == history.low_90d:
@@ -439,6 +446,7 @@ def compute_deal_score(
 
     # Evaluate from history stats
     days = history.days_of_data if history else 0
+    obs_count = getattr(history, "observation_count", None) or getattr(history, "obs_count", None)
     if competitor_prices is not None:
         distinct_stores = len(comp_list) + 1 if comp_list else 1
     else:
@@ -446,7 +454,8 @@ def compute_deal_score(
     conf_score, conf_level = compute_empirical_confidence(days, distinct_stores)
 
     has_90d_data = (
-        days >= MIN_OBSERVATION_DAYS
+        days >= 14
+        and (obs_count is None or obs_count >= 5)
         and conf_score >= MIN_CONFIDENCE_SCORE
         and history.low_90d is not None
         and history.high_90d is not None
@@ -470,6 +479,10 @@ def compute_deal_score(
         delta_vs_med = None
         final_score = None
         verdict = DealVerdict.INSUFFICIENT_DATA
+        summary_rationale = (
+            "Building History: Insufficient longitudinal data (< 5 observations or < 14 days). "
+            "Live verification in progress."
+        )
     else:
         canonical = calculate_canonical_deal_score(offer, history, competitor_prices)
         final_score = canonical["total"]
@@ -521,16 +534,18 @@ def compute_deal_score(
         listing_authenticity=round(r_p, 1) if r_p is not None else None,
     )
 
-    summary_rationale = build_summary_rationale(
-        recommendation=rec,
-        current_price=price,
-        min_90d=min_90,
-        median_90d=med_90,
-        q3=q3_90,
-        observation_days=days,
-        distinct_stores=distinct_stores,
-        market_min_price=m_min,
-    )
+    status_text = "Building History" if not has_90d_data else "Verified"
+    if has_90d_data:
+        summary_rationale = build_summary_rationale(
+            recommendation=rec,
+            current_price=price,
+            min_90d=min_90,
+            median_90d=med_90,
+            q3=q3_90,
+            observation_days=days,
+            distinct_stores=distinct_stores,
+            market_min_price=m_min,
+        )
 
     empirical = EmpiricalDealScoreResult(
         deal_score=deal_score_val,
@@ -540,6 +555,7 @@ def compute_deal_score(
         subscores=subscores,
         evidence=evidence,
         summary_rationale=summary_rationale,
+        status_text=status_text,
     )
 
     explanation = empirical.summary_rationale

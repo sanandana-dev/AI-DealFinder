@@ -9,10 +9,24 @@ external scraper tasks.
 from __future__ import annotations
 
 import asyncio
+import copy
 import logging
 from typing import Any, Callable, Coroutine, Dict
 
 logger = logging.getLogger("dealfinder.search.single_flight")
+
+
+def _safe_isolate_result(res: Any) -> Any:
+    """Return an isolated copy of the result so concurrent callers don't mutate shared state."""
+    if hasattr(res, "model_copy"):
+        try:
+            return res.model_copy(deep=True)
+        except Exception:
+            pass
+    try:
+        return copy.deepcopy(res)
+    except Exception:
+        return res
 
 
 class SingleFlight:
@@ -51,7 +65,8 @@ class SingleFlight:
 
         if wait_for_existing:
             try:
-                return await asyncio.shield(future)
+                res = await asyncio.shield(future)
+                return _safe_isolate_result(res)
             except asyncio.CancelledError:
                 logger.debug(f"[SingleFlight] Follower cancelled waiting for key='{key}'")
                 raise
@@ -61,7 +76,7 @@ class SingleFlight:
             result = await coro_fn(*args, **kwargs)
             if not future.done():
                 future.set_result(result)
-            return result
+            return _safe_isolate_result(result)
         except asyncio.CancelledError:
             logger.debug(f"[SingleFlight] Leader cancelled for key='{key}'")
             if not future.done():

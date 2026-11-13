@@ -86,6 +86,7 @@ class EmpiricalDealScoreResult(BaseModel):
     subscores: ComponentSubscores
     evidence: EmpiricalEvidence
     summary_rationale: str
+    status_text: Optional[str] = None
     score_updated_at: str = Field(default_factory=lambda: datetime.now(timezone.utc).isoformat())
 
     @property
@@ -381,8 +382,8 @@ def evaluate_empirical_deal_score(
     conf_score, conf_level = compute_empirical_confidence(observation_days, total_stores_count)
 
     # 4. Check Insufficient Data policy:
-    # d < 14 OR confidenceScore < 0.40 => INSUFFICIENT_DATA
-    is_insufficient = (observation_days < MIN_OBSERVATION_DAYS) or (conf_score < MIN_CONFIDENCE_SCORE) or (len(sample_prices) < 2)
+    # d < 14 OR len(sample_prices) < 5 OR confidenceScore < 0.40 => INSUFFICIENT_DATA (Building History)
+    is_insufficient = (observation_days < MIN_OBSERVATION_DAYS) or (len(sample_prices) < 5) or (conf_score < MIN_CONFIDENCE_SCORE)
 
     # 5. Compute Distribution Stats
     min_90d, q1, median_90d, q3, max_90d = compute_distribution_stats(sample_prices)
@@ -448,16 +449,23 @@ def evaluate_empirical_deal_score(
         listing_authenticity=round(r_score, 1) if r_score is not None else None,
     )
 
-    summary_rationale = build_summary_rationale(
-        recommendation=recommendation,
-        current_price=current_price,
-        min_90d=min_90d,
-        median_90d=median_90d,
-        q3=q3,
-        observation_days=observation_days,
-        distinct_stores=total_stores_count,
-        market_min_price=market_min,
-    )
+    status_text = "Building History" if is_insufficient else "Verified"
+    if is_insufficient:
+        summary_rationale = (
+            f"Building History: Insufficient longitudinal data (< 5 observations or < 14 days). "
+            f"Live verification in progress. ({observation_days} of {MIN_OBSERVATION_DAYS} required observation days across {total_stores_count} store(s))."
+        )
+    else:
+        summary_rationale = build_summary_rationale(
+            recommendation=recommendation,
+            current_price=current_price,
+            min_90d=min_90d,
+            median_90d=median_90d,
+            q3=q3,
+            observation_days=observation_days,
+            distinct_stores=total_stores_count,
+            market_min_price=market_min,
+        )
 
     return EmpiricalDealScoreResult(
         deal_score=final_deal_score,
@@ -467,6 +475,7 @@ def evaluate_empirical_deal_score(
         subscores=subscores,
         evidence=evidence,
         summary_rationale=summary_rationale,
+        status_text=status_text,
     )
 
 

@@ -10,7 +10,7 @@ import re
 
 from pathlib import Path
 
-from fastapi import Depends, FastAPI, HTTPException, Query, Request, Response
+from fastapi import BackgroundTasks, Depends, FastAPI, HTTPException, Query, Request, Response
 from collections import OrderedDict
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
@@ -108,11 +108,29 @@ _rate_limit_lock = threading.Lock()
 _search_request_timestamps: dict[str, list[float]] = defaultdict(list)
 
 
+def get_client_ip(request: Request) -> str:
+    """Extract client IP respecting CF-Connecting-IP, X-Forwarded-For, and X-Real-IP."""
+    cf_ip = request.headers.get("cf-connecting-ip")
+    if cf_ip and cf_ip.strip():
+        return cf_ip.strip()
+    xff = request.headers.get("x-forwarded-for")
+    if xff and xff.strip():
+        client = xff.split(",")[0].strip()
+        if client:
+            return client
+    x_real_ip = request.headers.get("x-real-ip")
+    if x_real_ip and x_real_ip.strip():
+        return x_real_ip.strip()
+    if request.client and request.client.host:
+        return request.client.host
+    return "127.0.0.1"
+
+
 def check_search_rate_limit(request: Request):
     limit = settings.search_rate_limit_per_minute
     if limit <= 0:
         return
-    client_ip = request.client.host if request.client else "unknown"
+    client_ip = get_client_ip(request)
     now = time.time()
     cutoff = now - 60.0
 
@@ -185,6 +203,15 @@ from .ultra.router import router as ultra_router, v1_router as ultra_v1_router
 register_ultra_handlers(app)
 app.include_router(ultra_router)
 app.include_router(ultra_v1_router)
+
+# Price Trap Detector & Historical Price Intelligence System
+from .routes.price_intelligence import router as price_intelligence_router
+app.include_router(price_intelligence_router, prefix="/api")
+app.include_router(price_intelligence_router, prefix="/api/v1")
+
+# Multi-Product Comparison Engine (GET /api/v1/compare, /api/v1/compare/suggest)
+from .routes.comparison import router as comparison_router
+app.include_router(comparison_router)
 
 
 
@@ -324,10 +351,12 @@ async def get_search_job(job_id: str):
     }
 
 
+@app.get("/api/v1/products/search", response_model=SearchResponse)
 @app.get("/api/v1/search", response_model=SearchResponse)
 @app.get("/api/search", response_model=SearchResponse)
 async def search(
     request: Request,
+    background_tasks: BackgroundTasks,
     q: str = Query(..., min_length=2, description="Natural language search query"),
     category: Optional[str] = Query(None, description="Optional primary category slug filter"),
     subcategory: Optional[str] = Query(None, description="Optional subcategory slug filter"),
@@ -362,7 +391,7 @@ async def search(
                 if is_category_shaped_query(response.parsed_intent) and response.parsed_intent.category:
                     results = rank_by_value(results, response.parsed_intent.category)
                 else:
-                    results = sorted(results, key=lambda r: r.best_offer.deal_score if r.best_offer.deal_score is not None else -1.0, reverse=True)
+                    results = sorted(results, key=lambda r: getattr(r.best_offer, 'hbpr_score', None) if getattr(r.best_offer, 'hbpr_score', None) is not None else (r.best_offer.deal_score if r.best_offer.deal_score is not None else -1.0), reverse=True)
 
             response.results = results
             response.total_matches = len(results)
@@ -381,6 +410,20 @@ async def search(
 
         for r in response.results:
             _last_results_index[r.variant_key] = r
+
+        stale_refresh_items = []
+        for p in getattr(response, "products", []):
+            for offer in getattr(p, "all_store_offers", []):
+                stat = getattr(offer, "verification_status", None)
+                if stat in ("STALE", "NOT_CHECKED") or not getattr(offer, "last_checked", None):
+                    stale_refresh_items.append({
+                        "product_id": getattr(p, "product_id", None) or getattr(p, "variant_key", None),
+                        "retailer_name": getattr(offer, "retailer_name", None) or getattr(offer, "store", None),
+                        "retailer_url": getattr(offer, "store_url", None),
+                    })
+        if stale_refresh_items:
+            from .services.price_refresher import schedule_stale_observations_refresh
+            background_tasks.add_task(schedule_stale_observations_refresh, stale_refresh_items[:10])
 
         return response
     except asyncio.CancelledError:
