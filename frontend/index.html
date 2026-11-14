@@ -1,985 +1,994 @@
-<!DOCTYPE html>
-<html lang="en">
-
-<head>
-  <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>DealFinder — Smarter Shopping. Genuine Verified Deals.</title>
-  <meta name="description"
-    content="DealFinder cross-checks discounts across Amazon, Flipkart, Croma, and top stores against 90-day empirical price distributions." />
-
-  <!-- Modern Clean Typography & Styles -->
-  <link rel="stylesheet" href="style.css?v=2.2.0" />
-
-  <!-- Preload high-priority intelligence scripts to eliminate waterfall delay -->
-  <link rel="modulepreload" href="js/benchmark_scenarios.js?v=2.2.0" />
-  <link rel="modulepreload" href="js/price_intelligence.js?v=2.2.0" />
-
-  <!-- Deferred Application Logic -->
-  <script src="js/benchmark_scenarios.js?v=2.2.0" type="module"></script>
-  <script src="js/render.js?v=2.2.0" type="module"></script>
-  <script src="js/price_intelligence.js?v=2.2.0" type="module"></script>
-  <script src="app.js?v=2.2.0" defer></script>
-  <script src="investigate.js?v=2.2.0" defer></script>
-  <script src="ultra.js?v=2.2.0" defer></script>
-</head>
-
-<body>
-
-  <!-- Non-Blocking Background Sync Progress Bar -->
-  <div id="global-sync-bar" class="global-sync-bar"></div>
-
-  <!-- Sticky Top Navigation -->
-  <header class="header-nav">
-    <div class="container header-inner">
-      <!-- Logo -->
-      <div class="brand-wrap" onclick="navigateToDashboard()">
-        <div class="brand-icon">🛍️</div>
-        <div class="brand-text">
-          <span class="brand-title">DealFinder</span>
-          <span class="brand-subtitle">Smarter Shopping. Better Deals.</span>
-        </div>
-      </div>
-
-      <!-- Navigation Menu -->
-      <nav class="nav-menu">
-        <li><a href="#dashboard" class="nav-link active">Home</a></li>
-        <li><a href="#section-categories" class="nav-link">Categories</a></li>
-        <li><a href="#section-deals" class="nav-link">Top Deals</a></li>
-        <li><a href="#section-deal-radar" class="nav-link" id="nav-link-radar">Deal Radar</a></li>
-        <li><a href="javascript:void(0)" onclick="openWatchlistModal()" class="nav-link"
-            id="nav-link-watchlist">Watchlist</a></li>
-        <li><a href="#/compare" class="nav-link" id="nav-link-compare">Compare</a></li>
-        <li><a href="#/price-trap-detector" class="nav-link" id="nav-link-trap-detector">Price Trap Detector</a></li>
-        <li><a href="#/datasets" class="nav-link" id="nav-link-datasets">Datasets</a></li>
-      </nav>
-
-      <!-- Right Action Items -->
-      <div class="header-actions">
-        <!-- Live Scanner Telemetry Pill -->
-        <div class="scanner-pill" title="Autonomous scraper status — Click to view retailer health"
-          onclick="openScannerStatusModal()" style="cursor: pointer;">
-          <div class="status-dot" id="scheduler-dot"></div>
-          <span id="scheduler-status-text">Checking scanner...</span>
-        </div>
-
-        <!-- Compare Item Counter -->
-        <button onclick="navigateToCompareView()" class="btn-ghost-nav" id="header-btn-compare"
-          title="Compare Selected Products">
-          <span id="header-compare-icon">⚖️</span> <span id="compare-count-badge"
-            style="font-weight: 800; color: var(--brand-orange); margin-left: 2px; font-variant-numeric: tabular-nums;">0</span>
-        </button>
-
-        <!-- Auth Action Buttons (Dynamic) -->
-        <div id="header-auth-actions" style="display: flex; align-items: center; gap: 8px;">
-          <button onclick="openAuthModal('login')" class="btn-ghost-nav">Log In</button>
-          <button onclick="openAuthModal('signup')" class="btn-primary-nav">Sign Up</button>
-        </div>
-      </div>
-    </div>
-  </header>
-
-  <!-- Main Container -->
-  <main class="container" style="flex: 1;">
-
-    <!-- ====================================================================
-         VIEW 1: SHOPPING DASHBOARD
-         ==================================================================== -->
-    <div id="view-dashboard">
-
-      <!-- Hero Section -->
-      <section class="hero-section">
-        <div class="hero-grid">
-          <!-- Left Hero Content -->
-          <div class="hero-content">
-            <div class="hero-tag">FIND • COMPARE • SAVE</div>
-            <h1 class="hero-title">
-              Best Deals.<br />
-              <span class="text-gradient">Real Savings.</span>
-            </h1>
-            <p class="hero-subtitle">
-              Compare prices across top online stores, track price history, and find real discounts — all in one place.
-            </p>
-
-            <!-- Feature Bullet Pills -->
-            <div class="hero-features-list">
-              <span class="hero-feature-pill">
-                <span class="pill-icon pill-green">✓</span> Real Discounts
-              </span>
-              <span class="hero-feature-pill">
-                <span class="pill-icon pill-blue">📈</span> Price History
-              </span>
-              <span class="hero-feature-pill">
-                <span class="pill-icon pill-purple">⚡</span> Better Alternatives
-              </span>
-            </div>
-
-            <!-- Large Search Input Bar -->
-            <div class="hero-search-wrap">
-              <form id="hero-search-form" class="hero-search-box" onsubmit="handleHeroSearchSubmit(event);">
-                <span id="hero-search-icon" class="hero-search-icon">🔍</span>
-                <input type="text" id="hero-search-input" class="hero-search-input"
-                  placeholder="Search for any product (iPhone 16, RTX 4060, or paste URL)..." autocomplete="off" />
-                <button type="button" id="hero-cancel-search-btn" class="cancel-search-btn" style="display: none;"
-                  onclick="cancelActiveSearch()">✕ Cancel</button>
-                <button type="submit" id="hero-search-submit-btn" class="hero-search-btn">Search</button>
-              </form>
-            </div>
-
-            <!-- Suggestions Tags -->
-            <div id="hero-suggestions-search" class="hero-suggestions">
-              <span>Try:</span>
-              <button type="button" class="suggestion-tag" onclick="triggerSearch('iPhone 16 128GB')">iPhone 16</button>
-              <button type="button" class="suggestion-tag" onclick="triggerSearch('Gaming Laptop under 60000')">Gaming
-                Laptop</button>
-              <button type="button" class="suggestion-tag" onclick="triggerSearch('Sony WH-1000XM5')">Sony
-                WH-1000XM5</button>
-              <button type="button" class="suggestion-tag" onclick="triggerSearch('Mechanical Keyboard')">Mechanical
-                Keyboard</button>
-            </div>
-          </div>
-
-          <!-- Right Hero Visual -->
-          <div class="hero-visual">
-            <div class="hero-visual-card">
-              <img src="assets/hero.jpg" alt="DealFinder Smart Shopping Hub" />
-              <div class="hero-floating-badge">Save More, Shop Smarter</div>
-            </div>
-          </div>
-        </div>
-      </section>
-
-      <!-- Shop By Category Showcase -->
-      <section id="section-categories" class="section-wrap">
-        <div class="section-header">
-          <div>
-            <h2 class="section-title">Shop by Category</h2>
-            <p style="font-size: 13px; color: var(--text-muted); margin-top: 4px;">Explore genuine deals categorized
-              across top shopping domains</p>
-          </div>
-          <a href="#section-categories" class="section-link" onclick="showDashboardView('section-categories');">View All
-            Categories →</a>
-        </div>
-
-        <div class="category-grid">
-          <!-- Electronics -->
-          <div class="cat-card cat-electronics" onclick="navigateToCategory('electronics')">
-            <div class="cat-card-icon">📱</div>
-            <h3 class="cat-card-title">Electronics</h3>
-            <p class="cat-card-desc">Mobiles, Laptops, TVs</p>
-          </div>
-
-          <!-- Fashion -->
-          <div class="cat-card cat-fashion" onclick="navigateToCategory('fashion')">
-            <div class="cat-card-icon">👕</div>
-            <h3 class="cat-card-title">Fashion</h3>
-            <p class="cat-card-desc">Men, Women, Kids, Shoes</p>
-          </div>
-
-          <!-- Home & Living -->
-          <div class="cat-card cat-home" onclick="navigateToCategory('home-living')">
-            <div class="cat-card-icon">🛋️</div>
-            <h3 class="cat-card-title">Home & Living</h3>
-            <p class="cat-card-desc">Furniture, Kitchen, Decor</p>
-          </div>
-
-          <!-- Gaming -->
-          <div class="cat-card cat-gaming" onclick="navigateToCategory('gaming')">
-            <div class="cat-card-icon">🎮</div>
-            <h3 class="cat-card-title">Gaming</h3>
-            <p class="cat-card-desc">Laptops, GPUs, Consoles</p>
-          </div>
-
-          <!-- Beauty -->
-          <div class="cat-card cat-beauty" onclick="navigateToCategory('beauty')">
-            <div class="cat-card-icon">🧴</div>
-            <h3 class="cat-card-title">Beauty & Care</h3>
-            <p class="cat-card-desc">Skincare, Fragrance, Makeup</p>
-          </div>
-
-          <!-- Automotive -->
-          <div class="cat-card cat-groceries" onclick="navigateToCategory('automotive')">
-            <div class="cat-card-icon">🚗</div>
-            <h3 class="cat-card-title">Automotive</h3>
-            <p class="cat-card-desc">Car & Bike Gear, Parts</p>
-          </div>
-
-          <!-- Sports & Fitness -->
-          <div class="cat-card cat-sports" onclick="navigateToCategory('sports-fitness')">
-            <div class="cat-card-icon">🏋️</div>
-            <h3 class="cat-card-title">Sports & Fitness</h3>
-            <p class="cat-card-desc">Gym, Running, Outdoor</p>
-          </div>
-
-          <!-- Books & Stationery -->
-          <div class="cat-card cat-books" onclick="navigateToCategory('books-stationery')">
-            <div class="cat-card-icon">📚</div>
-            <h3 class="cat-card-title">Books & Stationery</h3>
-            <p class="cat-card-desc">Books, Office, Art Supplies</p>
-          </div>
-        </div>
-      </section>
-
-      <!-- 4 Value Proposition Blocks -->
-      <section class="value-props-grid">
-        <div class="value-prop-card">
-          <div class="value-prop-icon" style="background: #fff7ed; color: #ea580c;">🏷️</div>
-          <div>
-            <h4 class="value-prop-title">Real Discount Analysis</h4>
-            <p class="value-prop-desc">Know if it's an authentic deal or an inflated MRP trick.</p>
-          </div>
-        </div>
-
-        <div class="value-prop-card">
-          <div class="value-prop-icon" style="background: #eff6ff; color: #2563eb;">📈</div>
-          <div>
-            <h4 class="value-prop-title">Price History</h4>
-            <p class="value-prop-desc">See 90-day price trends and historical percentile distributions.</p>
-          </div>
-        </div>
-
-        <div class="value-prop-card">
-          <div class="value-prop-icon" style="background: #ecfdf5; color: #059669;">🔔</div>
-          <div>
-            <h4 class="value-prop-title">Track & Get Alerts</h4>
-            <p class="value-prop-desc">Set a target price and receive instant drop notifications.</p>
-          </div>
-        </div>
-
-        <div class="value-prop-card">
-          <div class="value-prop-icon" style="background: #faf5ff; color: #7c3aed;">🧊</div>
-          <div>
-            <h4 class="value-prop-title">Better Alternatives</h4>
-            <p class="value-prop-desc">Find similar high-spec products for less money.</p>
-          </div>
-        </div>
-      </section>
-
-      <!-- Today's Top Deals (Featured Inflexions) -->
-      <section id="section-deals" class="section-wrap">
-        <div class="section-header">
-          <div>
-            <h2 class="section-title">🔥 Today's Top Deals</h2>
-            <p style="font-size: 13px; color: var(--text-muted); margin-top: 4px;">Verified genuine discounts scored
-              ≥80/100 across 6 stores</p>
-          </div>
-          <button onclick="navigateToCategory('electronics')" class="section-link"
-            style="background: none; border: none;">View All Deals →</button>
-        </div>
-
-        <div id="trending-deals-grid" class="deals-grid">
-          <!-- Dynamic Deal Cards Loaded Here -->
-        </div>
-      </section>
-
-      <!-- Deal Radar Anomalies -->
-      <section id="section-deal-radar" class="section-wrap" style="display: none;">
-        <div class="section-header">
-          <div>
-            <h2 class="section-title">📡 Deal Radar Anomalies</h2>
-            <p style="font-size: 13px; color: var(--text-muted); margin-top: 4px;">Statistical market outliers (≥2σ
-              drops, new 90-day lows)</p>
-          </div>
-        </div>
-
-        <div id="radar-events-grid"
-          style="display: grid; grid-template-columns: repeat(auto-fill, minmax(280px, 1fr)); gap: 16px;">
-          <!-- Live Radar Cards -->
-        </div>
-      </section>
-
-      <!-- Recent Audits / History Warming -->
-      <section id="section-warming" class="section-wrap">
-        <div class="section-header">
-          <div>
-            <h2 class="section-title">🛡️ Recent Audits (History Warming)</h2>
-            <p style="font-size: 13px; color: var(--text-muted); margin-top: 4px;">
-              Epistemic honesty: items currently gathering tracking evidence without premature verdicts
-            </p>
-          </div>
-        </div>
-
-        <div id="warming-deals-grid" class="deals-grid">
-          <!-- Cold Products Cards -->
-        </div>
-      </section>
-
-    </div>
-
-    <!-- ====================================================================
-         VIEW 2: DEDICATED CATEGORY PAGE
-         ==================================================================== -->
-    <div id="view-category" style="display: none;">
-      <!-- Breadcrumb Bar -->
-      <div class="category-breadcrumb-bar">
-        <div class="category-breadcrumbs">
-          <a href="#dashboard" onclick="navigateToDashboard()">Home</a> /
-          <span id="category-breadcrumb-current">Category</span>
-        </div>
-
-        <button onclick="navigateToDashboard()" class="btn-back-dashboard">
-          ← Back to Dashboard
-        </button>
-      </div>
-
-      <!-- Category Banner Card -->
-      <div class="category-header-banner">
-        <div class="category-banner-info">
-          <h1 class="category-banner-title">
-            <span id="category-header-icon">📱</span>
-            <span id="category-header-title">Smartphones</span>
-          </h1>
-          <p id="category-header-desc" class="category-banner-desc">
-            Explore verified smartphone deals cross-referenced across Amazon, Flipkart, Croma, and Reliance Digital.
-          </p>
-          <div class="category-banner-metrics">
-            <span id="category-metric-count" class="metric-badge">... products</span>
-            <span id="category-metric-stores" class="metric-badge metric-badge-stores">Stores active</span>
-            <span id="category-metric-audit" class="metric-badge metric-badge-audit">Catalog Verified</span>
-          </div>
-
-          <!-- Store-Level Live Status Chips (Streaming Feedback) -->
-          <div id="search-store-chips" class="search-store-chips-container" style="display: none;"></div>
-
-          <!-- Detected Search Intent Pills -->
-          <div id="search-intent-pills" style="display: none; gap: 8px; flex-wrap: wrap; margin-top: 10px;"></div>
-
-          <!-- Secondary In-Page Search Bar -->
-          <div style="margin-top: 16px; max-width: 580px;">
-            <form id="category-search-form" class="hero-search-box" style="box-shadow: var(--shadow-subtle);"
-              onsubmit="handleCategorySearchSubmit(event);">
-              <span class="hero-search-icon">🔍</span>
-              <input type="text" id="category-search-input" class="hero-search-input"
-                placeholder="Search products, brands, or paste store URLs..." autocomplete="off" />
-              <button type="button" id="category-cancel-search-btn" class="cancel-search-btn" style="display: none;"
-                onclick="cancelActiveSearch()">✕ Cancel</button>
-              <button type="submit" id="category-search-submit-btn" class="hero-search-btn">Search</button>
-            </form>
-          </div>
-        </div>
-      </div>
-
-      <!-- Subcategory Filter Pills -->
-      <div id="category-subcategories-bar" class="subcategory-pills-bar">
-        <!-- Injected Dynamically -->
-      </div>
-
-      <!-- Filter & Sort Toolbar -->
-      <div class="category-toolbar">
-        <!-- Quick Price Brackets -->
-        <div class="price-brackets-wrap">
-          <button class="price-bracket-btn active" data-bracket="all" onclick="filterPriceBracket('all')">All
-            Prices</button>
-          <button class="price-bracket-btn" data-bracket="under_2k" onclick="filterPriceBracket('under_2k')">Under
-            ₹2,000</button>
-          <button class="price-bracket-btn" data-bracket="2k_10k" onclick="filterPriceBracket('2k_10k')">₹2,000 –
-            ₹10,000</button>
-          <button class="price-bracket-btn" data-bracket="10k_50k" onclick="filterPriceBracket('10k_50k')">₹10,000 –
-            ₹50,000</button>
-          <button class="price-bracket-btn" data-bracket="above_50k" onclick="filterPriceBracket('above_50k')">Above
-            ₹50,000</button>
-        </div>
-
-        <!-- Sort Dropdown -->
-        <div class="sort-select-wrap">
-          <span>Sort by:</span>
-          <select id="category-sort-select" class="sort-select" onchange="handleSortChange(this.value)">
-            <option value="deal_score_desc">Highest Deal Score</option>
-            <option value="price_asc">Price: Low to High</option>
-            <option value="price_desc">Price: High to Low</option>
-            <option value="discount_desc">Highest Discount %</option>
-          </select>
-        </div>
-      </div>
-
-      <!-- Category Products Grid -->
-      <div id="category-products-grid" class="deals-grid">
-        <!-- Dynamic Products Injected Here -->
-      </div>
-    </div>
-
-    <!-- ====================================================================
-         VIEW 3: SINGLE VERDICT CHECK VIEW
-         ==================================================================== -->
-    <div id="view-check" style="display: none; padding: 40px 0;">
-      <div id="check-verdict-container">
-        <!-- Injected via app.js loadCheckVerdict -->
-      </div>
-    </div>
-
-    <!-- ====================================================================
-         VIEW 4: PRODUCT FACE-OFF COMPARE VIEW
-         ==================================================================== -->
-    <div id="view-compare" style="display: none; padding: 40px 0;">
-      <div style="display: flex; align-items: center; justify-content: space-between; margin-bottom: 24px;">
-        <div>
-          <h2 class="section-title">Product Face-Off Comparison</h2>
-          <p style="font-size: 13px; color: var(--text-muted); margin-top: 4px;">Objective trade-off analysis comparing
-            price, specs, and true savings.</p>
-        </div>
-        <button onclick="navigateToDashboard()" class="btn-ghost-nav">← Back to Dashboard</button>
-      </div>
-
-      <div id="compare-content-grid">
-        <!-- Injected via app.js renderCompareView -->
-      </div>
-    </div>
-
-    <!-- ====================================================================
-         VIEW 5: DEAL INVESTIGATION VIEW
-         ==================================================================== -->
-    <div id="view-investigate" class="spa-view" style="display: none; padding: 30px 0 60px 0;">
-      <div class="category-breadcrumb-bar">
-        <div class="category-breadcrumbs">
-          <a href="#dashboard" onclick="navigateToDashboard()">Home</a> /
-          <span>Deal Investigation</span>
-        </div>
-        <button onclick="navigateToDashboard()" class="btn-back-dashboard">
-          ← Back to Dashboard
-        </button>
-      </div>
-
-      <div id="investigate-content-container">
-        <!-- Rendered dynamically by frontend/investigate.js -->
-      </div>
-    </div>
-
-
-    <!-- ====================================================================
-         VIEW 6: PRICE TRAP DETECTOR & HISTORICAL PRICE INTELLIGENCE
-         ==================================================================== -->
-    <div id="view-price-trap-detector" class="spa-view" style="display: none; padding: 20px 0 60px 0;">
-      <div class="category-breadcrumb-bar">
-        <div class="category-breadcrumbs">
-          <a href="#dashboard" onclick="navigateToDashboard()">Home</a> /
-          <span>Price Trap Detector</span>
-        </div>
-        <button onclick="navigateToDashboard()" class="btn-back-dashboard">
-          ← Back to Dashboard
-        </button>
-      </div>
-
-      <!-- Scenario Selector Quick Chips -->
-      <div
-        style="background: var(--bg-card); border: 1px solid var(--border-subtle); border-radius: 12px; padding: 16px 20px; margin-top: 16px;">
-        <div
-          style="font-size: 13px; font-weight: 800; color: var(--text-primary); margin-bottom: 10px; display: flex; align-items: center; gap: 8px;">
-          <span>🎯</span> Explore Verified Price Trap & Deal Scenarios:
-        </div>
-        <div style="display: flex; gap: 8px; flex-wrap: wrap;">
-          <button onclick="window.loadTrapScenario('synth_asus_vivobook_16x')"
-            class="btn-ghost-nav scenario-chip active"
-            style="font-size: 12px; padding: 6px 12px; border: 1px solid var(--border-hover); border-radius: 20px;">
-            🚨 Laptop Price Spike (ASUS Vivobook)
-          </button>
-          <button onclick="window.loadTrapScenario('synth_sony_xm5_black')" class="btn-ghost-nav scenario-chip"
-            style="font-size: 12px; padding: 6px 12px; border: 1px solid var(--border-hover); border-radius: 20px;">
-            ✅ Genuine Deal (Sony XM5)
-          </button>
-          <button onclick="window.loadTrapScenario('synth_noise_pulse_2')" class="btn-ghost-nav scenario-chip"
-            style="font-size: 12px; padding: 6px 12px; border: 1px solid var(--border-hover); border-radius: 20px;">
-            ⚓ Phantom MRP Anchor (Noise Watch)
-          </button>
-          <button onclick="window.loadTrapScenario('synth_prod_8_b95f6bf2e9')" class="btn-ghost-nav scenario-chip"
-            style="font-size: 12px; padding: 6px 12px; border: 1px solid var(--border-hover); border-radius: 20px;">
-            📈 Yo-Yo Promotional Swings (OnePlus 12)
-          </button>
-          <button onclick="window.loadTrapScenario('synth_prod_5_4de65f99dd')" class="btn-ghost-nav scenario-chip"
-            style="font-size: 12px; padding: 6px 12px; border: 1px solid var(--border-hover); border-radius: 20px;">
-            📱 Apple iPhone 15 Cross-Store
-          </button>
-        </div>
-      </div>
-
-      <div id="price-intelligence-main-container">
-        <!-- Rendered dynamically by frontend/js/price_intelligence.js -->
-      </div>
-    </div>
-
-    <!-- ====================================================================
-         VIEW 7: DATASET MANAGEMENT & PIPELINE TELEMETRY
-         ==================================================================== -->
-    <div id="view-datasets" class="spa-view" style="display: none; padding: 20px 0 60px 0;">
-      <div class="category-breadcrumb-bar">
-        <div class="category-breadcrumbs">
-          <a href="#dashboard" onclick="navigateToDashboard()">Home</a> /
-          <span>Dataset Management</span>
-        </div>
-        <button onclick="navigateToDashboard()" class="btn-back-dashboard">
-          ← Back to Dashboard
-        </button>
-      </div>
-
-      <div id="dataset-dashboard-container">
-        <!-- Rendered dynamically by frontend/js/price_intelligence.js -->
-      </div>
-    </div>
-  </main>
-
-
-  <!-- ====================================================================
-       MODALS & DIALOGS
-       ==================================================================== -->
-
-  <!-- Watchlist Modal -->
-  <div id="modal-watchlist" class="modal-overlay" onclick="if(event.target === this) closeWatchlistModal()">
-    <div class="modal-dialog">
-      <div class="modal-header">
-        <h3 class="modal-title">🔔 My Price Watchlist</h3>
-        <button class="modal-close-btn" onclick="closeWatchlistModal()">×</button>
-      </div>
-      <div id="watchlist-items-list" style="margin-bottom: 16px;">
-        <!-- Dynamic Watchlist Items -->
-      </div>
-      <button onclick="closeWatchlistModal()" class="btn-primary-nav" style="width: 100%;">Done</button>
-    </div>
-  </div>
-
-  <!-- Tracking / Price Alert Modal -->
-  <div id="modal-tracking" class="modal-overlay" onclick="if(event.target === this) closeTrackModal()">
-    <div class="modal-dialog">
-      <div class="modal-header">
-        <h3 class="modal-title">Track Price Drop</h3>
-        <button class="modal-close-btn" onclick="closeTrackModal()">×</button>
-      </div>
-      <p id="track-product-title" style="font-weight: 700; color: var(--text-primary); margin-bottom: 12px;"></p>
-
-      <div class="auth-form-group">
-        <label class="auth-form-label">Alert me when price drops to (₹)</label>
-        <input type="number" id="track-target-price" class="auth-form-input" placeholder="e.g. 45000" />
-        <input type="hidden" id="track-variant-key" />
-      </div>
-
-      <div id="track-modal-message" style="font-size: 13px; margin-bottom: 14px; font-weight: 600;"></div>
-
-      <div style="display: flex; gap: 10px;">
-        <button onclick="closeTrackModal()" class="btn-ghost-nav"
-          style="flex: 1; border: 1px solid var(--border-subtle);">Cancel</button>
-        <button onclick="submitTrackPrice()" class="btn-primary-nav" style="flex: 1;">Save Alert</button>
-      </div>
-    </div>
-  </div>
-
-  <!-- Price Trap Audit Modal -->
-  <div id="modal-trap-audit" class="modal-overlay" onclick="if(event.target === this) closeTrapAuditModal()">
-    <div class="modal-dialog" style="max-width: 800px; max-height: 88vh; overflow-y: auto;">
-      <div class="modal-header">
-        <h3 class="modal-title" id="trap-audit-modal-title">🚨 Price Trap & Authenticity Audit</h3>
-        <button class="modal-close-btn" onclick="closeTrapAuditModal()">×</button>
-      </div>
-      <div id="trap-audit-modal-content" style="padding-top: 10px;">
-        <div style="text-align: center; padding: 30px; color: var(--text-muted);">
-          <div class="search-spinner-simple" style="margin: 0 auto 12px auto;"></div>
-          Running deep historical price trap analysis...
-        </div>
-      </div>
-    </div>
-  </div>
-
-  <!-- Authentication Modal (Login / Sign Up) -->
-  <div id="modal-auth" class="modal-overlay" onclick="if(event.target === this) closeAuthModal()">
-    <div class="modal-dialog" style="max-width: 440px;">
-      <div class="modal-header">
-        <h3 class="modal-title">Welcome to DealFinder</h3>
-        <button class="modal-close-btn" onclick="closeAuthModal()">×</button>
-      </div>
-
-      <div class="auth-tabs">
-        <button id="auth-tab-login" class="auth-tab-btn active" onclick="setAuthTab('login')">Log In</button>
-        <button id="auth-tab-signup" class="auth-tab-btn" onclick="setAuthTab('signup')">Sign Up</button>
-      </div>
-
-      <form onsubmit="event.preventDefault(); handleAuthSubmit();">
-        <div class="auth-form-group">
-          <label class="auth-form-label">Email Address</label>
-          <input type="email" id="auth-input-email" class="auth-form-input"
-            placeholder="you@example.com (or select demo account below)" required />
-        </div>
-
-        <div class="auth-form-group" id="auth-password-group">
-          <label class="auth-form-label">Password <span
-              style="font-size: 10px; color: var(--text-dim); font-weight: normal;">(Not required for demo
-              accounts)</span></label>
-          <input type="password" id="auth-input-password" class="auth-form-input" placeholder="••••••••" />
-        </div>
-
-        <div id="auth-error-msg" style="color: #dc2626; font-size: 12px; margin-bottom: 12px; font-weight: 600;"></div>
-
-        <button type="submit" id="btn-auth-submit" class="btn-auth-submit" data-mode="login">
-          Continue
-        </button>
-      </form>
-
-      <!-- Testing & Evaluation Demo Accounts -->
-      <div class="demo-accounts-box">
-        <div class="demo-accounts-title">Quick Demo Login (No Password Required)</div>
-        <div class="demo-account-list">
-          <button type="button" class="demo-account-chip" onclick="quickLoginDemo('free@gmail.com')">
-            <span class="demo-chip-label"><span class="plan-badge plan-badge-free">FREE</span> Basic Shopping</span>
-            <span class="demo-chip-email">free@gmail.com</span>
-          </button>
-          <button type="button" class="demo-account-chip" onclick="quickLoginDemo('pro@gmail.com')">
-            <span class="demo-chip-label"><span class="plan-badge plan-badge-pro">PRO</span> AI & Compare</span>
-            <span class="demo-chip-email">pro@gmail.com</span>
-          </button>
-          <button type="button" class="demo-account-chip" onclick="quickLoginDemo('ultra@gmail.com')">
-            <span class="demo-chip-label"><span class="plan-badge plan-badge-ultra">ULTRA</span> Full Power</span>
-            <span class="demo-chip-email">ultra@gmail.com</span>
-          </button>
-        </div>
-      </div>
-    </div>
-  </div>
-
-  <!-- Plan Upgrade & Tier Overview Modal -->
-  <div id="modal-plan-upgrade" class="modal-overlay" onclick="if(event.target === this) closePlanUpgradeModal()">
-    <div class="modal-dialog" style="max-width: 660px;">
-      <div class="modal-header">
-        <h3 class="modal-title" id="plan-upgrade-modal-title">✨ DealFinder Plans & Access</h3>
-        <button class="modal-close-btn" onclick="closePlanUpgradeModal()">×</button>
-      </div>
-
-      <!-- Locked Feature Callout (Visible when Free user clicks locked feature) -->
-      <div id="plan-upgrade-locked-banner" class="upgrade-locked-callout" style="display: none;">
-        <div class="upgrade-callout-header">
-          <span class="upgrade-callout-icon">🔒</span>
-          <div>
-            <div id="locked-feature-title" class="upgrade-callout-title">Premium Feature</div>
-            <div id="locked-feature-subtitle" class="upgrade-callout-subtitle">This feature is available on Pro and
-              Ultra plans.</div>
-          </div>
-        </div>
-        <div class="upgrade-callout-benefits-title">Upgrade your plan to unlock:</div>
-        <div class="upgrade-callout-benefits-grid">
-          <div class="upgrade-benefit-item">✓ Price History</div>
-          <div class="upgrade-benefit-item">✓ AI Deal Score</div>
-          <div class="upgrade-benefit-item">✓ Price Prediction</div>
-          <div class="upgrade-benefit-item">✓ Deal Alerts</div>
-          <div class="upgrade-benefit-item">✓ Advanced AI features</div>
-          <div class="upgrade-benefit-item">✓ Product Comparison</div>
-        </div>
-      </div>
-
-      <div id="plan-upgrade-intro"
-        style="font-size: 13px; color: var(--text-muted); margin-bottom: 14px; line-height: 1.5;">
-        Upgrade to Pro or Ultra to unlock side-by-side Product Face-Off, Price Drop Watchlists, Deal Radar, and
-        30-minute real-time deal sweeps.
-      </div>
-      <div class="plans-comparison-grid">
-        <!-- FREE PLAN -->
-        <div class="plan-column-card" id="card-plan-free">
-          <div class="plan-column-header">
-            <div class="plan-column-title"><span class="plan-badge plan-badge-free">FREE</span></div>
-            <div class="plan-column-price">Always Free</div>
-          </div>
-          <ul class="plan-feature-bullets">
-            <li>✓ Deal Finder & Search</li>
-            <li>✓ Product Browsing & Details</li>
-            <li>✓ 24-Hour Scheduled Updates</li>
-            <li class="locked">✕ 30-min Deal Updates</li>
-            <li class="locked">✕ Deal Radar Outliers</li>
-            <li class="locked">✕ Compare Face-Off</li>
-            <li class="locked">✕ Price Drop Watchlist</li>
-          </ul>
-          <button type="button" id="btn-select-free" class="btn-ghost-nav" style="width: 100%; font-size: 12px;"
-            onclick="quickLoginDemo('free@gmail.com'); closePlanUpgradeModal();">Select Free</button>
-        </div>
-
-        <!-- PRO PLAN -->
-        <div class="plan-column-card" id="card-plan-pro">
-          <div class="plan-column-header">
-            <div class="plan-column-title"><span class="plan-badge plan-badge-pro">PRO</span></div>
-            <div class="plan-column-price">Recommended</div>
-          </div>
-          <ul class="plan-feature-bullets">
-            <li>✓ Everything in Free</li>
-            <li>✓ <strong>30-Minute Real-Time Sweeps</strong></li>
-            <li>✓ <strong>Deal Radar Outliers</strong></li>
-            <li>✓ <strong>Side-by-Side Compare</strong></li>
-            <li>✓ <strong>Price Drop Watchlist</strong></li>
-          </ul>
-          <button type="button" id="btn-select-pro" class="btn-primary-nav" style="width: 100%; font-size: 12px;"
-            onclick="quickLoginDemo('pro@gmail.com'); closePlanUpgradeModal();">Upgrade to Pro Demo</button>
-        </div>
-
-        <!-- ULTRA PLAN -->
-        <div class="plan-column-card" id="card-plan-ultra">
-          <div class="plan-column-header">
-            <div class="plan-column-title"><span class="plan-badge plan-badge-ultra">ULTRA</span></div>
-            <div class="plan-column-price">Power Shopper</div>
-          </div>
-          <ul class="plan-feature-bullets">
-            <li>✓ Everything in Pro</li>
-            <li>✓ Priority Scanning Cadence</li>
-            <li>✓ Deep Market Intelligence</li>
-            <li>✓ Future Ultra Exclusives</li>
-          </ul>
-          <button type="button" id="btn-select-ultra" class="btn-ghost-nav"
-            style="width: 100%; font-size: 12px; border-color: rgba(245, 158, 11, 0.5); color: #d97706;"
-            onclick="quickLoginDemo('ultra@gmail.com'); closePlanUpgradeModal();">Upgrade to Ultra Demo</button>
-        </div>
-      </div>
-
-      <!-- Action Footer -->
-      <div class="upgrade-modal-footer">
-        <button type="button" class="btn-ghost-nav" onclick="closePlanUpgradeModal()" id="btn-modal-maybe-later">Maybe
-          Later</button>
-        <button type="button" class="btn-primary-nav"
-          onclick="quickLoginDemo('pro@gmail.com'); closePlanUpgradeModal();" id="btn-modal-upgrade-action">Upgrade
-          Plan</button>
-      </div>
-    </div>
-  </div>
-
-  <!-- Scanner Telemetry Modal (Phase 16) -->
-  <div id="modal-scanner-status" class="modal-overlay" onclick="if(event.target === this) closeScannerStatusModal()">
-    <div class="modal-dialog" style="max-width: 580px;">
-      <div class="modal-header">
-        <h3 class="modal-title">📡 Scanner Telemetry & Retailer Health</h3>
-        <button class="modal-close-btn" onclick="closeScannerStatusModal()">×</button>
-      </div>
-      <div id="scanner-modal-body" style="padding: 10px 0;">
-        <div
-          style="display: flex; align-items: center; justify-content: space-between; padding: 12px 16px; background: var(--bg-surface); border-radius: 8px; margin-bottom: 16px; border: 1px solid var(--border-light);">
-          <div>
-            <div style="font-size: 12px; color: var(--text-dim); text-transform: uppercase; font-weight: 700;">Scanner
-              Architecture</div>
-            <div id="scanner-state-label"
-              style="font-weight: 800; font-size: 15px; color: var(--text-main); margin-top: 2px;">🟢 PRO (30m) • FREE
-              (24h)</div>
-          </div>
-          <div style="text-align: right;">
-            <div style="font-size: 11px; color: var(--text-dim);">Next Automatic Sweep</div>
-            <div id="scanner-next-sweep" style="font-weight: 700; font-size: 13px; color: var(--brand-orange);">--</div>
-          </div>
-        </div>
-
-        <div style="display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; margin-bottom: 16px;">
-          <div
-            style="background: var(--bg-surface); padding: 10px; border-radius: 6px; text-align: center; border: 1px solid var(--border-light);">
-            <div style="font-size: 10px; color: var(--text-dim); font-weight: 700;">PRODUCTS CHECKED</div>
-            <div id="scanner-stat-checked"
-              style="font-size: 16px; font-weight: 800; color: var(--text-main); margin-top: 2px;">0</div>
-          </div>
-          <div
-            style="background: var(--bg-surface); padding: 10px; border-radius: 6px; text-align: center; border: 1px solid var(--border-light);">
-            <div style="font-size: 10px; color: var(--text-dim); font-weight: 700;">PRICES UPDATED</div>
-            <div id="scanner-stat-updated"
-              style="font-size: 16px; font-weight: 800; color: var(--brand-orange); margin-top: 2px;">0</div>
-          </div>
-          <div
-            style="background: var(--bg-surface); padding: 10px; border-radius: 6px; text-align: center; border: 1px solid var(--border-light);">
-            <div style="font-size: 10px; color: var(--text-dim); font-weight: 700;">NEW DEALS</div>
-            <div id="scanner-stat-deals" style="font-size: 16px; font-weight: 800; color: #10b981; margin-top: 2px;">0
-            </div>
-          </div>
-          <div
-            style="background: var(--bg-surface); padding: 10px; border-radius: 6px; text-align: center; border: 1px solid var(--border-light);">
-            <div style="font-size: 10px; color: var(--text-dim); font-weight: 700;">STATUS</div>
-            <div id="scanner-stat-alerts" style="font-size: 14px; font-weight: 800; color: #10b981; margin-top: 4px;">✓
-              Healthy</div>
-          </div>
-        </div>
-
-        <h4 style="font-size: 13px; font-weight: 700; margin-bottom: 8px; color: var(--text-muted);">Retailer Health &
-          Scraping Pipelines</h4>
-        <div id="scanner-retailer-list"
-          style="display: flex; flex-direction: column; gap: 6px; max-height: 240px; overflow-y: auto;">
-          <div style="font-size: 12px; color: var(--text-dim); padding: 8px;">Loading retailer telemetry...</div>
-        </div>
-      </div>
-      <div style="margin-top: 14px; display: flex; justify-content: flex-end;">
-        <button onclick="refreshScannerTelemetry()" class="btn-ghost-nav" style="font-size: 12px; padding: 6px 12px;">🔄
-          Refresh Telemetry</button>
-      </div>
-    </div>
-  </div>
-
-  <!-- Product Price History & Intelligence Modal (Phases 17 & 18) -->
-  <div id="modal-product-history" class="modal-overlay" onclick="if(event.target === this) closePriceHistoryModal()">
-    <div class="modal-dialog" style="max-width: 680px;">
-      <div class="modal-header">
-        <h3 class="modal-title" id="history-modal-title">📈 Price History & Market Intelligence</h3>
-        <button class="modal-close-btn" onclick="closePriceHistoryModal()">×</button>
-      </div>
-      <div id="history-modal-body" style="padding: 10px 0;">
-        <div style="font-size: 12px; color: var(--text-dim); margin-bottom: 4px;" id="history-modal-subtitle">Variant
-          Analysis</div>
-
-        <!-- Factual Rationale Banner -->
-        <div id="history-rationale-box"
-          style="padding: 12px 14px; background: var(--bg-surface); border-radius: 8px; border-left: 4px solid var(--brand-orange); margin-bottom: 14px; font-size: 13px; line-height: 1.5; color: var(--text-main);">
-          Loading factual price history analysis...
-        </div>
-
-        <!-- 90-Day Metrics Grid -->
-        <div style="display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; margin-bottom: 16px;"
-          id="history-stats-grid">
-          <div
-            style="background: var(--bg-surface); padding: 8px; border-radius: 6px; text-align: center; border: 1px solid var(--border-light);">
-            <div style="font-size: 10px; color: var(--text-dim); font-weight: 700;">CURRENT</div>
-            <div id="hstat-current"
-              style="font-size: 14px; font-weight: 800; color: var(--text-main); margin-top: 2px;">--</div>
-          </div>
-          <div
-            style="background: var(--bg-surface); padding: 8px; border-radius: 6px; text-align: center; border: 1px solid var(--border-light);">
-            <div style="font-size: 10px; color: var(--text-dim); font-weight: 700;">90D LOW</div>
-            <div id="hstat-low" style="font-size: 14px; font-weight: 800; color: #10b981; margin-top: 2px;">--</div>
-          </div>
-          <div
-            style="background: var(--bg-surface); padding: 8px; border-radius: 6px; text-align: center; border: 1px solid var(--border-light);">
-            <div style="font-size: 10px; color: var(--text-dim); font-weight: 700;">90D MEDIAN</div>
-            <div id="hstat-median"
-              style="font-size: 14px; font-weight: 800; color: var(--brand-orange); margin-top: 2px;">--</div>
-          </div>
-          <div
-            style="background: var(--bg-surface); padding: 8px; border-radius: 6px; text-align: center; border: 1px solid var(--border-light);">
-            <div style="font-size: 10px; color: var(--text-dim); font-weight: 700;">90D HIGH</div>
-            <div id="hstat-high" style="font-size: 14px; font-weight: 800; color: #ef4444; margin-top: 2px;">--</div>
-          </div>
-        </div>
-
-        <!-- SVG Price History Chart (Phase 17) -->
-        <div
-          style="background: var(--bg-surface); border-radius: 8px; padding: 14px; margin-bottom: 16px; border: 1px solid var(--border-light);">
-          <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 8px;">
-            <span style="font-size: 12px; font-weight: 700; color: var(--text-muted);">PRICE TRAJECTORY (PAST 90
-              DAYS)</span>
-            <div style="display: flex; gap: 12px; font-size: 11px;">
-              <span style="color: #10b981;">● Low</span>
-              <span style="color: var(--brand-orange);">-- Median</span>
-              <span style="color: #3b82f6;">— Price</span>
-            </div>
-          </div>
-          <div id="history-chart-container" style="width: 100%; height: 180px; position: relative;">
-            <!-- Rendered SVG Chart -->
-          </div>
-        </div>
-
-        <!-- Data Quality Score Indicator (Phase 18) -->
-        <div
-          style="background: var(--bg-surface); border-radius: 8px; padding: 12px 14px; margin-bottom: 14px; border: 1px solid var(--border-light);">
-          <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 8px;">
-            <div style="font-size: 12px; font-weight: 800; color: var(--text-main); letter-spacing: 0.5px;">DATA QUALITY
-              INDICATOR</div>
-            <div id="dq-score-badge"
-              style="font-size: 13px; font-weight: 800; padding: 2px 8px; border-radius: 4px; background: rgba(16, 185, 129, 0.15); color: #10b981;">
-              92% Reliable</div>
-          </div>
-          <div
-            style="display: grid; grid-template-columns: repeat(2, 1fr); gap: 8px; font-size: 12px; color: var(--text-muted);">
-            <div>Price Freshness: <span id="dq-freshness" style="font-weight: 700; color: var(--text-main);">98%</span>
-            </div>
-            <div>History Depth: <span id="dq-depth" style="font-weight: 700; color: var(--text-main);">90d</span></div>
-            <div>Store Coverage: <span id="dq-coverage" style="font-weight: 700; color: var(--text-main);">100%</span>
-            </div>
-            <div>Specification Match: <span id="dq-identity"
-                style="font-weight: 700; color: var(--text-main);">Verified</span></div>
-          </div>
-        </div>
-
-        <!-- Statistical Price Forecast (Phase 10) -->
-        <div id="history-forecast-container"
-          style="background: var(--bg-surface); border-radius: 8px; padding: 12px 14px; border: 1px solid var(--border-light); font-size: 12px;">
-          <div style="font-weight: 700; color: var(--text-main); margin-bottom: 6px;">Statistical Price Projection
-            (Linear Model)</div>
-          <div id="history-forecast-text" style="color: var(--text-muted); line-height: 1.4;">Calculating statistical
-            ranges...</div>
-          <div style="font-size: 11px; color: var(--text-dim); margin-top: 6px; font-style: italic;">Note: This is a
-            statistical observation model, not guaranteed future pricing.</div>
-        </div>
-      </div>
-    </div>
-  </div>
-
-
-  <!-- Global Footer -->
-  <footer class="footer-wrap">
-    <div class="container">
-      <div class="footer-grid">
-        <div>
-          <div class="brand-wrap" style="margin-bottom: 12px;">
-            <div class="brand-icon">🛍️</div>
-            <div class="brand-text">
-              <span class="brand-title">DealFinder</span>
-              <span class="brand-subtitle">Smarter Shopping. Better Deals.</span>
-            </div>
-          </div>
-          <p style="font-size: 13px; color: var(--text-muted); line-height: 1.6; max-width: 360px;">
-            Autonomous e-commerce price intelligence cross-checking top online retailers against 90-day empirical price
-            distributions.
-          </p>
-        </div>
-
-        <div>
-          <h4 class="footer-col-title">Popular Categories</h4>
-          <ul class="footer-links">
-            <li><a href="#/category/smartphones" class="footer-link">Smartphones</a></li>
-            <li><a href="#/category/laptops" class="footer-link">Laptops & PC</a></li>
-            <li><a href="#/category/audio" class="footer-link">Audio & Headphones</a></li>
-            <li><a href="#/category/tvs" class="footer-link">Displays & 4K TVs</a></li>
-          </ul>
-        </div>
-
-        <div>
-          <h4 class="footer-col-title">Deal Tools</h4>
-          <ul class="footer-links">
-            <li><a href="#dashboard" class="footer-link">Real Discount Detector</a></li>
-            <li><a href="#/compare" class="footer-link">Product Face-Off</a></li>
-            <li><a href="javascript:void(0)" onclick="openWatchlistModal()" class="footer-link">Price Drop Alerts</a>
-            </li>
-            <li><a href="#section-deal-radar" class="footer-link">Deal Radar Feed</a></li>
-          </ul>
-        </div>
-
-        <div>
-          <h4 class="footer-col-title">Trust & Transparency</h4>
-          <p style="font-size: 12px; color: var(--text-muted); line-height: 1.5;">
-            <strong>Affiliate Neutrality Invariant:</strong> Rankings and Deal Scores are mathematically computed from
-            statistical price history, never influenced by affiliate commissions or merchant sponsorships.
-          </p>
-        </div>
-      </div>
-
-      <div class="footer-bottom">
-        <span>© 2026 DealFinder Technologies. All rights reserved.</span>
-        <span>Empirical Shopping Intelligence • India</span>
-      </div>
-    </div>
-  </footer>
-
-  <!-- ====================================================================
-       PERSISTENT COMPARE BOTTOM BAR
-       ==================================================================== -->
-  <div id="compare-bottom-bar" class="compare-bottom-dock" style="display: none;">
-    <div class="container compare-dock-inner">
-      <div class="compare-dock-left">
-        <div class="compare-dock-heading">
-          <span class="compare-dock-icon">⚖️</span>
-          <div>
-            <strong id="compare-dock-title">Compare Products</strong>
-            <span id="compare-dock-count" class="compare-dock-badge">0 selected</span>
-          </div>
-        </div>
-        <p id="compare-dock-hint" class="compare-dock-hint">Select at least 2 products to compare (up to 4)</p>
-      </div>
-
-      <div id="compare-dock-chips" class="compare-dock-chips">
-        <!-- Injected dynamically via renderBottomCompareBar in app.js -->
-      </div>
-
-      <div class="compare-dock-actions">
-        <button id="btn-compare-now" onclick="navigateToCompareView()" class="btn-primary-nav" disabled>
-          Compare Now →
-        </button>
-        <button onclick="clearCompareSelection()" class="btn-ghost-nav" style="padding: 6px 12px; font-size: 12px;"
-          title="Clear all selected items">
-          Clear
-        </button>
-      </div>
-    </div>
-  </div>
-
-</body>
-
+<!DOCTYPE html>
+<html lang="en">
+
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>DealFinder — Smarter Shopping. Genuine Verified Deals.</title>
+  <meta name="description"
+    content="DealFinder cross-checks discounts across Amazon, Flipkart, Croma, and top stores against 90-day empirical price distributions." />
+
+  <!-- Modern Clean Typography & Styles -->
+  <link rel="stylesheet" href="style.css?v=2.3.0" />
+
+  <!-- Preload high-priority intelligence scripts to eliminate waterfall delay -->
+  <link rel="modulepreload" href="js/benchmark_scenarios.js?v=2.3.0" />
+  <link rel="modulepreload" href="js/price_intelligence.js?v=2.3.0" />
+
+  <!-- Deferred Application Logic -->
+  <script src="js/benchmark_scenarios.js?v=2.3.0" type="module"></script>
+  <script src="js/render.js?v=2.3.0" type="module"></script>
+  <script src="js/price_intelligence.js?v=2.3.0" type="module"></script>
+  <script src="app.js?v=2.3.0" defer></script>
+  <script src="investigate.js?v=2.3.0" defer></script>
+  <script src="ultra.js?v=2.3.0" defer></script>
+</head>
+
+<body>
+
+  <!-- Non-Blocking Background Sync Progress Bar -->
+  <div id="global-sync-bar" class="global-sync-bar"></div>
+
+  <!-- Sticky Top Navigation -->
+  <header class="header-nav">
+    <div class="container header-inner">
+      <!-- Logo -->
+      <div class="brand-wrap" onclick="navigateToDashboard()">
+        <div class="brand-icon">🛍️</div>
+        <div class="brand-text">
+          <span class="brand-title">DealFinder</span>
+          <span class="brand-subtitle">Smarter Shopping. Better Deals.</span>
+        </div>
+      </div>
+
+      <!-- Navigation Menu -->
+      <nav class="nav-menu">
+        <li><a href="#dashboard" class="nav-link active">Home</a></li>
+        <li><a href="#section-categories" class="nav-link">Categories</a></li>
+        <li><a href="#section-deals" class="nav-link">Top Deals</a></li>
+        <li><a href="#section-deal-radar" class="nav-link" id="nav-link-radar">Deal Radar</a></li>
+        <li><a href="javascript:void(0)" onclick="openWatchlistModal()" class="nav-link"
+            id="nav-link-watchlist">Watchlist</a></li>
+        <li><a href="#/compare" class="nav-link" id="nav-link-compare">Compare</a></li>
+        <li><a href="#/price-trap-detector" class="nav-link" id="nav-link-trap-detector">Price Trap Detector</a></li>
+        <li><a href="#/datasets" class="nav-link" id="nav-link-datasets">Datasets</a></li>
+      </nav>
+
+      <!-- Right Action Items -->
+      <div class="header-actions">
+        <!-- Live Scanner Telemetry Pill -->
+        <div class="scanner-pill" title="Autonomous scraper status — Click to view retailer health"
+          onclick="openScannerStatusModal()" style="cursor: pointer;">
+          <div class="status-dot" id="scheduler-dot"></div>
+          <span id="scheduler-status-text">Checking scanner...</span>
+        </div>
+
+        <!-- Compare Item Counter -->
+        <button onclick="navigateToCompareView()" class="btn-ghost-nav" id="header-btn-compare"
+          title="Compare Selected Products">
+          <span id="header-compare-icon">⚖️</span> <span id="compare-count-badge"
+            style="font-weight: 800; color: var(--brand-orange); margin-left: 2px; font-variant-numeric: tabular-nums;">0</span>
+        </button>
+
+        <!-- Auth Action Buttons (Dynamic) -->
+        <div id="header-auth-actions" style="display: flex; align-items: center; gap: 8px;">
+          <button onclick="openAuthModal('login')" class="btn-ghost-nav">Log In</button>
+          <button onclick="openAuthModal('signup')" class="btn-primary-nav">Sign Up</button>
+        </div>
+      </div>
+    </div>
+  </header>
+
+  <!-- Main Container -->
+  <main class="container" style="flex: 1;">
+
+    <!-- ====================================================================
+         VIEW 1: SHOPPING DASHBOARD
+         ==================================================================== -->
+    <div id="view-dashboard">
+
+      <!-- Hero Section -->
+      <section class="hero-section">
+        <div class="hero-grid">
+          <!-- Left Hero Content -->
+          <div class="hero-content">
+            <div class="hero-tag">FIND • COMPARE • SAVE</div>
+            <h1 class="hero-title">
+              Best Deals.<br />
+              <span class="text-gradient">Real Savings.</span>
+            </h1>
+            <p class="hero-subtitle">
+              Compare prices across top online stores, track price history, and find real discounts — all in one place.
+            </p>
+
+            <!-- Feature Bullet Pills -->
+            <div class="hero-features-list">
+              <span class="hero-feature-pill">
+                <span class="pill-icon pill-green">✓</span> Real Discounts
+              </span>
+              <span class="hero-feature-pill">
+                <span class="pill-icon pill-blue">📈</span> Price History
+              </span>
+              <span class="hero-feature-pill">
+                <span class="pill-icon pill-purple">⚡</span> Better Alternatives
+              </span>
+            </div>
+
+            <!-- Large Search Input Bar -->
+            <div class="hero-search-wrap">
+              <form id="hero-search-form" class="hero-search-box" onsubmit="handleHeroSearchSubmit(event);">
+                <span id="hero-search-icon" class="hero-search-icon">🔍</span>
+                <input type="text" id="hero-search-input" class="hero-search-input"
+                  placeholder="Search for any product (iPhone 16, RTX 4060, or paste URL)..." autocomplete="off" />
+                <button type="button" id="hero-cancel-search-btn" class="cancel-search-btn" style="display: none;"
+                  onclick="cancelActiveSearch()">✕ Cancel</button>
+                <button type="submit" id="hero-search-submit-btn" class="hero-search-btn">Search</button>
+              </form>
+            </div>
+
+            <!-- Suggestions Tags -->
+            <div id="hero-suggestions-search" class="hero-suggestions">
+              <span>Try:</span>
+              <button type="button" class="suggestion-tag" onclick="triggerSearch('iPhone 16 128GB')">iPhone 16</button>
+              <button type="button" class="suggestion-tag" onclick="triggerSearch('Gaming Laptop under 60000')">Gaming
+                Laptop</button>
+              <button type="button" class="suggestion-tag" onclick="triggerSearch('Sony WH-1000XM5')">Sony
+                WH-1000XM5</button>
+              <button type="button" class="suggestion-tag" onclick="triggerSearch('Mechanical Keyboard')">Mechanical
+                Keyboard</button>
+            </div>
+          </div>
+
+          <!-- Right Hero Visual -->
+          <div class="hero-visual">
+            <div class="hero-visual-card">
+              <img src="assets/hero.jpg" alt="DealFinder Smart Shopping Hub" />
+              <div class="hero-floating-badge">Save More, Shop Smarter</div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- Shop By Category Showcase -->
+      <section id="section-categories" class="section-wrap">
+        <div class="section-header">
+          <div>
+            <h2 class="section-title">Shop by Category</h2>
+            <p style="font-size: 13px; color: var(--text-muted); margin-top: 4px;">Explore genuine deals categorized
+              across top shopping domains</p>
+          </div>
+          <a href="#section-categories" class="section-link" onclick="showDashboardView('section-categories');">View All
+            Categories →</a>
+        </div>
+
+        <div class="category-grid">
+          <!-- Electronics -->
+          <div class="cat-card cat-electronics" onclick="navigateToCategory('electronics')">
+            <div class="cat-card-icon">📱</div>
+            <h3 class="cat-card-title">Electronics</h3>
+            <p class="cat-card-desc">Mobiles, Laptops, TVs</p>
+          </div>
+
+          <!-- Fashion -->
+          <div class="cat-card cat-fashion" onclick="navigateToCategory('fashion')">
+            <div class="cat-card-icon">👕</div>
+            <h3 class="cat-card-title">Fashion</h3>
+            <p class="cat-card-desc">Men, Women, Kids, Shoes</p>
+          </div>
+
+          <!-- Home & Living -->
+          <div class="cat-card cat-home" onclick="navigateToCategory('home-living')">
+            <div class="cat-card-icon">🛋️</div>
+            <h3 class="cat-card-title">Home & Living</h3>
+            <p class="cat-card-desc">Furniture, Kitchen, Decor</p>
+          </div>
+
+          <!-- Gaming -->
+          <div class="cat-card cat-gaming" onclick="navigateToCategory('gaming')">
+            <div class="cat-card-icon">🎮</div>
+            <h3 class="cat-card-title">Gaming</h3>
+            <p class="cat-card-desc">Laptops, GPUs, Consoles</p>
+          </div>
+
+          <!-- Beauty -->
+          <div class="cat-card cat-beauty" onclick="navigateToCategory('beauty')">
+            <div class="cat-card-icon">🧴</div>
+            <h3 class="cat-card-title">Beauty & Care</h3>
+            <p class="cat-card-desc">Skincare, Fragrance, Makeup</p>
+          </div>
+
+          <!-- Automotive -->
+          <div class="cat-card cat-groceries" onclick="navigateToCategory('automotive')">
+            <div class="cat-card-icon">🚗</div>
+            <h3 class="cat-card-title">Automotive</h3>
+            <p class="cat-card-desc">Car & Bike Gear, Parts</p>
+          </div>
+
+          <!-- Sports & Fitness -->
+          <div class="cat-card cat-sports" onclick="navigateToCategory('sports-fitness')">
+            <div class="cat-card-icon">🏋️</div>
+            <h3 class="cat-card-title">Sports & Fitness</h3>
+            <p class="cat-card-desc">Gym, Running, Outdoor</p>
+          </div>
+
+          <!-- Books & Stationery -->
+          <div class="cat-card cat-books" onclick="navigateToCategory('books-stationery')">
+            <div class="cat-card-icon">📚</div>
+            <h3 class="cat-card-title">Books & Stationery</h3>
+            <p class="cat-card-desc">Books, Office, Art Supplies</p>
+          </div>
+        </div>
+      </section>
+
+      <!-- 4 Value Proposition Blocks -->
+      <section class="value-props-grid">
+        <div class="value-prop-card">
+          <div class="value-prop-icon" style="background: #fff7ed; color: #ea580c;">🏷️</div>
+          <div>
+            <h4 class="value-prop-title">Real Discount Analysis</h4>
+            <p class="value-prop-desc">Know if it's an authentic deal or an inflated MRP trick.</p>
+          </div>
+        </div>
+
+        <div class="value-prop-card">
+          <div class="value-prop-icon" style="background: #eff6ff; color: #2563eb;">📈</div>
+          <div>
+            <h4 class="value-prop-title">Price History</h4>
+            <p class="value-prop-desc">See 90-day price trends and historical percentile distributions.</p>
+          </div>
+        </div>
+
+        <div class="value-prop-card">
+          <div class="value-prop-icon" style="background: #ecfdf5; color: #059669;">🔔</div>
+          <div>
+            <h4 class="value-prop-title">Track & Get Alerts</h4>
+            <p class="value-prop-desc">Set a target price and receive instant drop notifications.</p>
+          </div>
+        </div>
+
+        <div class="value-prop-card">
+          <div class="value-prop-icon" style="background: #faf5ff; color: #7c3aed;">🧊</div>
+          <div>
+            <h4 class="value-prop-title">Better Alternatives</h4>
+            <p class="value-prop-desc">Find similar high-spec products for less money.</p>
+          </div>
+        </div>
+      </section>
+
+      <!-- Today's Top Deals (Featured Inflexions) -->
+      <section id="section-deals" class="section-wrap">
+        <div class="section-header">
+          <div>
+            <h2 class="section-title">🔥 Today's Top Deals</h2>
+            <p style="font-size: 13px; color: var(--text-muted); margin-top: 4px;">Verified genuine discounts scored
+              ≥80/100 across 6 stores</p>
+          </div>
+          <button onclick="navigateToCategory('electronics')" class="section-link"
+            style="background: none; border: none;">View All Deals →</button>
+        </div>
+
+        <div id="trending-deals-grid" class="deals-grid">
+          <!-- Dynamic Deal Cards Loaded Here -->
+        </div>
+      </section>
+
+      <!-- Deal Radar Anomalies -->
+      <section id="section-deal-radar" class="section-wrap" style="display: none;">
+        <div class="section-header">
+          <div>
+            <h2 class="section-title">📡 Deal Radar Anomalies</h2>
+            <p style="font-size: 13px; color: var(--text-muted); margin-top: 4px;">Statistical market outliers (≥2σ
+              drops, new 90-day lows)</p>
+          </div>
+        </div>
+
+        <div id="radar-events-grid"
+          style="display: grid; grid-template-columns: repeat(auto-fill, minmax(280px, 1fr)); gap: 16px;">
+          <!-- Live Radar Cards -->
+        </div>
+      </section>
+
+      <!-- Recent Audits / History Warming -->
+      <section id="section-warming" class="section-wrap">
+        <div class="section-header">
+          <div>
+            <h2 class="section-title">🛡️ Recent Audits (History Warming)</h2>
+            <p style="font-size: 13px; color: var(--text-muted); margin-top: 4px;">
+              Epistemic honesty: items currently gathering tracking evidence without premature verdicts
+            </p>
+          </div>
+        </div>
+
+        <div id="warming-deals-grid" class="deals-grid">
+          <!-- Cold Products Cards -->
+        </div>
+      </section>
+
+    </div>
+
+    <!-- ====================================================================
+         VIEW 2: DEDICATED CATEGORY PAGE
+         ==================================================================== -->
+    <div id="view-category" style="display: none;">
+      <!-- Breadcrumb Bar -->
+      <div class="category-breadcrumb-bar">
+        <div class="category-breadcrumbs">
+          <a href="#dashboard" onclick="navigateToDashboard()">Home</a> /
+          <span id="category-breadcrumb-current">Category</span>
+        </div>
+
+        <button onclick="navigateToDashboard()" class="btn-back-dashboard">
+          ← Back to Dashboard
+        </button>
+      </div>
+
+      <!-- Category Banner Card -->
+      <div class="category-header-banner">
+        <div class="category-banner-info">
+          <h1 class="category-banner-title">
+            <span id="category-header-icon">📱</span>
+            <span id="category-header-title">Smartphones</span>
+          </h1>
+          <p id="category-header-desc" class="category-banner-desc">
+            Explore verified smartphone deals cross-referenced across Amazon, Flipkart, Croma, and Reliance Digital.
+          </p>
+          <div class="category-banner-metrics">
+            <span id="category-metric-count" class="metric-badge">... products</span>
+            <span id="category-metric-stores" class="metric-badge metric-badge-stores">Stores active</span>
+            <span id="category-metric-audit" class="metric-badge metric-badge-audit">Catalog Verified</span>
+          </div>
+
+          <!-- Store-Level Live Status Chips (Streaming Feedback) -->
+          <div id="search-store-chips" class="search-store-chips-container" style="display: none;"></div>
+
+          <!-- Detected Search Intent Pills -->
+          <div id="search-intent-pills" style="display: none; gap: 8px; flex-wrap: wrap; margin-top: 10px;"></div>
+
+          <!-- Secondary In-Page Search Bar -->
+          <div style="margin-top: 16px; max-width: 580px;">
+            <form id="category-search-form" class="hero-search-box" style="box-shadow: var(--shadow-subtle);"
+              onsubmit="handleCategorySearchSubmit(event);">
+              <span class="hero-search-icon">🔍</span>
+              <input type="text" id="category-search-input" class="hero-search-input"
+                placeholder="Search products, brands, or paste store URLs..." autocomplete="off" />
+              <button type="button" id="category-cancel-search-btn" class="cancel-search-btn" style="display: none;"
+                onclick="cancelActiveSearch()">✕ Cancel</button>
+              <button type="submit" id="category-search-submit-btn" class="hero-search-btn">Search</button>
+            </form>
+          </div>
+        </div>
+      </div>
+
+      <!-- Subcategory Filter Pills -->
+      <div id="category-subcategories-bar" class="subcategory-pills-bar">
+        <!-- Injected Dynamically -->
+      </div>
+
+      <!-- Filter & Sort Toolbar -->
+      <div class="category-toolbar">
+        <!-- Quick Price Brackets -->
+        <div class="price-brackets-wrap">
+          <button class="price-bracket-btn active" data-bracket="all" onclick="filterPriceBracket('all')">All
+            Prices</button>
+          <button class="price-bracket-btn" data-bracket="under_2k" onclick="filterPriceBracket('under_2k')">Under
+            ₹2,000</button>
+          <button class="price-bracket-btn" data-bracket="2k_10k" onclick="filterPriceBracket('2k_10k')">₹2,000 –
+            ₹10,000</button>
+          <button class="price-bracket-btn" data-bracket="10k_50k" onclick="filterPriceBracket('10k_50k')">₹10,000 –
+            ₹50,000</button>
+          <button class="price-bracket-btn" data-bracket="above_50k" onclick="filterPriceBracket('above_50k')">Above
+            ₹50,000</button>
+        </div>
+
+        <!-- Sort Dropdown -->
+        <div class="sort-select-wrap">
+          <span>Sort by:</span>
+          <select id="category-sort-select" class="sort-select" onchange="handleSortChange(this.value)">
+            <option value="deal_score_desc">Highest Deal Score</option>
+            <option value="price_asc">Price: Low to High</option>
+            <option value="price_desc">Price: High to Low</option>
+            <option value="discount_desc">Highest Discount %</option>
+          </select>
+        </div>
+      </div>
+
+      <!-- Category Products Grid -->
+      <div id="category-products-grid" class="deals-grid">
+        <!-- Dynamic Products Injected Here -->
+      </div>
+    </div>
+
+    <!-- ====================================================================
+         VIEW 3: SINGLE VERDICT CHECK VIEW
+         ==================================================================== -->
+    <div id="view-check" style="display: none; padding: 40px 0;">
+      <div id="check-verdict-container">
+        <!-- Injected via app.js loadCheckVerdict -->
+      </div>
+    </div>
+
+    <!-- ====================================================================
+         VIEW 4: PRODUCT FACE-OFF COMPARE VIEW
+         ==================================================================== -->
+    <div id="view-compare" style="display: none; padding: 40px 0;">
+      <div style="display: flex; align-items: center; justify-content: space-between; margin-bottom: 24px;">
+        <div>
+          <h2 class="section-title">Product Face-Off Comparison</h2>
+          <p style="font-size: 13px; color: var(--text-muted); margin-top: 4px;">Objective trade-off analysis comparing
+            price, specs, and true savings.</p>
+        </div>
+        <button onclick="navigateToDashboard()" class="btn-ghost-nav">← Back to Dashboard</button>
+      </div>
+
+      <div id="compare-content-grid">
+        <!-- Injected via app.js renderCompareView -->
+      </div>
+    </div>
+
+    <!-- ====================================================================
+         VIEW 5: DEAL INVESTIGATION VIEW
+         ==================================================================== -->
+    <div id="view-investigate" class="spa-view" style="display: none; padding: 30px 0 60px 0;">
+      <div class="category-breadcrumb-bar">
+        <div class="category-breadcrumbs">
+          <a href="#dashboard" onclick="navigateToDashboard()">Home</a> /
+          <span>Deal Investigation</span>
+        </div>
+        <button onclick="navigateToDashboard()" class="btn-back-dashboard">
+          ← Back to Dashboard
+        </button>
+      </div>
+
+      <div id="investigate-content-container">
+        <!-- Rendered dynamically by frontend/investigate.js -->
+      </div>
+    </div>
+
+
+    <!-- ====================================================================
+         VIEW 6: PRICE TRAP DETECTOR & HISTORICAL PRICE INTELLIGENCE
+         ==================================================================== -->
+    <div id="view-price-trap-detector" class="spa-view" style="display: none; padding: 20px 0 60px 0;">
+      <div class="category-breadcrumb-bar">
+        <div class="category-breadcrumbs">
+          <a href="#dashboard" onclick="navigateToDashboard()">Home</a> /
+          <span>Price Trap Detector</span>
+        </div>
+        <button onclick="navigateToDashboard()" class="btn-back-dashboard">
+          ← Back to Dashboard
+        </button>
+      </div>
+
+      <!-- Scenario Selector Quick Chips -->
+      <div
+        style="background: var(--bg-card); border: 1px solid var(--border-subtle); border-radius: 12px; padding: 16px 20px; margin-top: 16px;">
+        <div
+          style="font-size: 13px; font-weight: 800; color: var(--text-primary); margin-bottom: 10px; display: flex; align-items: center; gap: 8px;">
+          <span>🎯</span> Explore Verified Price Trap & Deal Scenarios:
+        </div>
+        <div style="display: flex; gap: 8px; flex-wrap: wrap;">
+          <button onclick="window.loadTrapScenario('synth_asus_vivobook_16x')"
+            class="btn-ghost-nav scenario-chip active"
+            style="font-size: 12px; padding: 6px 12px; border: 1px solid var(--border-hover); border-radius: 20px;">
+            🚨 Laptop Price Spike (ASUS Vivobook)
+          </button>
+          <button onclick="window.loadTrapScenario('synth_sony_xm5_black')" class="btn-ghost-nav scenario-chip"
+            style="font-size: 12px; padding: 6px 12px; border: 1px solid var(--border-hover); border-radius: 20px;">
+            ✅ Genuine Deal (Sony XM5)
+          </button>
+          <button onclick="window.loadTrapScenario('synth_noise_pulse_2')" class="btn-ghost-nav scenario-chip"
+            style="font-size: 12px; padding: 6px 12px; border: 1px solid var(--border-hover); border-radius: 20px;">
+            ⚓ Phantom MRP Anchor (Noise Watch)
+          </button>
+          <button onclick="window.loadTrapScenario('synth_prod_8_b95f6bf2e9')" class="btn-ghost-nav scenario-chip"
+            style="font-size: 12px; padding: 6px 12px; border: 1px solid var(--border-hover); border-radius: 20px;">
+            📈 Yo-Yo Promotional Swings (OnePlus 12)
+          </button>
+          <button onclick="window.loadTrapScenario('synth_prod_5_4de65f99dd')" class="btn-ghost-nav scenario-chip"
+            style="font-size: 12px; padding: 6px 12px; border: 1px solid var(--border-hover); border-radius: 20px;">
+            📱 Apple iPhone 15 Cross-Store
+          </button>
+        </div>
+      </div>
+
+      <div id="price-intelligence-main-container">
+        <!-- Rendered dynamically by frontend/js/price_intelligence.js -->
+      </div>
+    </div>
+
+    <!-- ====================================================================
+         VIEW 7: DATASET MANAGEMENT & PIPELINE TELEMETRY
+         ==================================================================== -->
+    <div id="view-datasets" class="spa-view" style="display: none; padding: 20px 0 60px 0;">
+      <div class="category-breadcrumb-bar">
+        <div class="category-breadcrumbs">
+          <a href="#dashboard" onclick="navigateToDashboard()">Home</a> /
+          <span>Dataset Management</span>
+        </div>
+        <button onclick="navigateToDashboard()" class="btn-back-dashboard">
+          ← Back to Dashboard
+        </button>
+      </div>
+
+      <div id="dataset-dashboard-container">
+        <!-- Rendered dynamically by frontend/js/price_intelligence.js -->
+      </div>
+    </div>
+
+    <!-- ====================================================================
+         VIEW 8: DEDICATED PRODUCT INTELLIGENCE & AUDITED PRICE STABILITY
+         ==================================================================== -->
+    <div id="view-product-detail" class="spa-view" style="display: none; padding: 20px 0 60px 0;">
+      <div id="product-detail-view-container">
+        <!-- Rendered dynamically by showProductDetailView in app.js -->
+      </div>
+    </div>
+  </main>
+
+
+  <!-- ====================================================================
+       MODALS & DIALOGS
+       ==================================================================== -->
+
+  <!-- Watchlist Modal -->
+  <div id="modal-watchlist" class="modal-overlay" onclick="if(event.target === this) closeWatchlistModal()">
+    <div class="modal-dialog">
+      <div class="modal-header">
+        <h3 class="modal-title">🔔 My Price Watchlist</h3>
+        <button class="modal-close-btn" onclick="closeWatchlistModal()">×</button>
+      </div>
+      <div id="watchlist-items-list" style="margin-bottom: 16px;">
+        <!-- Dynamic Watchlist Items -->
+      </div>
+      <button onclick="closeWatchlistModal()" class="btn-primary-nav" style="width: 100%;">Done</button>
+    </div>
+  </div>
+
+  <!-- Tracking / Price Alert Modal -->
+  <div id="modal-tracking" class="modal-overlay" onclick="if(event.target === this) closeTrackModal()">
+    <div class="modal-dialog">
+      <div class="modal-header">
+        <h3 class="modal-title">Track Price Drop</h3>
+        <button class="modal-close-btn" onclick="closeTrackModal()">×</button>
+      </div>
+      <p id="track-product-title" style="font-weight: 700; color: var(--text-primary); margin-bottom: 12px;"></p>
+
+      <div class="auth-form-group">
+        <label class="auth-form-label">Alert me when price drops to (₹)</label>
+        <input type="number" id="track-target-price" class="auth-form-input" placeholder="e.g. 45000" />
+        <input type="hidden" id="track-variant-key" />
+      </div>
+
+      <div id="track-modal-message" style="font-size: 13px; margin-bottom: 14px; font-weight: 600;"></div>
+
+      <div style="display: flex; gap: 10px;">
+        <button onclick="closeTrackModal()" class="btn-ghost-nav"
+          style="flex: 1; border: 1px solid var(--border-subtle);">Cancel</button>
+        <button onclick="submitTrackPrice()" class="btn-primary-nav" style="flex: 1;">Save Alert</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Price Trap Audit Modal -->
+  <div id="modal-trap-audit" class="modal-overlay" onclick="if(event.target === this) closeTrapAuditModal()">
+    <div class="modal-dialog" style="max-width: 800px; max-height: 88vh; overflow-y: auto;">
+      <div class="modal-header">
+        <h3 class="modal-title" id="trap-audit-modal-title">🚨 Price Trap & Authenticity Audit</h3>
+        <button class="modal-close-btn" onclick="closeTrapAuditModal()">×</button>
+      </div>
+      <div id="trap-audit-modal-content" style="padding-top: 10px;">
+        <div style="text-align: center; padding: 30px; color: var(--text-muted);">
+          <div class="search-spinner-simple" style="margin: 0 auto 12px auto;"></div>
+          Running deep historical price trap analysis...
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Authentication Modal (Login / Sign Up) -->
+  <div id="modal-auth" class="modal-overlay" onclick="if(event.target === this) closeAuthModal()">
+    <div class="modal-dialog" style="max-width: 440px;">
+      <div class="modal-header">
+        <h3 class="modal-title">Welcome to DealFinder</h3>
+        <button class="modal-close-btn" onclick="closeAuthModal()">×</button>
+      </div>
+
+      <div class="auth-tabs">
+        <button id="auth-tab-login" class="auth-tab-btn active" onclick="setAuthTab('login')">Log In</button>
+        <button id="auth-tab-signup" class="auth-tab-btn" onclick="setAuthTab('signup')">Sign Up</button>
+      </div>
+
+      <form onsubmit="event.preventDefault(); handleAuthSubmit();">
+        <div class="auth-form-group">
+          <label class="auth-form-label">Email Address</label>
+          <input type="email" id="auth-input-email" class="auth-form-input"
+            placeholder="you@example.com (or select demo account below)" required />
+        </div>
+
+        <div class="auth-form-group" id="auth-password-group">
+          <label class="auth-form-label">Password <span
+              style="font-size: 10px; color: var(--text-dim); font-weight: normal;">(Not required for demo
+              accounts)</span></label>
+          <input type="password" id="auth-input-password" class="auth-form-input" placeholder="••••••••" />
+        </div>
+
+        <div id="auth-error-msg" style="color: #dc2626; font-size: 12px; margin-bottom: 12px; font-weight: 600;"></div>
+
+        <button type="submit" id="btn-auth-submit" class="btn-auth-submit" data-mode="login">
+          Continue
+        </button>
+      </form>
+
+      <!-- Testing & Evaluation Demo Accounts -->
+      <div class="demo-accounts-box">
+        <div class="demo-accounts-title">Quick Demo Login (No Password Required)</div>
+        <div class="demo-account-list">
+          <button type="button" class="demo-account-chip" onclick="quickLoginDemo('free@gmail.com')">
+            <span class="demo-chip-label"><span class="plan-badge plan-badge-free">FREE</span> Basic Shopping</span>
+            <span class="demo-chip-email">free@gmail.com</span>
+          </button>
+          <button type="button" class="demo-account-chip" onclick="quickLoginDemo('pro@gmail.com')">
+            <span class="demo-chip-label"><span class="plan-badge plan-badge-pro">PRO</span> AI & Compare</span>
+            <span class="demo-chip-email">pro@gmail.com</span>
+          </button>
+          <button type="button" class="demo-account-chip" onclick="quickLoginDemo('ultra@gmail.com')">
+            <span class="demo-chip-label"><span class="plan-badge plan-badge-ultra">ULTRA</span> Full Power</span>
+            <span class="demo-chip-email">ultra@gmail.com</span>
+          </button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Plan Upgrade & Tier Overview Modal -->
+  <div id="modal-plan-upgrade" class="modal-overlay" onclick="if(event.target === this) closePlanUpgradeModal()">
+    <div class="modal-dialog" style="max-width: 660px;">
+      <div class="modal-header">
+        <h3 class="modal-title" id="plan-upgrade-modal-title">✨ DealFinder Plans & Access</h3>
+        <button class="modal-close-btn" onclick="closePlanUpgradeModal()">×</button>
+      </div>
+
+      <!-- Locked Feature Callout (Visible when Free user clicks locked feature) -->
+      <div id="plan-upgrade-locked-banner" class="upgrade-locked-callout" style="display: none;">
+        <div class="upgrade-callout-header">
+          <span class="upgrade-callout-icon">🔒</span>
+          <div>
+            <div id="locked-feature-title" class="upgrade-callout-title">Premium Feature</div>
+            <div id="locked-feature-subtitle" class="upgrade-callout-subtitle">This feature is available on Pro and
+              Ultra plans.</div>
+          </div>
+        </div>
+        <div class="upgrade-callout-benefits-title">Upgrade your plan to unlock:</div>
+        <div class="upgrade-callout-benefits-grid">
+          <div class="upgrade-benefit-item">✓ Price History</div>
+          <div class="upgrade-benefit-item">✓ AI Deal Score</div>
+          <div class="upgrade-benefit-item">✓ Price Prediction</div>
+          <div class="upgrade-benefit-item">✓ Deal Alerts</div>
+          <div class="upgrade-benefit-item">✓ Advanced AI features</div>
+          <div class="upgrade-benefit-item">✓ Product Comparison</div>
+        </div>
+      </div>
+
+      <div id="plan-upgrade-intro"
+        style="font-size: 13px; color: var(--text-muted); margin-bottom: 14px; line-height: 1.5;">
+        Upgrade to Pro or Ultra to unlock side-by-side Product Face-Off, Price Drop Watchlists, Deal Radar, and
+        30-minute real-time deal sweeps.
+      </div>
+      <div class="plans-comparison-grid">
+        <!-- FREE PLAN -->
+        <div class="plan-column-card" id="card-plan-free">
+          <div class="plan-column-header">
+            <div class="plan-column-title"><span class="plan-badge plan-badge-free">FREE</span></div>
+            <div class="plan-column-price">Always Free</div>
+          </div>
+          <ul class="plan-feature-bullets">
+            <li>✓ Deal Finder & Search</li>
+            <li>✓ Product Browsing & Details</li>
+            <li>✓ 24-Hour Scheduled Updates</li>
+            <li class="locked">✕ 30-min Deal Updates</li>
+            <li class="locked">✕ Deal Radar Outliers</li>
+            <li class="locked">✕ Compare Face-Off</li>
+            <li class="locked">✕ Price Drop Watchlist</li>
+          </ul>
+          <button type="button" id="btn-select-free" class="btn-ghost-nav" style="width: 100%; font-size: 12px;"
+            onclick="quickLoginDemo('free@gmail.com'); closePlanUpgradeModal();">Select Free</button>
+        </div>
+
+        <!-- PRO PLAN -->
+        <div class="plan-column-card" id="card-plan-pro">
+          <div class="plan-column-header">
+            <div class="plan-column-title"><span class="plan-badge plan-badge-pro">PRO</span></div>
+            <div class="plan-column-price">Recommended</div>
+          </div>
+          <ul class="plan-feature-bullets">
+            <li>✓ Everything in Free</li>
+            <li>✓ <strong>30-Minute Real-Time Sweeps</strong></li>
+            <li>✓ <strong>Deal Radar Outliers</strong></li>
+            <li>✓ <strong>Side-by-Side Compare</strong></li>
+            <li>✓ <strong>Price Drop Watchlist</strong></li>
+          </ul>
+          <button type="button" id="btn-select-pro" class="btn-primary-nav" style="width: 100%; font-size: 12px;"
+            onclick="quickLoginDemo('pro@gmail.com'); closePlanUpgradeModal();">Upgrade to Pro Demo</button>
+        </div>
+
+        <!-- ULTRA PLAN -->
+        <div class="plan-column-card" id="card-plan-ultra">
+          <div class="plan-column-header">
+            <div class="plan-column-title"><span class="plan-badge plan-badge-ultra">ULTRA</span></div>
+            <div class="plan-column-price">Power Shopper</div>
+          </div>
+          <ul class="plan-feature-bullets">
+            <li>✓ Everything in Pro</li>
+            <li>✓ Priority Scanning Cadence</li>
+            <li>✓ Deep Market Intelligence</li>
+            <li>✓ Future Ultra Exclusives</li>
+          </ul>
+          <button type="button" id="btn-select-ultra" class="btn-ghost-nav"
+            style="width: 100%; font-size: 12px; border-color: rgba(245, 158, 11, 0.5); color: #d97706;"
+            onclick="quickLoginDemo('ultra@gmail.com'); closePlanUpgradeModal();">Upgrade to Ultra Demo</button>
+        </div>
+      </div>
+
+      <!-- Action Footer -->
+      <div class="upgrade-modal-footer">
+        <button type="button" class="btn-ghost-nav" onclick="closePlanUpgradeModal()" id="btn-modal-maybe-later">Maybe
+          Later</button>
+        <button type="button" class="btn-primary-nav"
+          onclick="quickLoginDemo('pro@gmail.com'); closePlanUpgradeModal();" id="btn-modal-upgrade-action">Upgrade
+          Plan</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Scanner Telemetry Modal (Phase 16) -->
+  <div id="modal-scanner-status" class="modal-overlay" onclick="if(event.target === this) closeScannerStatusModal()">
+    <div class="modal-dialog" style="max-width: 580px;">
+      <div class="modal-header">
+        <h3 class="modal-title">📡 Scanner Telemetry & Retailer Health</h3>
+        <button class="modal-close-btn" onclick="closeScannerStatusModal()">×</button>
+      </div>
+      <div id="scanner-modal-body" style="padding: 10px 0;">
+        <div
+          style="display: flex; align-items: center; justify-content: space-between; padding: 12px 16px; background: var(--bg-surface); border-radius: 8px; margin-bottom: 16px; border: 1px solid var(--border-light);">
+          <div>
+            <div style="font-size: 12px; color: var(--text-dim); text-transform: uppercase; font-weight: 700;">Scanner
+              Architecture</div>
+            <div id="scanner-state-label"
+              style="font-weight: 800; font-size: 15px; color: var(--text-main); margin-top: 2px;">🟢 PRO (30m) • FREE
+              (24h)</div>
+          </div>
+          <div style="text-align: right;">
+            <div style="font-size: 11px; color: var(--text-dim);">Next Automatic Sweep</div>
+            <div id="scanner-next-sweep" style="font-weight: 700; font-size: 13px; color: var(--brand-orange);">--</div>
+          </div>
+        </div>
+
+        <div style="display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; margin-bottom: 16px;">
+          <div
+            style="background: var(--bg-surface); padding: 10px; border-radius: 6px; text-align: center; border: 1px solid var(--border-light);">
+            <div style="font-size: 10px; color: var(--text-dim); font-weight: 700;">PRODUCTS CHECKED</div>
+            <div id="scanner-stat-checked"
+              style="font-size: 16px; font-weight: 800; color: var(--text-main); margin-top: 2px;">0</div>
+          </div>
+          <div
+            style="background: var(--bg-surface); padding: 10px; border-radius: 6px; text-align: center; border: 1px solid var(--border-light);">
+            <div style="font-size: 10px; color: var(--text-dim); font-weight: 700;">PRICES UPDATED</div>
+            <div id="scanner-stat-updated"
+              style="font-size: 16px; font-weight: 800; color: var(--brand-orange); margin-top: 2px;">0</div>
+          </div>
+          <div
+            style="background: var(--bg-surface); padding: 10px; border-radius: 6px; text-align: center; border: 1px solid var(--border-light);">
+            <div style="font-size: 10px; color: var(--text-dim); font-weight: 700;">NEW DEALS</div>
+            <div id="scanner-stat-deals" style="font-size: 16px; font-weight: 800; color: #10b981; margin-top: 2px;">0
+            </div>
+          </div>
+          <div
+            style="background: var(--bg-surface); padding: 10px; border-radius: 6px; text-align: center; border: 1px solid var(--border-light);">
+            <div style="font-size: 10px; color: var(--text-dim); font-weight: 700;">STATUS</div>
+            <div id="scanner-stat-alerts" style="font-size: 14px; font-weight: 800; color: #10b981; margin-top: 4px;">✓
+              Healthy</div>
+          </div>
+        </div>
+
+        <h4 style="font-size: 13px; font-weight: 700; margin-bottom: 8px; color: var(--text-muted);">Retailer Health &
+          Scraping Pipelines</h4>
+        <div id="scanner-retailer-list"
+          style="display: flex; flex-direction: column; gap: 6px; max-height: 240px; overflow-y: auto;">
+          <div style="font-size: 12px; color: var(--text-dim); padding: 8px;">Loading retailer telemetry...</div>
+        </div>
+      </div>
+      <div style="margin-top: 14px; display: flex; justify-content: flex-end;">
+        <button onclick="refreshScannerTelemetry()" class="btn-ghost-nav" style="font-size: 12px; padding: 6px 12px;">🔄
+          Refresh Telemetry</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Product Price History & Intelligence Modal (Phases 17 & 18) -->
+  <div id="modal-product-history" class="modal-overlay" onclick="if(event.target === this) closePriceHistoryModal()">
+    <div class="modal-dialog" style="max-width: 680px;">
+      <div class="modal-header">
+        <h3 class="modal-title" id="history-modal-title">📈 Price History & Market Intelligence</h3>
+        <button class="modal-close-btn" onclick="closePriceHistoryModal()">×</button>
+      </div>
+      <div id="history-modal-body" style="padding: 10px 0;">
+        <div style="font-size: 12px; color: var(--text-dim); margin-bottom: 4px;" id="history-modal-subtitle">Variant
+          Analysis</div>
+
+        <!-- Factual Rationale Banner -->
+        <div id="history-rationale-box"
+          style="padding: 12px 14px; background: var(--bg-surface); border-radius: 8px; border-left: 4px solid var(--brand-orange); margin-bottom: 14px; font-size: 13px; line-height: 1.5; color: var(--text-main);">
+          Loading factual price history analysis...
+        </div>
+
+        <!-- 90-Day Metrics Grid -->
+        <div style="display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; margin-bottom: 16px;"
+          id="history-stats-grid">
+          <div
+            style="background: var(--bg-surface); padding: 8px; border-radius: 6px; text-align: center; border: 1px solid var(--border-light);">
+            <div style="font-size: 10px; color: var(--text-dim); font-weight: 700;">CURRENT</div>
+            <div id="hstat-current"
+              style="font-size: 14px; font-weight: 800; color: var(--text-main); margin-top: 2px;">--</div>
+          </div>
+          <div
+            style="background: var(--bg-surface); padding: 8px; border-radius: 6px; text-align: center; border: 1px solid var(--border-light);">
+            <div style="font-size: 10px; color: var(--text-dim); font-weight: 700;">90D LOW</div>
+            <div id="hstat-low" style="font-size: 14px; font-weight: 800; color: #10b981; margin-top: 2px;">--</div>
+          </div>
+          <div
+            style="background: var(--bg-surface); padding: 8px; border-radius: 6px; text-align: center; border: 1px solid var(--border-light);">
+            <div style="font-size: 10px; color: var(--text-dim); font-weight: 700;">90D MEDIAN</div>
+            <div id="hstat-median"
+              style="font-size: 14px; font-weight: 800; color: var(--brand-orange); margin-top: 2px;">--</div>
+          </div>
+          <div
+            style="background: var(--bg-surface); padding: 8px; border-radius: 6px; text-align: center; border: 1px solid var(--border-light);">
+            <div style="font-size: 10px; color: var(--text-dim); font-weight: 700;">90D HIGH</div>
+            <div id="hstat-high" style="font-size: 14px; font-weight: 800; color: #ef4444; margin-top: 2px;">--</div>
+          </div>
+        </div>
+
+        <!-- SVG Price History Chart (Phase 17) -->
+        <div
+          style="background: var(--bg-surface); border-radius: 8px; padding: 14px; margin-bottom: 16px; border: 1px solid var(--border-light);">
+          <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 8px;">
+            <span style="font-size: 12px; font-weight: 700; color: var(--text-muted);">PRICE TRAJECTORY (PAST 90
+              DAYS)</span>
+            <div style="display: flex; gap: 12px; font-size: 11px;">
+              <span style="color: #10b981;">● Low</span>
+              <span style="color: var(--brand-orange);">-- Median</span>
+              <span style="color: #3b82f6;">— Price</span>
+            </div>
+          </div>
+          <div id="history-chart-container" style="width: 100%; height: 180px; position: relative;">
+            <!-- Rendered SVG Chart -->
+          </div>
+        </div>
+
+        <!-- Data Quality Score Indicator (Phase 18) -->
+        <div
+          style="background: var(--bg-surface); border-radius: 8px; padding: 12px 14px; margin-bottom: 14px; border: 1px solid var(--border-light);">
+          <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 8px;">
+            <div style="font-size: 12px; font-weight: 800; color: var(--text-main); letter-spacing: 0.5px;">DATA QUALITY
+              INDICATOR</div>
+            <div id="dq-score-badge"
+              style="font-size: 13px; font-weight: 800; padding: 2px 8px; border-radius: 4px; background: rgba(16, 185, 129, 0.15); color: #10b981;">
+              92% Reliable</div>
+          </div>
+          <div
+            style="display: grid; grid-template-columns: repeat(2, 1fr); gap: 8px; font-size: 12px; color: var(--text-muted);">
+            <div>Price Freshness: <span id="dq-freshness" style="font-weight: 700; color: var(--text-main);">98%</span>
+            </div>
+            <div>History Depth: <span id="dq-depth" style="font-weight: 700; color: var(--text-main);">90d</span></div>
+            <div>Store Coverage: <span id="dq-coverage" style="font-weight: 700; color: var(--text-main);">100%</span>
+            </div>
+            <div>Specification Match: <span id="dq-identity"
+                style="font-weight: 700; color: var(--text-main);">Verified</span></div>
+          </div>
+        </div>
+
+        <!-- Statistical Price Forecast (Phase 10) -->
+        <div id="history-forecast-container"
+          style="background: var(--bg-surface); border-radius: 8px; padding: 12px 14px; border: 1px solid var(--border-light); font-size: 12px;">
+          <div style="font-weight: 700; color: var(--text-main); margin-bottom: 6px;">Statistical Price Projection
+            (Linear Model)</div>
+          <div id="history-forecast-text" style="color: var(--text-muted); line-height: 1.4;">Calculating statistical
+            ranges...</div>
+          <div style="font-size: 11px; color: var(--text-dim); margin-top: 6px; font-style: italic;">Note: This is a
+            statistical observation model, not guaranteed future pricing.</div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+
+  <!-- Global Footer -->
+  <footer class="footer-wrap">
+    <div class="container">
+      <div class="footer-grid">
+        <div>
+          <div class="brand-wrap" style="margin-bottom: 12px;">
+            <div class="brand-icon">🛍️</div>
+            <div class="brand-text">
+              <span class="brand-title">DealFinder</span>
+              <span class="brand-subtitle">Smarter Shopping. Better Deals.</span>
+            </div>
+          </div>
+          <p style="font-size: 13px; color: var(--text-muted); line-height: 1.6; max-width: 360px;">
+            Autonomous e-commerce price intelligence cross-checking top online retailers against 90-day empirical price
+            distributions.
+          </p>
+        </div>
+
+        <div>
+          <h4 class="footer-col-title">Popular Categories</h4>
+          <ul class="footer-links">
+            <li><a href="#/category/smartphones" class="footer-link">Smartphones</a></li>
+            <li><a href="#/category/laptops" class="footer-link">Laptops & PC</a></li>
+            <li><a href="#/category/audio" class="footer-link">Audio & Headphones</a></li>
+            <li><a href="#/category/tvs" class="footer-link">Displays & 4K TVs</a></li>
+          </ul>
+        </div>
+
+        <div>
+          <h4 class="footer-col-title">Deal Tools</h4>
+          <ul class="footer-links">
+            <li><a href="#dashboard" class="footer-link">Real Discount Detector</a></li>
+            <li><a href="#/compare" class="footer-link">Product Face-Off</a></li>
+            <li><a href="javascript:void(0)" onclick="openWatchlistModal()" class="footer-link">Price Drop Alerts</a>
+            </li>
+            <li><a href="#section-deal-radar" class="footer-link">Deal Radar Feed</a></li>
+          </ul>
+        </div>
+
+        <div>
+          <h4 class="footer-col-title">Trust & Transparency</h4>
+          <p style="font-size: 12px; color: var(--text-muted); line-height: 1.5;">
+            <strong>Affiliate Neutrality Invariant:</strong> Rankings and Deal Scores are mathematically computed from
+            statistical price history, never influenced by affiliate commissions or merchant sponsorships.
+          </p>
+        </div>
+      </div>
+
+      <div class="footer-bottom">
+        <span>© 2026 DealFinder Technologies. All rights reserved.</span>
+        <span>Empirical Shopping Intelligence • India</span>
+      </div>
+    </div>
+  </footer>
+
+  <!-- ====================================================================
+       PERSISTENT COMPARE BOTTOM BAR
+       ==================================================================== -->
+  <div id="compare-bottom-bar" class="compare-bottom-dock" style="display: none;">
+    <div class="container compare-dock-inner">
+      <div class="compare-dock-left">
+        <div class="compare-dock-heading">
+          <span class="compare-dock-icon">⚖️</span>
+          <div>
+            <strong id="compare-dock-title">Compare Products</strong>
+            <span id="compare-dock-count" class="compare-dock-badge">0 selected</span>
+          </div>
+        </div>
+        <p id="compare-dock-hint" class="compare-dock-hint">Select at least 2 products to compare (up to 4)</p>
+      </div>
+
+      <div id="compare-dock-chips" class="compare-dock-chips">
+        <!-- Injected dynamically via renderBottomCompareBar in app.js -->
+      </div>
+
+      <div class="compare-dock-actions">
+        <button id="btn-compare-now" onclick="navigateToCompareView()" class="btn-primary-nav" disabled>
+          Compare Now →
+        </button>
+        <button onclick="clearCompareSelection()" class="btn-ghost-nav" style="padding: 6px 12px; font-size: 12px;"
+          title="Clear all selected items">
+          Clear
+        </button>
+      </div>
+    </div>
+  </div>
+
+</body>
+
 </html>
