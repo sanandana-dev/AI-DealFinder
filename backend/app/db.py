@@ -4977,6 +4977,41 @@ def get_latest_price_observations(product_id: str, limit: int = 10) -> List[dict
         conn.close()
 
 
+def get_batch_price_observations(product_ids: List[str], limit_per_product: int = 10) -> Dict[str, List[dict]]:
+    """Retrieve latest Trust Ledger price observations for multiple products in a single fast query."""
+    if not product_ids:
+        return {}
+    clean_pids = [str(pid) for pid in product_ids if pid]
+    if not clean_pids:
+        return {}
+    conn = get_conn()
+    try:
+        placeholders = ",".join("?" for _ in clean_pids)
+        rows = conn.execute(
+            f"""
+            SELECT * FROM price_observations
+            WHERE product_id IN ({placeholders})
+            ORDER BY observed_at DESC
+            """,
+            clean_pids,
+        ).fetchall()
+        result: Dict[str, List[dict]] = {}
+        for r in rows:
+            d = dict(r)
+            pid = str(d["product_id"])
+            if pid not in result:
+                result[pid] = []
+            if len(result[pid]) < limit_per_product:
+                result[pid].append(d)
+        return result
+    except Exception as e:
+        logger.warning("Error fetching batch price observations: %s", e)
+        return {}
+    finally:
+        conn.close()
+
+
+
 def set_retailer_circuit_state(
     retailer_name: str,
     state: str = "CLOSED",

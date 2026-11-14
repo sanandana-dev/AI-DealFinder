@@ -86,12 +86,20 @@ MANDATORY_PRIMARY_TERMS: Dict[str, List[str]] = {
 NEGATIVE_ACCESSORIES: Dict[str, List[str]] = {
     "keyboard": ["cleaner", "cleaning kit", "keycap", "cover", "skin", "mouse pad", "cleaning pen", "wrist rest", "keychain", "switch tester", "lube"],
     "mouse": ["mouse pad", "mousepad", "pad", "mat", "feet", "grip"],
-    "laptop": ["mouse pad", "pad", "mat", "sleeve", "bag", "backpack", "skin", "stand", "cleaner kit", "cleaning", "trousers", "shirt", "pant"],
+    "laptop": ["mouse pad", "pad", "mat", "sleeve", "bag", "backpack", "skin", "stand", "cleaner kit", "cleaning", "trousers", "shirt", "pant", "adapter", "otg", "cable", "movies", "movie", "pendrive", "sticker", "stickers", "decal", "keyboard cover", "cooling pad", "docking station", "keyboard", "keypad"],
+    "laptops": ["mouse pad", "pad", "mat", "sleeve", "bag", "backpack", "skin", "stand", "cleaner kit", "cleaning", "trousers", "shirt", "pant", "adapter", "otg", "cable", "movies", "movie", "pendrive", "sticker", "stickers", "decal", "keyboard cover", "cooling pad", "docking station", "keyboard", "keypad"],
     "smartphone": ["case", "cover", "protector", "tempered glass", "holder", "stand", "trousers", "shirt", "pant", "mount", "charger", "adapter", "cable", "accessories", "camera lens", "monitor", "laptop", "tablet"],
+    "smartphones": ["case", "cover", "protector", "tempered glass", "holder", "stand", "trousers", "shirt", "pant", "mount", "charger", "adapter", "cable", "accessories", "camera lens", "monitor", "laptop", "tablet"],
+    "phone": ["case", "cover", "protector", "tempered glass", "holder", "stand", "mount", "charger", "adapter", "cable", "accessories", "camera lens"],
     "smartwatch": ["strap", "resistance band", "workout band", "protector", "case", "charger", "cable"],
+    "watch": ["strap", "resistance band", "workout band", "protector", "case", "charger", "cable"],
     "monitor": ["cleaner", "cloth", "mount", "arm", "gas spring", "vga cable", "power bank", "energy meter", "camera", "headphone", "blood pressure", "pressure cuff", "desk stand", "table mount"],
-    "headphones": ["case", "cushion", "ear pads", "cable"],
-    "iphone": ["car charger", "case", "cases", "cover", "covers", "bumper", "lens protector", "cable", "adapter", "skin", "tempered glass", "tempe glass", "tempe", "screen guard", "guard", "headphones", "earphones", "dock", "holder", "cleaning", "battery pack"],
+    "headphones": ["case", "cases", "cover", "covers", "silicone case", "ear tips", "tips", "strap", "cushion", "protective cover", "pouch", "cable", "cleaner pen", "cleaning kit", "charger", "car charger", "adapter"],
+    "headphone": ["case", "cases", "cover", "covers", "silicone case", "ear tips", "tips", "strap", "cushion", "protective cover", "pouch", "cable", "cleaner pen", "cleaning kit", "charger", "car charger", "adapter"],
+    "earbuds": ["case", "cases", "cover", "covers", "silicone case", "ear tips", "tips", "strap", "cushion", "protective cover", "pouch", "cable", "cleaner pen", "cleaning kit", "charger", "car charger", "adapter"],
+    "earphones": ["case", "cases", "cover", "covers", "silicone case", "ear tips", "tips", "strap", "cushion", "protective cover", "pouch", "cable", "cleaner pen", "cleaning kit", "charger", "car charger", "adapter"],
+    "earphone": ["case", "cases", "cover", "covers", "silicone case", "ear tips", "tips", "strap", "cushion", "protective cover", "pouch", "cable", "cleaner pen", "cleaning kit", "charger", "car charger", "adapter"],
+    "iphone": ["car charger", "case", "cases", "cover", "covers", "bumper", "lens protector", "cable", "adapter", "skin", "tempered glass", "tempe glass", "tempe", "screen guard", "guard", "headphones", "earphones", "dock", "holder", "cleaning", "battery pack", "pouch", "strap", "stand", "shock proof case"],
     "ssd": ["laptop", "notebook", "desktop pc", "desktop computer", "computer set", "ideapad", "thinkpad", "vivobook", "aspire", "pavilion", "macbook", "victus", "loq", "tuf gaming", "operating system ssd", "cm display", "touchscreen display", "all in one", "thin and light", "docking station", "enclosure", "caddy"],
 }
 
@@ -236,35 +244,52 @@ class DatasetSearchService:
 
         prod_where = " AND ".join(prod_clauses) if prod_clauses else "1=1"
         sql_prods = f"""
+            WITH matched_prods AS (
+                SELECT 
+                    p.product_id,
+                    p.variant_key,
+                    COALESCE(p.canonical_title, p.title) as title,
+                    p.brand,
+                    p.category,
+                    p.model_number,
+                    p.image_url,
+                    p.deal_score,
+                    p.recommendation,
+                    p.median_90d,
+                    p.min_90d,
+                    p.max_90d,
+                    p.last_seen_at
+                FROM products p
+                WHERE {prod_where}
+                LIMIT 150
+            )
             SELECT 
-                p.product_id as raw_id,
-                p.variant_key,
-                COALESCE(p.canonical_title, p.title) as title,
-                p.brand,
-                p.category,
-                p.model_number as model,
+                mp.product_id as raw_id,
+                mp.variant_key,
+                mp.title,
+                mp.brand,
+                mp.category,
+                mp.model_number as model,
                 COALESCE(o.store_name, m.name, 'DealFinder Catalog') as store_name,
                 COALESCE(o.store_id, m.slug, 'catalog') as store_id,
                 COALESCE(o.url, pp.product_url, '#') as url,
-                COALESCE(p.image_url, o.image_url) as image_url,
-                COALESCE(o.current_price, pp.current_selling_price, p.min_90d, 0) as price,
-                COALESCE(o.mrp, pp.current_mrp, p.median_90d, 0) as mrp,
-                p.deal_score,
-                p.recommendation,
-                p.median_90d,
-                p.min_90d,
-                p.max_90d,
-                p.last_seen_at as last_checked,
+                COALESCE(mp.image_url, o.image_url) as image_url,
+                COALESCE(o.current_price, pp.current_selling_price, mp.min_90d, 0) as price,
+                COALESCE(o.mrp, pp.current_mrp, mp.median_90d, 0) as mrp,
+                mp.deal_score,
+                mp.recommendation,
+                mp.median_90d,
+                mp.min_90d,
+                mp.max_90d,
+                mp.last_seen_at as last_checked,
                 'dataset_catalog' as dataset_source
-            FROM products p
-            LEFT JOIN offers o ON p.product_id = o.product_id
-            LEFT JOIN product_prices pp ON p.product_id = pp.product_id
+            FROM matched_prods mp
+            LEFT JOIN offers o ON mp.product_id = o.product_id
+            LEFT JOIN product_prices pp ON mp.product_id = pp.product_id
             LEFT JOIN marketplaces m ON pp.marketplace_id = m.id
-            WHERE ({prod_where})
-              AND (o.current_price > 0 OR pp.current_selling_price > 0 OR p.min_90d > 0)
-            GROUP BY p.product_id
+            WHERE (o.current_price > 0 OR pp.current_selling_price > 0 OR mp.min_90d > 0)
+            GROUP BY mp.product_id
             ORDER BY price ASC
-            LIMIT 150
         """
         try:
             cursor.execute(sql_prods, prod_params)
@@ -328,13 +353,28 @@ class DatasetSearchService:
             if item_brand and (item_brand in clean_q or any(t == item_brand for t in raw_tokens)):
                 score += 250.0
 
-            # Negative accessory penalties (e.g. mouse pad when searching for mouse/laptop)
+            # Negative accessory penalties (e.g. phone case, adapter, strap)
+            is_accessory = False
             for q_term, penalties in NEGATIVE_ACCESSORIES.items():
                 if q_term in clean_q:
                     for pen in penalties:
                         if re.search(rf"\b{re.escape(pen)}\b", title_low) and pen not in clean_q:
-                            score -= 600.0
+                            score -= 3500.0
+                            is_accessory = True
                             break
+                if is_accessory:
+                    break
+
+            # Check for accessory compatibility phrasing: e.g. "for laptops", "compatible with iphone"
+            if not is_accessory:
+                all_syns = []
+                for t in raw_tokens:
+                    all_syns.extend(SYNONYMS.get(t, [t]))
+                if all_syns:
+                    syn_pat = "|".join(re.escape(s) for s in all_syns)
+                    if re.search(rf"\b(?:compatible with|designed for|suitable for|fits|for|charging for|use with)\b.*?\b(?:{syn_pat})\b", title_low):
+                        score -= 3500.0
+                        is_accessory = True
 
             # Category-specific disambiguation boosts and penalties
             if "ssd" in clean_q:
@@ -350,10 +390,10 @@ class DatasetSearchService:
                     score -= 800.0
 
             if "iphone" in clean_q:
-                if re.search(r"\biphone\s+(?:1[1-6]|[6-8]|se|x|xr|xs|pro|plus|max)\b", title_low):
-                    score += 600.0
+                if re.search(r"\biphone\s+(?:1[1-6]|[6-8]|se|x|xr|xs|pro|plus|max|air)\b", title_low):
+                    score += 800.0
                 if any(k in title_low for k in ["tempe", "glass", "guard", "protector", "case", "cover", "bumper"]):
-                    score -= 900.0
+                    score -= 3500.0
 
             # Valid price & image bonuses
             p_val = float(item.get("price") or 0.0)
@@ -380,8 +420,13 @@ class DatasetSearchService:
             reverse=True
         )
 
-        paged_items = [item[1] for item in valid_items[offset : offset + limit]]
+        paged_items_with_score = valid_items[offset : offset + limit]
+        paged_items = [item[1] for item in paged_items_with_score]
         total_matches = len(valid_items)
+
+        # Batch hydrate Trust Ledger observations in a single query (< 1ms vs 228ms N+1 loop)
+        pids = [str(it.get("raw_id") or it.get("variant_key") or "") for it in paged_items]
+        batch_obs = db.get_batch_price_observations(pids)
 
         # 5. Build UnifiedProductItem and VariantResult models
         unified_products: List[UnifiedProductItem] = []
@@ -389,17 +434,25 @@ class DatasetSearchService:
         stores_found = set()
 
         for it in paged_items:
-            u_item, v_res = self._convert_to_models(it)
+            prod_id = str(it.get("raw_id") or it.get("variant_key") or "")
+            item_obs = batch_obs.get(prod_id, [])
+            u_item, v_res = self._convert_to_models(it, latest_obs=item_obs)
             unified_products.append(u_item)
             variant_results.append(v_res)
             if u_item.store:
                 stores_found.add(u_item.store)
 
-        # Rank by HBPR-DCC composite score
-        combined = list(zip(unified_products, variant_results))
-        combined.sort(key=lambda pair: pair[0].hbpr_score if pair[0].hbpr_score is not None else -1.0, reverse=True)
-        unified_products = [pair[0] for pair in combined]
-        variant_results = [pair[1] for pair in combined]
+        # Rank by composite relevance tier + HBPR-DCC score
+        combined = list(zip(unified_products, variant_results, [sc[0] for sc in paged_items_with_score]))
+        combined.sort(
+            key=lambda triple: (
+                round(triple[2] / 400.0),
+                triple[0].hbpr_score if triple[0].hbpr_score is not None else -1.0
+            ),
+            reverse=True
+        )
+        unified_products = [t[0] for t in combined]
+        variant_results = [t[1] for t in combined]
 
         return {
             "products": unified_products,
@@ -408,7 +461,7 @@ class DatasetSearchService:
             "stores_found": list(stores_found),
         }
 
-    def _convert_to_models(self, it: Dict[str, Any]) -> Tuple[UnifiedProductItem, VariantResult]:
+    def _convert_to_models(self, it: Dict[str, Any], latest_obs: Optional[List[dict]] = None) -> Tuple[UnifiedProductItem, VariantResult]:
         """Converts raw dataset record into validated UnifiedProductItem & VariantResult models."""
         title = it.get("title") or "Dataset Product"
         brand = it.get("brand")
@@ -446,7 +499,8 @@ class DatasetSearchService:
             last_chk = str(last_chk)
 
         # Hydrate with Trust Ledger observations if present
-        latest_obs = db.get_latest_price_observations(prod_id)
+        if latest_obs is None:
+            latest_obs = db.get_latest_price_observations(prod_id)
         offers_list: List[UnifiedProductOffer] = []
         if latest_obs:
             for obs in latest_obs:

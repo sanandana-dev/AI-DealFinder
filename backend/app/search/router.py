@@ -168,10 +168,6 @@ class SearchRouter:
                 pass
             return None
 
-        # 5. Filter Store Adapters based on Category Strategy
-        all_adapters = self.adapters if self.adapters is not None else real_adapters()
-        targeted_adapters = strategy.filter_adapters(all_adapters)
-
         # Clean search terms for scrapers (singular for tech categories, e.g. "laptop" or "mobile phone")
         if primary_cat in ("mobiles", "smartphones", "laptops", "tablets", "smartwatches", "audio") and pq.generated_store_queries:
             clean_search_query = pq.generated_store_queries[0]
@@ -180,11 +176,11 @@ class SearchRouter:
 
         logger.info(
             f"[SearchRouter] Routing '{query}' (clean='{clean_search_query}') -> Intent={intent.intent_type.value}, "
-            f"Category={primary_cat}/{sub_cat}, Stores={[a.store_id for a in targeted_adapters]}"
+            f"Category={primary_cat}/{sub_cat}"
         )
 
         # 6. Execute Scrapers through Single-Flight Deduplicator
-        coalesce_key = f"{cache_key}:{':'.join(sorted(a.store_id for a in targeted_adapters))}"
+        coalesce_key = f"{cache_key}:{primary_cat}"
 
         async def _execute_search_job() -> SearchResponse:
             from .. import db as db_module
@@ -203,6 +199,7 @@ class SearchRouter:
                 limit=35,
             )
             dataset_results: List[VariantResult] = ds_data.get("results", [])
+            dataset_products: List[UnifiedProductItem] = ds_data.get("products", [])
 
             # Step 3 Decoupling: Local catalog search executes first and NEVER blocks on live scrapers
             if dataset_results:
@@ -214,7 +211,7 @@ class SearchRouter:
                     status="success",
                     search_time_ms=0,
                     stores_compared=max(1, len({o.offer.store_id for r in dataset_results for o in r.all_offers if o.offer})),
-                    products=[],
+                    products=list(dataset_products),
                     total_matches=len(dataset_results),
                     results=list(dataset_results),
                     sources_checked=1,
@@ -226,6 +223,8 @@ class SearchRouter:
                 )
             else:
                 # Fallback to live adapters only when local dataset catalog has 0 matches
+                all_adapters = self.adapters if self.adapters is not None else real_adapters()
+                targeted_adapters = strategy.filter_adapters(all_adapters)
                 from ..services.circuit_breaker_manager import circuit_breaker_manager
                 healthy_adapters = [a for a in targeted_adapters if circuit_breaker_manager.can_execute(a.store_id)]
                 live_resp: Optional[SearchResponse] = None
@@ -267,7 +266,14 @@ class SearchRouter:
             # Strategy-specific result ranking
             resp.results = strategy.rank_results(resp.results, intent)
             resp.total_matches = len(resp.results)
-            resp.products = _build_unified_products(resp.results)
+            if resp.products:
+                prod_map = {p.variant_key: p for p in resp.products}
+                resp.products = [prod_map[r.variant_key] for r in resp.results if r.variant_key in prod_map]
+                missing = [r for r in resp.results if r.variant_key not in prod_map]
+                if missing:
+                    resp.products.extend(_build_unified_products(missing))
+            else:
+                resp.products = _build_unified_products(resp.results)
 
             # Store in both in-memory LRU cache and persistent DB cache
             await self.cache.set(cache_key, resp, ttl_seconds=900)
@@ -296,7 +302,7 @@ class SearchRouter:
                 products=[],
                 total_matches=0,
                 results=[],
-                sources_checked=len(targeted_adapters),
+                sources_checked=1,
                 sources_successful=0,
                 parsed_intent=pq,
                 warnings=["Search timed out waiting for stores to respond."],
@@ -370,10 +376,15 @@ class SearchRouter:
         # For EXACT_PRODUCT intent with exact SKU or URL, top result is isolated
         top_res = results[0] if results else None
 
-        # Build unified products if needed
-        products = _build_unified_products(results) if results else []
-        filtered_keys = {r.variant_key for r in results}
-        products = [p for p in products if p.variant_key in filtered_keys]
+        # Build unified products efficiently (reuse existing if present)
+        if response.products:
+            prod_map = {p.variant_key: p for p in response.products}
+            products = [prod_map[r.variant_key] for r in results if r.variant_key in prod_map]
+            missing_results = [r for r in results if r.variant_key not in prod_map]
+            if missing_results:
+                products.extend(_build_unified_products(missing_results))
+        else:
+            products = _build_unified_products(results) if results else []
 
         best_price = min((p.price for p in products), default=None)
         stores_compared = len({so.store_id for p in products for so in p.all_store_offers}) if products else 0

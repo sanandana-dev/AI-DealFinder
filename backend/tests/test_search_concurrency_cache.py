@@ -28,6 +28,33 @@ from app.models import SearchResponse, VariantResult, ScoredOffer, NormalizedOff
 client = TestClient(app)
 
 
+@pytest.fixture(autouse=True)
+def seed_catalog_earbuds():
+    """Ensure catalog has test earbuds so local catalog search succeeds in isolated_db."""
+    from app import db
+    conn = db.get_conn()
+    try:
+        conn.execute(
+            """
+            INSERT OR REPLACE INTO deals (
+                id, variant_key, product_title, brand, category, store_name, store_id,
+                url, image_url, current_price, mrp, deal_score, confidence, availability,
+                source, first_seen_at, last_seen_at, recommendation,
+                median_90d, min_90d, max_90d, displayed_discount_pct, verified_discount_pct
+            ) VALUES (
+                1, 'vk_test_earbuds_1', 'Sony WF-1000XM5 Wireless Noise Cancelling Earbuds',
+                'Sony', 'electronics', 'Amazon.in', 'amazon_in',
+                'https://amazon.in/dp/B0TEST', 'https://example.com/img.jpg', 15990.0, 24990.0,
+                92.0, 0.95, 'in_stock', 'scraped', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP, 'BUY_NOW',
+                19990.0, 15990.0, 24990.0, 36.0, 20.0
+            )
+            """
+        )
+        conn.commit()
+    finally:
+        conn.close()
+
+
 def test_client_ip_extraction():
     """Verify get_client_ip correctly honors proxy and CDN forwarding headers."""
     # 1. CF-Connecting-IP takes highest priority
