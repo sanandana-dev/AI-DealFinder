@@ -198,6 +198,14 @@ export function renderDealCard(deal) {
         ${ratingHtml}
       </div>
 
+      <div class="card-store-line" style="font-size: 12px; color: var(--text-muted); margin: 4px 0 8px 0;">
+        <span>Available at <strong style="color: var(--text-primary); font-weight: 700;">${escapeHTML(store)}</strong> for <strong style="color: #059669; font-weight: 800;">${fmtINR(price)}</strong></span>
+      </div>
+
+      <button type="button" class="btn-card-inspect-stability" data-action="product-click" data-pid="${escapeHTML(prodId)}" style="width: 100%; font-size: 11.5px; font-weight: 700; color: #2563eb; background: #eff6ff; border: 1px solid #bfdbfe; border-radius: 6px; padding: 6px 10px; cursor: pointer; margin-bottom: 10px; display: flex; align-items: center; justify-content: center; gap: 4px;">
+        📊 Audited Price Stability & Details →
+      </button>
+
       <div class="card-verdict-row">
         <span class="score-text">Deal Score: ${scoreText}</span>
         <span class="verdict-pill ${verdictClass}">${verdictLabel}</span>

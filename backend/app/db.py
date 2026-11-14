@@ -1156,7 +1156,9 @@ def _init_db_once() -> None:
 
             cur_offers_img = conn.execute("PRAGMA table_info(offers)")
             existing_offer_img_cols = {row["name"] for row in cur_offers_img.fetchall()}
-            if "image_url" not in existing_offer_img_cols:
+            if "current_price" not in existing_offer_img_cols and len(existing_offer_img_cols) > 0:
+                conn.execute("ALTER TABLE offers ADD COLUMN current_price REAL")
+            if "image_url" not in existing_offer_img_cols and len(existing_offer_img_cols) > 0:
                 conn.execute("ALTER TABLE offers ADD COLUMN image_url TEXT")
             if "product_rating" not in existing_offer_img_cols:
                 conn.execute("ALTER TABLE offers ADD COLUMN product_rating REAL")
@@ -1266,6 +1268,18 @@ def _init_db_once() -> None:
             )
             """)
             conn.execute("CREATE INDEX IF NOT EXISTS idx_retailer_obs_variant ON tracked_retailer_observations(variant_key)")
+
+            conn.execute("""
+            CREATE TABLE IF NOT EXISTS price_trap_feedback (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                product_id TEXT NOT NULL,
+                user_id TEXT DEFAULT 'guest',
+                feedback_type TEXT NOT NULL,
+                comments TEXT,
+                created_at TEXT NOT NULL DEFAULT (CURRENT_TIMESTAMP)
+            )
+            """)
+            conn.execute("CREATE INDEX IF NOT EXISTS idx_trap_feedback_pid ON price_trap_feedback(product_id)")
 
             conn.execute("""
             CREATE TABLE IF NOT EXISTS price_daily (
@@ -5173,5 +5187,71 @@ def get_offer_policies_for_variants(variant_keys: List[str]) -> Dict[str, List[D
                 d = dict(r)
                 res[d["variant_key"]].append(d)
             return res
+        finally:
+            conn.close()
+
+
+def record_trap_feedback(
+    product_id: str,
+    feedback_type: str,
+    user_id: str = "guest",
+    comments: Optional[str] = None,
+) -> Dict[str, Any]:
+    """Records community feedback on a price trap assessment (trap, genuine, not_interested)."""
+    with _lock:
+        conn = get_conn()
+        try:
+            cur = conn.cursor()
+            cur.execute(
+                """
+                INSERT INTO price_trap_feedback (product_id, user_id, feedback_type, comments, created_at)
+                VALUES (?, ?, ?, ?, ?)
+                """,
+                (product_id, user_id or "guest", feedback_type.lower(), comments, datetime.now(timezone.utc).isoformat())
+            )
+            feedback_id = cur.lastrowid
+            conn.commit()
+            return {
+                "id": feedback_id,
+                "product_id": product_id,
+                "user_id": user_id,
+                "feedback_type": feedback_type.lower(),
+                "comments": comments,
+                "recorded": True,
+            }
+        finally:
+            conn.close()
+
+
+def get_trap_feedback_summary(product_id: str) -> Dict[str, Any]:
+    """Retrieves voting summary for a product's price trap detection."""
+    with _lock:
+        conn = get_conn()
+        try:
+            cur = conn.cursor()
+            cur.execute(
+                """
+                SELECT feedback_type, COUNT(*) as cnt
+                FROM price_trap_feedback
+                WHERE product_id = ?
+                GROUP BY feedback_type
+                """,
+                (product_id,)
+            )
+            rows = cur.fetchall()
+            counts = {r["feedback_type"]: r["cnt"] for r in rows}
+            trap_count = counts.get("trap", 0)
+            genuine_count = counts.get("genuine", 0)
+            not_interested_count = counts.get("not_interested", 0)
+            total = trap_count + genuine_count + not_interested_count
+            trap_ratio = round((trap_count / total), 2) if total > 0 else 0.0
+            return {
+                "product_id": product_id,
+                "total_votes": total,
+                "trap_votes": trap_count,
+                "genuine_votes": genuine_count,
+                "not_interested_votes": not_interested_count,
+                "trap_ratio": trap_ratio,
+            }
         finally:
             conn.close()

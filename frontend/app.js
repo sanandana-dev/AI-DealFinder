@@ -3188,7 +3188,7 @@ function generateHistoricalCurvePoints(currentPrice, mrp, lowPrice, medianPrice)
   const pCur = Number(currentPrice) || 1000;
   const pLow = Number(lowPrice) || (pCur * 0.92);
   const pMed = Number(medianPrice) || (mrp ? (Number(mrp) * 0.8) : (pCur * 1.05));
-  const pHigh = Number(mrp) || (pCur * 1.25);
+  const pHigh = Number(mrp) || (pCur * 1.2);
 
   const baselinePrices = [
     pMed, pHigh, pHigh * 0.98, pMed * 1.02, pMed, 
@@ -3587,7 +3587,7 @@ function renderStructuredProductDetailPage(container, deal) {
         const st = res.stats || {};
         const lowVal = st.low_90d || (price * 0.92);
         const medVal = st.median_90d || (mrp ? (mrp + price)/2 : price * 1.05);
-        const highVal = st.high_90d || mrp || (price * 1.25);
+        const highVal = st.high_90d || mrp || (price * 1.2);
 
         const dLow = document.getElementById("pd-stat-low");
         const dMed = document.getElementById("pd-stat-med");

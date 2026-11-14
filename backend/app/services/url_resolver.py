@@ -47,7 +47,7 @@ STORE_DISPLAY_NAMES = {
     "meesho": "Meesho",
 }
 
-_ASIN_RE = re.compile(r"(?:/dp/|/gp/product/|/gp/aw/d/)([A-Z0-9]{10})", re.IGNORECASE)
+_ASIN_RE = re.compile(r"(?:/dp/|/gp/product/|/gp/aw/d/|/product-reviews/|/d/)([A-Z0-9]{10})", re.IGNORECASE)
 _CROMA_PID_RE = re.compile(r"/p/(\d+)", re.IGNORECASE)
 
 
@@ -239,13 +239,40 @@ async def resolve_url(raw_url: str) -> ResolvedUrlResult:
     store_name = STORE_DISPLAY_NAMES.get(store_id, store_id)
 
     if store_id == "amazon_in":
-        # Extract ASIN
+        # Extract ASIN from path, query params, or sponsored redirect parameters
         m = _ASIN_RE.search(path)
         asin = m.group(1).upper() if m else None
+        effective_path = path
+
+        qs = parse_qs(parsed_final.query)
         if not asin:
-            qs = parse_qs(parsed_final.query)
             if "asin" in qs and qs["asin"]:
                 asin = qs["asin"][0].upper()
+            elif "pd_rd_i" in qs and qs["pd_rd_i"]:
+                asin = qs["pd_rd_i"][0].upper()
+
+        # Check sponsored redirect parameters (/gp/slredirect/, /sspa/click, etc.)
+        if not asin:
+            from urllib.parse import unquote
+            for p_name in ("url", "destination", "adUrl", "targetUrl", "redirectUrl"):
+                if p_name in qs and qs[p_name]:
+                    unquoted = unquote(qs[p_name][0])
+                    m_target = _ASIN_RE.search(unquoted)
+                    if m_target:
+                        asin = m_target.group(1).upper()
+                        effective_path = unquoted
+                        break
+                    m_stand = re.search(r"\b([B0-9][A-Z0-9]{9})\b", unquoted)
+                    if m_stand:
+                        asin = m_stand.group(1).upper()
+                        effective_path = unquoted
+                        break
+
+        # Fallback check on full input string
+        if not asin:
+            m_full = _ASIN_RE.search(clean_input)
+            if m_full:
+                asin = m_full.group(1).upper()
 
         if not asin:
             return ResolvedUrlResult(
@@ -255,6 +282,9 @@ async def resolve_url(raw_url: str) -> ResolvedUrlResult:
                 store_id="amazon_in",
                 store_name=store_name,
             )
+
+        if not slug_title and effective_path != path:
+            slug_title = extract_slug_title(effective_path)
 
         canonical = f"https://www.amazon.in/dp/{asin}"
         return ResolvedUrlResult(

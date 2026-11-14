@@ -423,7 +423,11 @@ async def search(
                     })
         if stale_refresh_items:
             from .services.price_refresher import schedule_stale_observations_refresh
-            background_tasks.add_task(schedule_stale_observations_refresh, stale_refresh_items[:10])
+            try:
+                loop = asyncio.get_running_loop()
+                loop.create_task(schedule_stale_observations_refresh(stale_refresh_items[:10]))
+            except RuntimeError:
+                background_tasks.add_task(schedule_stale_observations_refresh, stale_refresh_items[:10])
 
         return response
     except asyncio.CancelledError:

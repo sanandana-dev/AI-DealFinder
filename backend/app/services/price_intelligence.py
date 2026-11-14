@@ -131,6 +131,18 @@ class PriceIntelligenceEngine:
         current_mrp_override: Optional[float] = None,
         category_stats: Optional[Dict[str, Any]] = None,
         cross_marketplace_prices: Optional[List[float]] = None,
+        product_id: Optional[str] = None,
+        product_title: Optional[str] = None,
+        store_name: Optional[str] = None,
+        seller_name: Optional[str] = None,
+        sibling_variants: Optional[List[Dict[str, Any]]] = None,
+        cross_store_offers: Optional[List[Dict[str, Any]]] = None,
+        bank_offers: Optional[List[Dict[str, Any]]] = None,
+        coupons: Optional[List[Dict[str, Any]]] = None,
+        exchange_bonus: float = 0.0,
+        no_cost_emi: bool = False,
+        user_profile: Optional[Dict[str, Any]] = None,
+        days_to_major_sale: int = 45,
     ) -> Dict[str, Any]:
         """
         Evaluate historical observations of a single listing/variant.
@@ -758,6 +770,112 @@ class PriceIntelligenceEngine:
             }
         }
 
+        # =========================================================================
+        # PRO EDITION PIPELINE: Multi-Dimensional Trap Detection & Evidence Card
+        # =========================================================================
+        from .price_trap_detector_pro import (
+            HistoricalPriceAnomalyDetector,
+            SellerBehaviorProfiler,
+            DealStackingAnalyzer,
+            VariantTrapDetector,
+            MarketplaceCrossAuditor,
+            UserCentricIntelligence,
+            DealEvidenceCardBuilder,
+        )
+
+        pro_signals: List[Dict[str, Any]] = []
+
+        # 1. Historical Percentile Anomaly Detection (p10, p25, p50, p75, p90)
+        anomaly_flags, percentiles_90d = HistoricalPriceAnomalyDetector.evaluate(p_now, norm_obs, now_dt)
+        for af in anomaly_flags:
+            if af.get("severity") in ("HIGH", "MEDIUM", "LOW"):
+                trap_flags.append(af)
+            else:
+                pro_signals.append(af)
+
+        # 2. Seller Behavior Profiling & Trust Badge
+        active_seller = seller_name or latest.get("seller_name") or "Retail Seller"
+        seller_flags, seller_profile = SellerBehaviorProfiler.profile(
+            seller_name=active_seller,
+            seller_rating=latest.get("seller_rating"),
+            seller_reviews_count=latest.get("seller_reviews_count"),
+            norm_obs=norm_obs,
+            current_price=p_now,
+            p_baseline=p_baseline,
+        )
+        for sf in seller_flags:
+            if sf.get("severity") in ("HIGH", "MEDIUM", "LOW"):
+                trap_flags.append(sf)
+            else:
+                pro_signals.append(sf)
+
+        # 3. Deal & Coupon Stacking Analysis
+        effective_flags, stacking_breakdown = DealStackingAnalyzer.calculate_effective_price(
+            listed_price=p_now,
+            mrp=m_now,
+            p_baseline=p_baseline,
+            bank_offers=bank_offers,
+            coupons=coupons,
+            exchange_bonus=exchange_bonus,
+            no_cost_emi=no_cost_emi,
+        )
+        for ef in effective_flags:
+            if ef.get("severity") in ("HIGH", "MEDIUM", "LOW"):
+                trap_flags.append(ef)
+            else:
+                pro_signals.append(ef)
+
+        # 4. Variant / Configuration Trap Detection
+        if sibling_variants:
+            v_flags = VariantTrapDetector.audit_variants(product_title or "", p_now, sibling_variants)
+            trap_flags.extend(v_flags)
+
+        # 5. Marketplace Cross-Store Audit
+        active_store = store_name or latest.get("store_name") or "Amazon"
+        cross_offers_list = cross_store_offers or []
+        if not cross_offers_list and cross_marketplace_prices:
+            cross_offers_list = [{"store_name": f"Store {idx+1}", "price": pr} for idx, pr in enumerate(cross_marketplace_prices)]
+        mkt_flags, comparison_rows = MarketplaceCrossAuditor.audit_stores(active_store, p_now, cross_offers_list)
+        for mf in mkt_flags:
+            if mf.get("severity") in ("HIGH", "MEDIUM", "LOW"):
+                trap_flags.append(mf)
+            else:
+                pro_signals.append(mf)
+
+        # 6. User-Centric Intelligence (Fit Score & Wait/Buy Recommendation)
+        personal_fit = UserCentricIntelligence.compute_personal_deal_fit(
+            deal_price=p_now,
+            mrp=m_now,
+            brand=latest.get("brand") or "",
+            category=(category_stats.get("category") if category_stats else None) or "electronics",
+            user_profile=user_profile,
+        )
+        wait_vs_buy = UserCentricIntelligence.predict_wait_vs_buy(
+            current_price=p_now,
+            p_baseline=p_baseline,
+            historical_min=historical_min,
+            trend_direction="down" if p_now < p_baseline else ("up" if p_now > p_baseline else "stable"),
+            days_to_major_sale=days_to_major_sale,
+        )
+
+        # 7. Deal Evidence Card
+        evidence_card = DealEvidenceCardBuilder.build_evidence_card(
+            product_id=product_id or "product",
+            title=product_title or "Tracked Product",
+            current_price=p_now,
+            mrp=m_now,
+            p_baseline=p_baseline,
+            historical_min=historical_min,
+            historical_max=historical_max,
+            percentiles=percentiles_90d,
+            seller_profile=seller_profile,
+            stacking_breakdown=stacking_breakdown,
+            comparison_rows=comparison_rows,
+            personal_fit=personal_fit,
+            wait_vs_buy=wait_vs_buy,
+            trap_flags=trap_flags,
+        )
+
         return {
             "deal_score": deal_score,
             "deal_classification": deal_classification,
@@ -780,6 +898,7 @@ class PriceIntelligenceEngine:
                 "historical_min": historical_min,
                 "historical_max": historical_max,
                 "median_price": p_baseline,
+                "percentiles_90d": percentiles_90d,
                 "advertised_discount_pct": adv_discount_pct,
                 "true_discount_vs_median_pct": true_discount_vs_median,
                 "true_discount_vs_90d_pct": true_discount_vs_90d,
@@ -788,6 +907,13 @@ class PriceIntelligenceEngine:
             "score_breakdown": score_breakdown,
             "buyer_guidance": buyer_guidance,
             "buyer_friendly_summary": guidance_plain,
+            "pro_signals": pro_signals,
+            "seller_profile": seller_profile,
+            "effective_price_breakdown": stacking_breakdown,
+            "cross_marketplace_comparison": comparison_rows,
+            "personal_deal_fit": personal_fit,
+            "wait_vs_buy_recommendation": wait_vs_buy,
+            "deal_evidence_card": evidence_card,
         }
 
     def evaluate_and_persist(

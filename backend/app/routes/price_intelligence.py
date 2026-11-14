@@ -141,6 +141,35 @@ class PriceAnalysisResponse(BaseModel):
     score_breakdown: Optional[ScoreBreakdownModel] = None
     buyer_guidance: Optional[BuyerGuidanceModel] = None
     buyer_friendly_summary: Optional[str] = None
+    pro_signals: Optional[List[Dict[str, Any]]] = Field(default_factory=list)
+    seller_profile: Optional[Dict[str, Any]] = None
+    effective_price_breakdown: Optional[Dict[str, Any]] = None
+    cross_marketplace_comparison: Optional[List[Dict[str, Any]]] = None
+    personal_deal_fit: Optional[Dict[str, Any]] = None
+    wait_vs_buy_recommendation: Optional[Dict[str, Any]] = None
+    deal_evidence_card: Optional[Dict[str, Any]] = None
+
+
+class TrapFeedbackRequest(BaseModel):
+    product_id: str
+    feedback_type: str = Field(..., description="'trap', 'genuine', or 'not_interested'")
+    comments: Optional[str] = None
+    user_id: Optional[str] = "guest"
+
+
+class TrapFeedbackResponse(BaseModel):
+    status: str = "success"
+    message: str
+    feedback: Dict[str, Any]
+
+
+class TrapFeedbackSummaryResponse(BaseModel):
+    product_id: str
+    total_votes: int
+    trap_votes: int
+    genuine_votes: int
+    not_interested_votes: int
+    trap_ratio: float
 
 
 class DiscountAuthenticityResponse(BaseModel):
@@ -382,6 +411,13 @@ def get_price_analysis(product_id: str):
         score_breakdown=bd_model,
         buyer_guidance=bg_model,
         buyer_friendly_summary=evaluated.get("buyer_friendly_summary"),
+        pro_signals=evaluated.get("pro_signals") or [],
+        seller_profile=evaluated.get("seller_profile"),
+        effective_price_breakdown=evaluated.get("effective_price_breakdown"),
+        cross_marketplace_comparison=evaluated.get("cross_marketplace_comparison"),
+        personal_deal_fit=evaluated.get("personal_deal_fit"),
+        wait_vs_buy_recommendation=evaluated.get("wait_vs_buy_recommendation"),
+        deal_evidence_card=evaluated.get("deal_evidence_card"),
     )
 
 
@@ -613,4 +649,35 @@ def get_suspicious_deals(
         }
     finally:
         conn.close()
+
+
+# ---------------------------------------------------------------------------
+# Community Feedback Endpoints for Price Trap Machine Learning Loop
+# ---------------------------------------------------------------------------
+
+@router.post("/trap-feedback", response_model=TrapFeedbackResponse)
+@router.post("/api/v1/trap-feedback", response_model=TrapFeedbackResponse)
+def submit_trap_feedback(payload: TrapFeedbackRequest):
+    """Community feedback loop: records votes on whether a flagged price trap is accurate."""
+    if payload.feedback_type.lower() not in ("trap", "genuine", "not_interested"):
+        raise HTTPException(status_code=400, detail="feedback_type must be 'trap', 'genuine', or 'not_interested'")
+    res = db.record_trap_feedback(
+        product_id=payload.product_id,
+        feedback_type=payload.feedback_type,
+        user_id=payload.user_id or "guest",
+        comments=payload.comments,
+    )
+    return TrapFeedbackResponse(
+        status="success",
+        message="Thank you! Feedback recorded for price trap learning.",
+        feedback=res,
+    )
+
+
+@router.get("/trap-feedback/{product_id}/summary", response_model=TrapFeedbackSummaryResponse)
+@router.get("/api/v1/trap-feedback/{product_id}/summary", response_model=TrapFeedbackSummaryResponse)
+def get_trap_feedback_summary(product_id: str):
+    """Retrieve community accuracy ratio and vote counts for a price trap assessment."""
+    summary = db.get_trap_feedback_summary(product_id)
+    return TrapFeedbackSummaryResponse(**summary)
 

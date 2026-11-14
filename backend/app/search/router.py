@@ -202,7 +202,8 @@ class SearchRouter:
             dataset_products: List[UnifiedProductItem] = ds_data.get("products", [])
 
             # Step 3 Decoupling: Local catalog search executes first and NEVER blocks on live scrapers
-            if dataset_results:
+            # When custom adapters are injected, bypass local dataset to allow direct adapter testing
+            if dataset_results and self.adapters is None:
                 logger.info(
                     f"[SearchRouter] Found {len(dataset_results)} catalog products for '{query}' in local catalog; returning immediately."
                 )
@@ -222,22 +223,96 @@ class SearchRouter:
                     parsed_intent=pq,
                 )
             else:
-                # Fallback to live adapters only when local dataset catalog has 0 matches
+                # Fallback to live adapters when local dataset catalog has 0 matches (or custom adapters injected)
                 all_adapters = self.adapters if self.adapters is not None else real_adapters()
                 targeted_adapters = strategy.filter_adapters(all_adapters)
                 from ..services.circuit_breaker_manager import circuit_breaker_manager
                 healthy_adapters = [a for a in targeted_adapters if circuit_breaker_manager.can_execute(a.store_id)]
                 live_resp: Optional[SearchResponse] = None
                 if healthy_adapters:
-                    try:
-                        live_resp = await asyncio.wait_for(
-                            run_search(clean_search_query or query, healthy_adapters, use_cache=False, intent=pq),
-                            timeout=3.0,
-                        )
-                    except Exception as e:
-                        logger.warning(f"[SearchRouter] Live retailer scrapers encountered exception: {e}")
+                    if strategy.has_staged_search():
+                        t1_adapters = strategy.get_tier_adapters(healthy_adapters, 1)
+                        t2_adapters = strategy.get_tier_adapters(healthy_adapters, 2)
+                        t1_resp = None
+                        if t1_adapters:
+                            try:
+                                t1_resp = await asyncio.wait_for(
+                                    run_search(clean_search_query or query, t1_adapters, use_cache=False, intent=pq),
+                                    timeout=3.0,
+                                )
+                            except Exception as e:
+                                logger.warning(f"[SearchRouter] Tier 1 scrapers exception: {e}")
 
-                if live_resp is not None:
+                        t1_results = t1_resp.results if t1_resp else []
+                        if t1_resp and strategy.is_tier_1_sufficient(t1_results, pq):
+                            live_resp = t1_resp
+                        else:
+                            if t2_adapters:
+                                try:
+                                    t2_resp = await asyncio.wait_for(
+                                        run_search(clean_search_query or query, t2_adapters, use_cache=False, intent=pq),
+                                        timeout=3.0,
+                                    )
+                                    if t1_resp:
+                                        existing_vkeys = {r.variant_key for r in t1_resp.results}
+                                        for r in t2_resp.results:
+                                            if r.variant_key not in existing_vkeys:
+                                                t1_resp.results.append(r)
+                                                existing_vkeys.add(r.variant_key)
+                                            else:
+                                                for vr in t1_resp.results:
+                                                    if vr.variant_key == r.variant_key:
+                                                        vr.all_offers.extend(r.all_offers)
+                                                        if r.best_offer and (not vr.best_offer or r.best_offer.offer.final_price < vr.best_offer.offer.final_price):
+                                                            vr.best_offer = r.best_offer
+                                                        break
+                                        prod_vkeys = {p.variant_key for p in t1_resp.products}
+                                        for p in t2_resp.products:
+                                            if p.variant_key not in prod_vkeys:
+                                                t1_resp.products.append(p)
+                                                prod_vkeys.add(p.variant_key)
+                                        t1_resp.source_results.extend(t2_resp.source_results)
+                                        t1_resp.source_errors.extend(t2_resp.source_errors)
+                                        t1_resp.stores_compared += t2_resp.stores_compared
+                                        t1_resp.sources_checked += t2_resp.sources_checked
+                                        t1_resp.sources_successful += t2_resp.sources_successful
+                                        live_resp = t1_resp
+                                    else:
+                                        live_resp = t2_resp
+                                except Exception as e:
+                                    logger.warning(f"[SearchRouter] Tier 2 scrapers exception: {e}")
+                                    live_resp = t1_resp
+                            else:
+                                live_resp = t1_resp
+                    else:
+                        try:
+                            live_resp = await asyncio.wait_for(
+                                run_search(clean_search_query or query, healthy_adapters, use_cache=False, intent=pq),
+                                timeout=3.0,
+                            )
+                        except Exception as e:
+                            logger.warning(f"[SearchRouter] Live retailer scrapers encountered exception: {e}")
+
+                if live_resp is not None and live_resp.results:
+                    resp = live_resp
+                elif dataset_results:
+                    # Scrapers failed, timed out, or rate limited — fall back seamlessly to local dataset catalog
+                    resp = SearchResponse(
+                        query=query,
+                        status="partial" if live_resp and (live_resp.source_errors or live_resp.source_results) else "success",
+                        search_time_ms=live_resp.search_time_ms if live_resp else 0,
+                        stores_compared=max(1, len({o.offer.store_id for r in dataset_results for o in r.all_offers if o.offer})),
+                        products=list(dataset_products),
+                        total_matches=len(dataset_results),
+                        results=list(dataset_results),
+                        sources_checked=live_resp.sources_checked if live_resp else len(targeted_adapters),
+                        sources_successful=live_resp.sources_successful if live_resp else 0,
+                        source_errors=live_resp.source_errors if live_resp else [],
+                        source_results=live_resp.source_results if live_resp else [],
+                        warnings=list(set((live_resp.warnings if live_resp else []) + ["Retailers temporarily busy/rate-limited — displaying verified deals from catalog."])),
+                        parsed_intent=pq,
+                    )
+                elif live_resp is not None:
                     resp = live_resp
                 else:
                     resp = SearchResponse(

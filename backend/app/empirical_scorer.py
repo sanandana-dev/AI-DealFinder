@@ -453,6 +453,7 @@ def evaluate_empirical_deal_score(
     if is_insufficient:
         summary_rationale = (
             f"Building History: Insufficient longitudinal data (< 5 observations or < 14 days). "
+            f"Not enough reliable historical observations are available to make a recommendation. "
             f"Live verification in progress. ({observation_days} of {MIN_OBSERVATION_DAYS} required observation days across {total_stores_count} store(s))."
         )
     else:
