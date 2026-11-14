@@ -365,13 +365,14 @@ async def search(
     brand: Optional[str] = None,
     min_deal_score: Optional[float] = None,
     sort_by: str = Query("deal_score_desc", pattern="^(deal_score_desc|price_asc|freshness_desc)$"),
+    use_cache: bool = Query(True, description="Whether to use cached search results"),
 ):
     check_search_rate_limit(request)
     try:
         is_custom_fallback = run_search_with_fallback is not _orchestrator_search_fallback
 
         if is_custom_fallback:
-            response = await run_search_with_fallback(q, use_cache=True)
+            response = await run_search_with_fallback(q, use_cache=use_cache)
             results = response.results
             if min_price is not None:
                 results = [r for r in results if r.best_offer.offer.final_price >= min_price]
@@ -405,7 +406,7 @@ async def search(
                 brand=brand,
                 min_deal_score=min_deal_score,
                 sort_by=sort_by,
-                use_cache=True,
+                use_cache=use_cache,
             )
 
         for r in response.results:

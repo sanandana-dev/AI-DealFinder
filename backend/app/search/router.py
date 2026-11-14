@@ -116,7 +116,7 @@ class SearchRouter:
 
         # 4. Check Cache with canonical intent key for equivalent searches
         cache_key = pq.canonical_cache_key()
-        if use_cache:
+        if use_cache and self.adapters is None:
             # Step 4a: Fast In-Memory LRU Cache check (< 1ms hit)
             mem_cached = await self.cache.get(cache_key)
             if mem_cached and getattr(mem_cached, "results", None) and mem_cached.status != "all_failed":
