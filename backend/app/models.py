@@ -574,7 +574,7 @@ class DealRecord(BaseModel):
 class SchedulerStatus(BaseModel):
     # Live runtime state (Task 8)
     scheduler_running: bool = False
-    interval_seconds: int = 600
+    interval_seconds: int = 3600
     last_started_at: Optional[str] = None
     last_completed_at: Optional[str] = None
     last_success: Optional[bool] = None
@@ -583,7 +583,7 @@ class SchedulerStatus(BaseModel):
 
     # Backwards-compatible fields
     enabled: bool = False
-    interval_minutes: int = 30
+    interval_minutes: int = 60
     last_run: Optional[str] = None
     next_run: Optional[str] = None
     last_run_status: str = "never_run"  # "success" | "partial" | "failed" | "never_run"
@@ -601,7 +601,7 @@ class SchedulerStatus(BaseModel):
     prices_updated: int = 0
     new_deals: int = 0
     failures: int = 0
-    pro_interval_minutes: int = 30
+    pro_interval_minutes: int = 60
     free_interval_hours: int = 24
 
     # Dedicated-worker heartbeat observability

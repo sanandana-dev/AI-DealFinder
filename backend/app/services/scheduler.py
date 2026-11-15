@@ -493,9 +493,9 @@ async def deal_scan_job(bot: Optional[Bot] = None, plan_tier: str = "pro") -> Sc
         return get_scheduler_status()
 
     worker_id = f"pid-{os.getpid()}"
-    lease_secs = 1800 if plan_tier == "pro" else 7200
-    if not db.acquire_scheduler_lock(f"deal_sweep_{plan_tier}", worker_id, lease_seconds=lease_secs):
-        logger.warning("[SCAN] Another worker holds the deal_sweep_%s lock — skipping sweep in worker %s.", plan_tier, worker_id)
+    lease_name = "deal_scan"
+    if not db.try_acquire_lease(lease_name, worker_id, ttl_seconds=1800):
+        logger.warning("[SCAN] Another worker holds %s lease — skipping this cycle in worker %s.", lease_name, worker_id)
         return get_scheduler_status()
 
     async with _scan_lock:
@@ -599,8 +599,17 @@ async def deal_scan_job(bot: Optional[Bot] = None, plan_tier: str = "pro") -> Sc
                 qualified_deals = len(to_send)
 
                 telegram_sent = 0
-                if to_send and bot:
-                    telegram_sent = await _broadcast(bot, to_send)
+                if to_send:
+                    if bot:
+                        telegram_sent = await _broadcast(bot, to_send)
+                    elif settings.telegram_bot_token and TELEGRAM_AVAILABLE and Bot:
+                        try:
+                            async with Bot(token=settings.telegram_bot_token) as standalone_bot:
+                                telegram_sent = await _broadcast(standalone_bot, to_send)
+                        except Exception as e:
+                            logger.info("Telegram standalone broadcast skipped: %s", e)
+                    else:
+                        logger.info("No telegram bot configured; skipping broadcast silently.")
 
                 if failed == 0:
                     run_status = "success"
@@ -656,17 +665,33 @@ async def deal_scan_job(bot: Optional[Bot] = None, plan_tier: str = "pro") -> Sc
                 return get_scheduler_status()
             except Exception as exc:
                 _scan_state = "FAILED"
-                _last_completed_at = datetime.now(timezone.utc).isoformat()
+                now = datetime.now(timezone.utc)
+                _last_completed_at = now.isoformat()
                 _last_success = False
                 _last_error = str(exc)
+                interval_minutes = settings.deal_scan_interval_minutes
+                next_time = now + timedelta(minutes=interval_minutes)
                 try:
-                    db.mark_worker_scan_complete(_last_completed_at, "failed", None)
+                    db.record_scheduler_run(
+                        status="failed",
+                        next_run=next_time.isoformat(),
+                        plan_tier=plan_tier,
+                        failures=1,
+                    )
+                except Exception:
+                    pass
+                try:
+                    db.mark_worker_scan_complete(_last_completed_at, "failed", next_time.isoformat())
                 except Exception:
                     logger.debug("failed to mark worker scan failed", exc_info=True)
                 logger.exception("[DEALFINDER SCHEDULER] %s Sweep failed: %s", plan_tier.upper(), exc)
                 return get_scheduler_status()
             finally:
-                db.release_scheduler_lock(f"deal_sweep_{plan_tier}", worker_id)
+                db.release_lease(lease_name, worker_id)
+                try:
+                    db.release_scheduler_lock(f"deal_sweep_{plan_tier}", worker_id)
+                except Exception:
+                    pass
 
 
 # Alias for backwards compatibility

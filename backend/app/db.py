@@ -194,6 +194,12 @@ CREATE TABLE IF NOT EXISTS scheduler_worker_state (
     updated_at TEXT
 );
 
+CREATE TABLE IF NOT EXISTS scheduler_lease (
+    name TEXT PRIMARY KEY,
+    holder TEXT NOT NULL,
+    expires_at TEXT NOT NULL
+);
+
 -- Persistent product catalog (survives restarts, not just search_cache)
 CREATE TABLE IF NOT EXISTS products (
     product_id TEXT PRIMARY KEY,
@@ -962,6 +968,17 @@ def run_migrations(conn: sqlite3.Connection) -> None:
         )
         """)
         conn.execute("INSERT INTO schema_migrations (version, applied_at) VALUES ('M7', ?)", (now_iso,))
+
+    # M8: scheduler_lease
+    if "M8" not in applied:
+        conn.execute("""
+        CREATE TABLE IF NOT EXISTS scheduler_lease (
+            name TEXT PRIMARY KEY,
+            holder TEXT NOT NULL,
+            expires_at TEXT NOT NULL
+        )
+        """)
+        conn.execute("INSERT INTO schema_migrations (version, applied_at) VALUES ('M8', ?)", (now_iso,))
 
 
 def _init_db_once() -> None:
@@ -2349,6 +2366,67 @@ def release_scheduler_lock(lock_name: str, locked_by: str) -> None:
         try:
             conn.execute("DELETE FROM scheduler_locks WHERE lock_name = ? AND locked_by = ?", (lock_name, locked_by))
             conn.commit()
+        finally:
+            conn.close()
+
+
+def try_acquire_lease(name: str, holder: str, ttl_seconds: int = 1800) -> bool:
+    """Attempt to acquire or renew a named lease in SQLite.
+    
+    Safe across multiple worker processes or restarts.
+    Returns True if acquired or renewed, False if already held by another active worker.
+    """
+    now = datetime.now(timezone.utc)
+    now_iso = now.isoformat()
+    expires_iso = (now + timedelta(seconds=ttl_seconds)).isoformat()
+    with _lock:
+        conn = get_conn()
+        try:
+            with conn:
+                # 1. Clean up expired leases for this name
+                conn.execute(
+                    "DELETE FROM scheduler_lease WHERE name = ? AND expires_at < ?",
+                    (name, now_iso),
+                )
+                # 2. Try inserting
+                try:
+                    conn.execute(
+                        "INSERT INTO scheduler_lease (name, holder, expires_at) VALUES (?, ?, ?)",
+                        (name, holder, expires_iso),
+                    )
+                    return True
+                except sqlite3.IntegrityError:
+                    # Name is held and not expired
+                    row = conn.execute("SELECT holder FROM scheduler_lease WHERE name = ?", (name,)).fetchone()
+                    if row and row["holder"] == holder:
+                        # Same holder renewing
+                        conn.execute(
+                            "UPDATE scheduler_lease SET expires_at = ? WHERE name = ? AND holder = ?",
+                            (expires_iso, name, holder),
+                        )
+                        return True
+                    return False
+        finally:
+            conn.close()
+
+
+def release_lease(name: str, holder: Optional[str] = None) -> bool:
+    """Release a held scheduler lease. If holder is provided, only releases if held by that holder."""
+    with _lock:
+        conn = get_conn()
+        try:
+            with conn:
+                if holder:
+                    cur = conn.execute(
+                        "DELETE FROM scheduler_lease WHERE name = ? AND holder = ?",
+                        (name, holder),
+                    )
+                else:
+                    cur = conn.execute(
+                        "DELETE FROM scheduler_lease WHERE name = ?",
+                        (name,),
+                    )
+                return cur.rowcount > 0
         finally:
             conn.close()
 

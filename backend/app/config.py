@@ -78,7 +78,9 @@ class Settings(BaseSettings):
     # --- Automated Scheduler ---
     run_scheduler: bool = True  # Backward-compatible toggle
     scheduler_enabled: Optional[bool] = False  # Dedicated worker owns scheduler by default; False in API process
-    deal_scan_interval_minutes: int = 30  # interval between automated discovery scans (PRO: 30 minutes)
+    enable_web_scheduler: bool = True  # Starts APScheduler inside FastAPI web app process
+    deal_scan_interval_minutes: int = 60  # interval between automated discovery scans (60 minutes)
+    search_cache_ttl_minutes: int = 60  # TTL for search results cache
     daily_scan_hour: int = 9
     daily_scan_minute: int = 0
     scheduler_timezone: str = "Asia/Kolkata"
