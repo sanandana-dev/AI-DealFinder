@@ -11,6 +11,7 @@ import app.services.scheduler as scheduler_module
 @pytest.fixture(autouse=True)
 def isolated_db(tmp_path, monkeypatch):
     monkeypatch.setattr(db, "DB_PATH", tmp_path / "test.db")
+    monkeypatch.setattr(settings, "enable_web_scheduler", False)
     db.init_db()
     # Ensure clean scheduler state
     if getattr(app.state, "scheduler", None) is not None:

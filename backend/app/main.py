@@ -34,8 +34,7 @@ logger = logging.getLogger("dealfinder.api")
 _background_tasks: set[asyncio.Task] = set()
 
 
-@asynccontextmanager
-async def lifespan(app: FastAPI):
+async def _startup():
     # Startup
     try:
         db.init_db()
@@ -78,29 +77,23 @@ async def lifespan(app: FastAPI):
                     if (now - last_run_dt).total_seconds() < interval_minutes * 60:
                         should_catchup = False
                         next_dt = last_run_dt + timedelta(minutes=interval_minutes)
-                        job = scheduler.get_job("deal_scan")
-                        if job:
-                            job.modify(next_run_time=next_dt)
                 except Exception:
                     should_catchup = True
 
+            job = scheduler.get_job("deal_scan")
             if should_catchup:
                 catchup_time = now + timedelta(seconds=15)
-                scheduler.add_job(
-                    deal_scan_job,
-                    trigger="date",
-                    run_date=catchup_time,
-                    args=[bot_or_none, "pro"],
-                    id="deal_scan_catchup",
-                    misfire_grace_time=300,
-                )
+                if job:
+                    job.modify(next_run_time=catchup_time)
+            elif job and "next_dt" in locals():
+                job.modify(next_run_time=next_dt)
 
             scheduler.start()
             app.state.scheduler = scheduler
             scheduler_module._scheduler_instance = scheduler
 
-    yield
 
+async def _shutdown():
     # Shutdown
     logger.info("[SHUTDOWN] DealFinder shutting down gracefully...")
     scheduler = getattr(app.state, "scheduler", None)
@@ -116,6 +109,15 @@ async def lifespan(app: FastAPI):
     for task in list(_background_tasks):
         if not task.done():
             task.cancel()
+
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    await _startup()
+    try:
+        yield
+    finally:
+        await _shutdown()
 
 
 app = FastAPI(
