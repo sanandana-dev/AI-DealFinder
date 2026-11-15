@@ -168,6 +168,77 @@ function autoDiscoverBackend() {
 }
 autoDiscoverBackend();
 
+// ==========================================================================
+// Client-Side Cache Layer (In-Memory Map + SessionStorage, 60-min TTL)
+// ==========================================================================
+const CACHE_TTL_MS = 60 * 60 * 1000; // 60 minutes
+const _memCache = new Map();
+const _modalDataCache = new Map(); // variant_key -> { res, savedAt } (10 min TTL)
+const _routeScrollPositions = new Map(); // routeKey -> number
+
+function isHardReload() {
+  try {
+    const navEntries = performance.getEntriesByType("navigation");
+    if (navEntries && navEntries.length > 0 && navEntries[0].type === "reload") {
+      return true;
+    }
+  } catch (_) {}
+  return false;
+}
+
+// On hard reload (F5), clear sessionStorage dealfinder_v1 cache once so user gets fresh live data
+if (isHardReload()) {
+  try {
+    const keysToRemove = [];
+    for (let i = 0; i < sessionStorage.length; i++) {
+      const k = sessionStorage.key(i);
+      if (k && k.startsWith("dealfinder_v1:")) {
+        keysToRemove.push(k);
+      }
+    }
+    keysToRemove.forEach(k => sessionStorage.removeItem(k));
+  } catch (_) {}
+}
+
+function getCacheItem(type, key) {
+  const normKey = (key || "").trim().toLowerCase();
+  const storageKey = `dealfinder_v1:${type}:${normKey}`;
+  const now = Date.now();
+
+  if (_memCache.has(storageKey)) {
+    const item = _memCache.get(storageKey);
+    if (item && (now - item.savedAt < CACHE_TTL_MS)) {
+      return item;
+    }
+    _memCache.delete(storageKey);
+  }
+
+  try {
+    const raw = sessionStorage.getItem(storageKey);
+    if (raw) {
+      const item = JSON.parse(raw);
+      if (item && (now - item.savedAt < CACHE_TTL_MS)) {
+        _memCache.set(storageKey, item);
+        return item;
+      }
+      sessionStorage.removeItem(storageKey);
+    }
+  } catch (_) {}
+
+  return null;
+}
+
+function setCacheItem(type, key, data) {
+  const normKey = (key || "").trim().toLowerCase();
+  const storageKey = `dealfinder_v1:${type}:${normKey}`;
+  const item = { data, savedAt: Date.now() };
+
+  _memCache.set(storageKey, item);
+  try {
+    sessionStorage.setItem(storageKey, JSON.stringify(item));
+  } catch (_) {}
+}
+
 // Application State
 const AppState = {
   currentUser: null,
@@ -333,6 +404,13 @@ const CATEGORY_META = {
 // Safe Fetch Utility (With Timeout & Clean Fallbacks)
 // ==========================================================================
 async function fetchWithTimeout(resource, options = {}, timeoutMs = 8000) {
+  // Await memoized backend auto-discovery once
+  if (typeof autoDiscoverBackend === "function") {
+    try {
+      await autoDiscoverBackend();
+    } catch (_) {}
+  }
+
   const controller = new AbortController();
   const id = setTimeout(() => controller.abort(), timeoutMs);
   if (options.signal) {
@@ -370,10 +448,10 @@ document.addEventListener("DOMContentLoaded", () => {
   loadDashboardData();
   renderBottomCompareBar();
 
-  // Trigger scanner status check promptly (400ms), then continue on a 20-second cycle
+  // Trigger scanner status check promptly (400ms), then continue on an hourly/60-second background poll
   setTimeout(() => {
     pollScannerStatus();
-    setInterval(pollScannerStatus, 20000);
+    setInterval(pollScannerStatus, 60000);
   }, 400);
 });
 
@@ -394,13 +472,72 @@ function getQueryParamFromHash(param) {
   return searchParams.get(param) || "";
 }
 
+function getRouteKeyFromHash(hash) {
+  const h = hash || "#dashboard";
+  if (h.startsWith("#/investigate") || h.startsWith("#investigate")) {
+    return `investigate:${getQueryParamFromHash("url") || ""}`;
+  }
+  if (h.startsWith("#/search") || h.startsWith("#search")) {
+    const q = getQueryParamFromHash("q") || "";
+    return `search:${q.trim().toLowerCase()}`;
+  }
+  if (h.startsWith("#/category/")) {
+    const slug = h.replace("#/category/", "").split("?")[0].trim().toLowerCase();
+    return `category:${slug}`;
+  }
+  if (h.startsWith("#/product/") || h.startsWith("#/product?") || h === "#/product") {
+    const pid = getQueryParamFromHash("id") || getQueryParamFromHash("pid") || h.replace("#/product/", "").split("?")[0].trim();
+    return `product:${pid}`;
+  }
+  if (h.startsWith("#/price-trap-detector") || h.startsWith("#price-trap-detector")) {
+    const pid = getQueryParamFromHash("pid") || "";
+    return `trap:${pid}`;
+  }
+  if (h.startsWith("#/datasets") || h.startsWith("#datasets")) return "datasets";
+  if (h.startsWith("#/compare")) return "compare";
+  if (h.startsWith("#/check")) return `check:${getQueryParamFromHash("q") || ""}`;
+  if (h.startsWith("#/ask")) return `ask:${getQueryParamFromHash("q") || ""}`;
+  if (h.startsWith("#section-")) return `dashboard:${h.substring(1)}`;
+  return "dashboard";
+}
+
+function updateActiveNav(hash) {
+  document.querySelectorAll(".nav-link").forEach(l => l.classList.remove("active"));
+  const h = hash || "#dashboard";
+  if (h === "#dashboard" || h === "" || h === "#") {
+    const navHome = document.querySelector(".nav-link[href='#dashboard']");
+    if (navHome) navHome.classList.add("active");
+  } else if (h.startsWith("#section-")) {
+    const navSec = document.querySelector(`.nav-link[href='${h}']`);
+    if (navSec) navSec.classList.add("active");
+  } else if (h.startsWith("#/compare")) {
+    const navComp = document.getElementById("nav-link-compare");
+    if (navComp) navComp.classList.add("active");
+  } else if (h.startsWith("#/price-trap-detector") || h.startsWith("#price-trap-detector")) {
+    const navTrap = document.getElementById("nav-link-trap-detector");
+    if (navTrap) navTrap.classList.add("active");
+  } else if (h.startsWith("#/datasets") || h.startsWith("#datasets")) {
+    const navData = document.getElementById("nav-link-datasets");
+    if (navData) navData.classList.add("active");
+  }
+}
+
 function initRouting() {
   window.addEventListener("hashchange", handleRouteChange);
+
+  // A4: Popstate listener to close modal on browser Back without touching the underlying view
+  window.addEventListener("popstate", (e) => {
+    const histModal = document.getElementById("modal-product-history");
+    if (histModal && histModal.classList.contains("active")) {
+      histModal.classList.remove("active");
+      return;
+    }
+  });
 
   // Check if loaded with query params in URL query string (e.g. /search?q=... or /?q=...)
   const urlParams = new URLSearchParams(window.location.search);
   const searchQ = urlParams.get("q");
-  if (searchQ && !window.location.hash.startsWith("#/search")) {
+  if (searchQ && !window.location.hash.startsWith("#/search") && !window.location.hash.startsWith("#search")) {
     window.location.hash = `#/search?q=${encodeURIComponent(searchQ)}`;
     return;
   }
@@ -410,13 +547,28 @@ function initRouting() {
 
 function handleRouteChange() {
   const hash = window.location.hash || "#dashboard";
+  const targetRouteKey = getRouteKeyFromHash(hash);
+
+  // A1: If target route is already rendered with the exact same view and params, do nothing: no fetch, no re-render!
+  if (AppState.currentRouteKey === targetRouteKey) {
+    updateActiveNav(hash);
+    return;
+  }
+
+  // A5: Save scroll position of previous route before leaving
+  if (AppState.currentRouteKey) {
+    _routeScrollPositions.set(AppState.currentRouteKey, window.scrollY);
+  }
+  AppState.currentRouteKey = targetRouteKey;
+
+  updateActiveNav(hash);
 
   if (hash.startsWith("#/investigate") || hash.startsWith("#investigate")) {
     const rawUrl = getQueryParamFromHash("url") || "";
     showInvestigateView(rawUrl);
-  } else if (hash.startsWith("#/search")) {
+  } else if (hash.startsWith("#/search") || hash.startsWith("#search")) {
     const rawQuery = getQueryParamFromHash("q") || "";
-    showSearchView(rawQuery);
+    runSearch(rawQuery);
   } else if (hash.startsWith("#/category/")) {
     const slug = hash.replace("#/category/", "").split("?")[0].trim().toLowerCase();
     showCategoryView(slug);
@@ -447,6 +599,14 @@ function handleRouteChange() {
     showDashboardView(sectionId);
   } else {
     showDashboardView();
+  }
+
+  // Restore scroll position after view is shown
+  const savedY = _routeScrollPositions.get(targetRouteKey);
+  if (savedY !== undefined) {
+    requestAnimationFrame(() => {
+      window.scrollTo(0, savedY);
+    });
   }
 
   renderBottomCompareBar();
@@ -619,8 +779,6 @@ function showDashboardView(targetSectionId = null) {
 
 function showSearchView(query, options = {}) {
   const vCat = document.getElementById("view-category");
-  const wasAlreadyInCat = vCat && vCat.style.display === "block";
-
   hideAllViews();
   if (vCat) vCat.style.display = "block";
 
@@ -639,29 +797,112 @@ function showSearchView(query, options = {}) {
 
   renderSearchShell(query, isNewQuery);
 
-  if (query && query.trim()) {
-    if (!isNewQuery && AppState.categoryDealsCache["search"] && AppState.categoryDealsCache["search"].length > 0 && !options.force && !AppState.isSearching) {
-      renderCategoryDeals(AppState.categoryDealsCache["search"]);
-      return;
-    }
-    if (AppState.isSearching && AppState.currentSearchQuery === normalizedQuery) {
-      return;
-    }
-    executeNaturalSearch(query.trim(), { isBackground: !isNewQuery });
-  } else {
+  if (!query || !query.trim()) {
     const countEl = document.getElementById("category-metric-count");
     if (countEl) countEl.textContent = "0 products";
+    const cacheEl = document.getElementById("search-cache-indicator");
+    if (cacheEl) cacheEl.style.display = "none";
+    const refreshBtn = document.getElementById("btn-refresh-live-prices");
+    if (refreshBtn) refreshBtn.style.display = "none";
     const container = document.getElementById("category-products-grid");
     if (container) {
-      container.innerHTML = renderEmptyState("Please enter a product name, model, or brand to search.");
+      container.innerHTML = `
+        <div class="empty-state-card" style="text-align: center; padding: 48px 20px;">
+          <div style="font-size: 36px; margin-bottom: 12px;">🔍</div>
+          <div style="font-weight: 800; font-size: 17px; color: var(--text-primary); margin-bottom: 6px;">Find Verified Deals & Avoid Price Traps</div>
+          <div style="font-size: 13.5px; color: var(--text-muted); max-width: 440px; margin: 0 auto 18px auto;">Please enter a product name, model, or brand in the search box above to inspect real prices.</div>
+        </div>
+      `;
+    }
+    if (catInput) {
+      requestAnimationFrame(() => catInput.focus({ preventScroll: true }));
+    }
+  }
+}
+
+function renderSearchResultsFromCache(query, cached) {
+  const data = cached.data;
+  const minsAgo = Math.max(0, Math.floor((Date.now() - cached.savedAt) / 60000));
+  const timeLabel = minsAgo === 0 ? "just now" : `${minsAgo} min ago`;
+
+  const cacheEl = document.getElementById("search-cache-indicator");
+  if (cacheEl) {
+    cacheEl.textContent = `Checked ${timeLabel} · cached`;
+    cacheEl.style.display = "inline-block";
+  }
+  const refreshBtn = document.getElementById("btn-refresh-live-prices");
+  if (refreshBtn) refreshBtn.style.display = "inline-flex";
+
+  if (data.parsed_intent) {
+    renderSearchIntentPills(data.parsed_intent);
+  }
+
+  const rawProducts = data.products || data.results || [];
+  const normalized = rawProducts.map(normalizeProductToCard);
+  AppState.categoryDealsCache["search"] = normalized;
+  AppState.currentSearchQuery = query.toLowerCase();
+
+  const countEl = document.getElementById("category-metric-count");
+  if (countEl) countEl.textContent = `${normalized.length} products`;
+
+  const container = document.getElementById("category-products-grid");
+  if (container) {
+    if (normalized.length === 0) {
+      container.innerHTML = renderEmptyState(`No verified deals found matching "${escapeHTML(query)}".`);
+    } else {
+      renderSearchResultsWithPagination(container, normalized);
     }
   }
 
-  // Only reset scroll if navigating into category/search view from dashboard
-  if (!wasAlreadyInCat && isNewQuery) {
-    window.scrollTo(0, 0);
+  const targetRouteKey = `search:${query.toLowerCase()}`;
+  const savedY = _routeScrollPositions.get(targetRouteKey);
+  if (savedY !== undefined) {
+    requestAnimationFrame(() => window.scrollTo(0, savedY));
   }
 }
+
+async function runSearch(query, options = {}) {
+  const rawQ = (query || "").trim();
+  const normQ = rawQ.toLowerCase();
+  const force = Boolean(options.force);
+  const targetRouteKey = `search:${normQ}`;
+
+  showSearchView(rawQ, options);
+
+  if (!rawQ) {
+    return;
+  }
+
+  // 1. If not forcing refresh, check existing DOM or cache
+  if (!force) {
+    const container = document.getElementById("category-products-grid");
+    if (AppState.currentSearchQuery === normQ && container && container.children.length > 0 && !container.querySelector(".search-loading-single")) {
+      const savedY = _routeScrollPositions.get(targetRouteKey);
+      if (savedY !== undefined) {
+        requestAnimationFrame(() => window.scrollTo(0, savedY));
+      }
+      return;
+    }
+
+    const cached = getCacheItem("search", normQ);
+    if (cached && cached.data) {
+      renderSearchResultsFromCache(rawQ, cached);
+      return;
+    }
+  }
+
+  // 2. Fetch fresh live search
+  await executeNaturalSearch(rawQ, { force });
+}
+window.runSearch = runSearch;
+
+function refreshLivePrices() {
+  const q = AppState.currentSearchQuery || getQueryParamFromHash("q") || "";
+  if (q) {
+    runSearch(q, { force: true });
+  }
+}
+window.refreshLivePrices = refreshLivePrices;
 
 function renderSearchShell(query, isNewQuery = true) {
   const breadcrumbEl = document.getElementById("category-breadcrumb-current");
@@ -676,7 +917,18 @@ function renderSearchShell(query, isNewQuery = true) {
   if (titleEl) titleEl.textContent = query ? `Results for "${query}"` : "Product Search";
   if (descEl) descEl.textContent = "Fast price discovery across top retailers • Background empirical verification active.";
   if (storesBadge) storesBadge.textContent = "Stores active";
-  if (isNewQuery && countEl) countEl.textContent = "Searching..."; const auditEl = document.getElementById("category-metric-audit"); if (auditEl) auditEl.textContent = "Empirical Verification";
+  if (isNewQuery && countEl) countEl.textContent = "Searching...";
+  const auditEl = document.getElementById("category-metric-audit");
+  if (auditEl) auditEl.textContent = "Empirical Verification";
+
+  const cacheIndicator = document.getElementById("search-cache-indicator");
+  const refreshLiveBtn = document.getElementById("btn-refresh-live-prices");
+  if (query) {
+    if (refreshLiveBtn) refreshLiveBtn.style.display = "inline-flex";
+  } else {
+    if (cacheIndicator) cacheIndicator.style.display = "none";
+    if (refreshLiveBtn) refreshLiveBtn.style.display = "none";
+  }
 
   // Render Electronics subcategories for filtering search results:
   const pillsWrap = document.getElementById("category-subcategories-bar");
@@ -2420,9 +2672,13 @@ const DASHBOARD_CACHE_TTL_MS = 20000;
 async function loadDashboardData(options = {}) {
   const force = options && options.force === true;
 
-  // Serve from fresh in-memory state if loaded within the last 20 seconds (unless forced)
-  if (!force && _lastDashboardLoadedAt > 0 && (Date.now() - _lastDashboardLoadedAt < DASHBOARD_CACHE_TTL_MS)) {
-    return;
+  // Serve from client-side 60m cache unless forced
+  if (!force) {
+    const cached = getCacheItem("dashboard", "home");
+    if (cached && cached.data) {
+      applyDashboardData(cached.data);
+      return;
+    }
   }
 
   // Deduplicate concurrent in-flight requests
@@ -2432,71 +2688,76 @@ async function loadDashboardData(options = {}) {
 
   _loadDashboardPromise = (async () => {
     try {
-      // Note: Only trending deals and live radar anomalies are rendered on the dashboard.
-      // Removed dead fetch to deals/big-discounts which was previously discarded.
       const [trendRes, radarRes] = await Promise.allSettled([
         fetchWithTimeout(`${API_BASE}/deals/trending`, {}, 8000).then(r => r.ok ? r.json() : null),
         fetchWithTimeout(`${API_BASE}/deal-radar?limit=6`, {}, 8000).then(r => r.ok ? r.json() : null),
       ]);
 
-      // 1. Trending Deals (Top Inflexions)
-      const trendContainer = document.getElementById("trending-deals-grid");
-      if (trendRes.status === "fulfilled" && trendRes.value && trendRes.value.deals && trendRes.value.deals.length > 0) {
-        AppState.trendingDeals = trendRes.value.deals;
-        if (trendContainer) {
-          reconcileGridResults(trendContainer, trendRes.value.deals.slice(0, 8));
-        }
-      } else {
-        if (trendContainer) {
-          trendContainer.innerHTML = renderEmptyState("No verified top deals recorded yet. Scanner is sweeping 20+ categories.");
-        }
-      }
-
-      // 2. Recent Audits / Cold-Start Section (History Warming)
-      const warmingContainer = document.getElementById("warming-deals-grid");
-      if (trendRes.status === "fulfilled" && trendRes.value && trendRes.value.deals) {
-        const warmingDeals = trendRes.value.deals.filter(d => 
-          (d.recommendation === "INSUFFICIENT_DATA" || d.confidence_level === "LOW" || d.deal_score === null)
-        );
-        if (warmingContainer) {
-          if (warmingDeals.length > 0) {
-            warmingContainer.innerHTML = warmingDeals.slice(0, 4).map(renderDealCard).join("");
-          } else {
-            // Render educational items if no cold products in active feed
-            warmingContainer.innerHTML = `
-              <div style="grid-column: 1/-1; background: #ffffff; border: 1px solid var(--border-subtle); border-radius: var(--radius-lg); padding: 24px; text-align: center;">
-                <p style="font-weight: 700; color: var(--text-primary); margin-bottom: 4px;">Auditing Pipeline Active</p>
-                <p style="font-size: 13px; color: var(--text-muted); max-width: 520px; margin: 0 auto;">
-                  Every newly scraped item spends 14 observation days in transparent History Warming before receiving a mathematical deal score.
-                </p>
-              </div>
-            `;
-          }
-        }
-      }
-
-      // 3. Deal Radar Live Events
-      const radarContainer = document.getElementById("radar-events-grid");
-      const radarSection = document.getElementById("section-deal-radar");
-      if (radarRes.status === "fulfilled" && radarRes.value && radarRes.value.events && radarRes.value.events.length > 0) {
-        AppState.radarEvents = radarRes.value.events;
-        if (radarSection) radarSection.style.display = "block";
-        if (radarContainer) {
-          radarContainer.innerHTML = radarRes.value.events.slice(0, 4).map(renderRadarCard).join("");
-        }
-      } else {
-        if (radarSection) radarSection.style.display = "none";
-      }
-
-      _lastDashboardLoadedAt = Date.now();
+      const dashboardPayload = {
+        trending: trendRes.status === "fulfilled" ? trendRes.value : null,
+        radar: radarRes.status === "fulfilled" ? radarRes.value : null
+      };
+      setCacheItem("dashboard", "home", dashboardPayload);
+      applyDashboardData(dashboardPayload);
     } catch (err) {
       console.debug("Dashboard data load notice:", err);
     } finally {
       _loadDashboardPromise = null;
     }
   })();
-
   return _loadDashboardPromise;
+}
+
+function applyDashboardData(payload) {
+  if (!payload) return;
+
+  // 1. Trending Deals (Top Inflexions)
+  const trendContainer = document.getElementById("trending-deals-grid");
+  const trendingVal = payload.trending;
+  if (trendingVal && trendingVal.deals && trendingVal.deals.length > 0) {
+    AppState.trendingDeals = trendingVal.deals;
+    if (trendContainer) {
+      reconcileGridResults(trendContainer, trendingVal.deals.slice(0, 8));
+    }
+  } else if (trendContainer) {
+    trendContainer.innerHTML = renderEmptyState("No verified top deals recorded yet. Scanner is sweeping categories.");
+  }
+
+  // 2. Recent Audits / Cold-Start Section (History Warming)
+  const warmingContainer = document.getElementById("warming-deals-grid");
+  if (trendingVal && trendingVal.deals) {
+    const warmingDeals = trendingVal.deals.filter(d => 
+      (d.recommendation === "INSUFFICIENT_DATA" || d.confidence_level === "LOW" || d.deal_score === null)
+    );
+    if (warmingContainer) {
+      if (warmingDeals.length > 0) {
+        warmingContainer.innerHTML = warmingDeals.slice(0, 4).map(renderDealCard).join("");
+      } else {
+        warmingContainer.innerHTML = `
+          <div style="grid-column: 1/-1; background: #ffffff; border: 1px solid var(--border-subtle); border-radius: var(--radius-lg); padding: 24px; text-align: center;">
+            <p style="font-weight: 700; color: var(--text-primary); margin-bottom: 4px;">Auditing Pipeline Active</p>
+            <p style="font-size: 13px; color: var(--text-muted); max-width: 520px; margin: 0 auto;">
+              Every newly scraped item spends 14 observation days in transparent History Warming before receiving a mathematical deal score.
+            </p>
+          </div>
+        `;
+      }
+    }
+  }
+
+  // 3. Deal Radar Live Events
+  const radarContainer = document.getElementById("radar-events-grid");
+  const radarSection = document.getElementById("section-deal-radar");
+  const radarVal = payload.radar;
+  if (radarVal && radarVal.events && radarVal.events.length > 0) {
+    AppState.radarEvents = radarVal.events;
+    if (radarSection) radarSection.style.display = "block";
+    if (radarContainer) {
+      radarContainer.innerHTML = radarVal.events.slice(0, 4).map(renderRadarCard).join("");
+    }
+  } else if (radarSection) {
+    radarSection.style.display = "none";
+  }
 }
 
 // ==========================================================================
@@ -2634,13 +2895,21 @@ async function loadCategoryProducts(slug, options = {}) {
   const controller = new AbortController();
   AppState.categoryAbortController = controller;
 
-  const cachedDeals = AppState.categoryDealsCache[slug];
+  let cachedDeals = AppState.categoryDealsCache[slug];
+  if ((!cachedDeals || cachedDeals.length === 0) && !isForce) {
+    const cachedItem = getCacheItem("category", slug);
+    if (cachedItem && cachedItem.data && Array.isArray(cachedItem.data.deals)) {
+      cachedDeals = cachedItem.data.deals;
+      AppState.categoryDealsCache[slug] = cachedDeals;
+    }
+  }
   const hasCachedResults = Array.isArray(cachedDeals) && cachedDeals.length > 0;
 
   // Optimistic render: if we already have cached results, show them immediately
   if (hasCachedResults && !isForce) {
     AppState.categoryStatus[slug] = "SUCCESS";
     applyCategoryFiltersAndRender();
+    return;
   }
 
   // If no cached results or explicitly forced, enter LOADING state in UI
@@ -2675,6 +2944,7 @@ async function loadCategoryProducts(slug, options = {}) {
     const deals = Array.isArray(data.deals) ? data.deals : [];
 
     AppState.categoryDealsCache[slug] = deals;
+    setCacheItem("category", slug, data);
 
     if (deals.length > 0) {
       AppState.categoryStatus[slug] = "SUCCESS";
@@ -3154,6 +3424,7 @@ function renderDealCard(deal) {
         <a href="${safeUrl(url)}" target="_blank" rel="noopener noreferrer" class="btn-buy-deal">
           Buy at ${escapeHTML(store)} ↗
         </a>
+        <button type="button" class="btn-icon-action" title="View Price History" data-action="open-history" data-vkey="${escapeHTML(vKey)}" data-title="${escapeHTML(title)}" data-price="${price || 0}" data-store="${escapeHTML(store)}">📈 History</button>
         ${compareButtonHtml}
         ${alertButtonHtml}
       </div>
@@ -3741,42 +4012,31 @@ function cancelActiveSearch(reason = "user_cancelled") {
   updateCancelButtonVisibility(false);
   console.log(`[SEARCH] Search cancelled (${reason}).`);
 }
-async function triggerSearch(rawQuery) {
+function navigateToSearch(rawQuery) {
   if (AppState.searchDebounceTimer) {
     clearTimeout(AppState.searchDebounceTimer);
     AppState.searchDebounceTimer = null;
   }
-  const cleanQ = (rawQuery || "").trim().toLowerCase();
-  if (AppState.isSearching && AppState.currentSearchQuery === cleanQ) {
-    console.log(`[SEARCH] Search for '${rawQuery}' is already in progress, skipping duplicate.`);
-    return;
-  }
   const query = (rawQuery || "").trim();
   if (!query) return;
 
-  if (AppState.isSearching && AppState.currentSearchQuery !== cleanQ) {
-    cancelActiveSearch("new_query_submitted");
-  }
-
   // If raw URL entered -> Route to single verdict Check flow
   if (query.startsWith("http://") || query.startsWith("https://")) {
-    const targetHash = `#/check?q=${encodeURIComponent(query)}`;
-    if (window.location.hash === targetHash) {
-      loadCheckVerdict(query);
-    } else {
-      window.location.hash = targetHash;
-    }
+    window.location.hash = `#/check?q=${encodeURIComponent(query)}`;
     return;
   }
 
   // Plain natural-language query -> Update hash route
   const targetHash = `#/search?q=${encodeURIComponent(query)}`;
   if (window.location.hash === targetHash) {
-    showSearchView(query);
+    runSearch(query);
   } else {
     window.location.hash = targetHash;
   }
 }
+window.navigateToSearch = navigateToSearch;
+const triggerSearch = navigateToSearch;
+window.triggerSearch = triggerSearch;
 
 function renderSearchIntentPills(intent) {
   const pContainer = document.getElementById("search-intent-pills");
@@ -4014,8 +4274,9 @@ async function executeNaturalSearch(query, options = {}) {
   }
 
   try {
+    const forceParam = options.force ? "&refresh=true" : "";
     const res = await fetchWithTimeout(
-      `${API_BASE}/search?q=${encodeURIComponent(normalizedQuery)}`,
+      `${API_BASE}/search?q=${encodeURIComponent(normalizedQuery)}${forceParam}`,
       { signal: currentController.signal },
       18000
     );
@@ -4044,6 +4305,19 @@ async function executeNaturalSearch(query, options = {}) {
     // Guard against stale response if another search was triggered
     if (thisSearchId !== AppState.activeSearchId || currentController.signal.aborted) {
       return;
+    }
+
+    // Cache the full search response in client cache (60 min TTL)
+    setCacheItem("search", normalizedQuery, data);
+
+    const cacheIndicator = document.getElementById("search-cache-indicator");
+    if (cacheIndicator) {
+      cacheIndicator.textContent = "Checked just now · live";
+      cacheIndicator.style.display = "inline-block";
+    }
+    const refreshLiveBtn = document.getElementById("btn-refresh-live-prices");
+    if (refreshLiveBtn) {
+      refreshLiveBtn.style.display = "inline-flex";
     }
 
     // Render parsed intent pills if present
@@ -4275,6 +4549,44 @@ function triggerBackgroundRevalidation() {
 }
 
 let _isPollingScanner = false;
+let _initialLastRun = null;
+let _hasShownNewDealsBanner = false;
+
+function showNewDealsBanner() {
+  const container = document.getElementById("new-deals-banner-container");
+  if (!container) return;
+  container.innerHTML = `
+    <div class="new-deals-banner" id="new-deals-notification-banner">
+      <span class="new-deals-text">✨ New verified deals were found!</span>
+      <div class="new-deals-actions">
+        <button type="button" class="btn-refresh-pill" onclick="window.refreshCurrentView()">Refresh View</button>
+        <button type="button" class="btn-close-banner" onclick="window.dismissNewDealsBanner()" title="Dismiss">✕</button>
+      </div>
+    </div>
+  `;
+}
+window.showNewDealsBanner = showNewDealsBanner;
+
+function dismissNewDealsBanner() {
+  const banner = document.getElementById("new-deals-notification-banner");
+  if (banner) banner.remove();
+}
+window.dismissNewDealsBanner = dismissNewDealsBanner;
+
+function refreshCurrentView() {
+  dismissNewDealsBanner();
+  const hash = window.location.hash || "#dashboard";
+  if (hash.startsWith("#/search") || hash.startsWith("#search")) {
+    const q = getQueryParamFromHash("q");
+    if (q) runSearch(q, { force: true });
+  } else if (hash.startsWith("#/category/")) {
+    const slug = hash.replace("#/category/", "").split("?")[0].trim().toLowerCase();
+    if (slug) loadCategoryProducts(slug, { force: true });
+  } else {
+    loadDashboardData({ force: true });
+  }
+}
+window.refreshCurrentView = refreshCurrentView;
 
 async function pollScannerStatus() {
   if (_isPollingScanner) return;
@@ -4332,6 +4644,19 @@ async function pollScannerStatus() {
     }
 
     const val = statRes.value;
+    const currentLastRun = val.last_run || val.last_run_at || null;
+    if (_initialLastRun === null && currentLastRun) {
+      _initialLastRun = currentLastRun;
+    } else if (_initialLastRun !== null && currentLastRun && currentLastRun !== _initialLastRun) {
+      if (!_hasShownNewDealsBanner) {
+        _hasShownNewDealsBanner = true;
+        showNewDealsBanner();
+      }
+    }
+
+    const scanIntervalMin = val.interval_minutes || (val.interval_seconds ? Math.round(val.interval_seconds / 60) : 60);
+    const intervalLabel = scanIntervalMin ? `Scans every ${scanIntervalMin} min` : "Scans hourly";
+
     const isScanning = val.status === "scanning";
     const previousScanState = AppState.lastScanState;
     AppState.lastScanState = isScanning ? "RUNNING" : "IDLE";
@@ -4349,10 +4674,6 @@ async function pollScannerStatus() {
       return;
     }
 
-    // Client-side staleness guard: never trust a cached "online" whose heartbeat
-    // is ancient. The server already applies its own stale threshold.
-    // If scheduler_running is true, worker_online is true, status is online, or scheduler enabled,
-    // the scanner is active and healthy (do not claim offline merely because IDLE between sweeps).
     const hbMs = val.last_heartbeat_at ? new Date(val.last_heartbeat_at).getTime() : 0;
     const hbFresh = hbMs !== 0 && (Date.now() - hbMs) < 120000;
     const workerOnline = (val.worker_online === true || val.scheduler_running === true || val.status === "online" || val.enabled === true) || (hbMs !== 0 && hbFresh);
@@ -4365,15 +4686,15 @@ async function pollScannerStatus() {
         const msUntil = new Date(nextAt).getTime() - Date.now();
         if (msUntil > 0) {
           const m = Math.max(1, Math.round(msUntil / 60000));
-          txt.title = `Live Scanner Active · Next sweep in ~${m}m (${nextAt})`;
+          txt.title = `Live Scanner Active · Next sweep in ~${m}m (${nextAt}) · ${intervalLabel}`;
         }
       } else {
-        txt.title = "Live Scanner Active · Periodic deal discovery running";
+        txt.title = `Live Scanner Active · ${intervalLabel}`;
       }
     } else {
       dot.style.background = "#ef4444";
       txt.textContent = "Scanner offline";
-      txt.title = "Scanner offline · Waiting for dedicated scheduler worker heartbeat";
+      txt.title = "Scanner offline · Waiting for scheduler heartbeat";
     }
   } catch (e) {
     if (dot) dot.style.background = "#ef4444";
@@ -6087,6 +6408,10 @@ async function openPriceHistoryModal(vKey, title, currentPrice, store) {
   const modal = document.getElementById("modal-product-history");
   if (modal) modal.classList.add("active");
 
+  try {
+    history.pushState({ dealModal: vKey }, "");
+  } catch (_) {}
+
   const titleEl = document.getElementById("history-modal-title");
   const subEl = document.getElementById("history-modal-subtitle");
   const rationaleEl = document.getElementById("history-rationale-box");
@@ -6100,11 +6425,25 @@ async function openPriceHistoryModal(vKey, title, currentPrice, store) {
   if (titleEl) titleEl.textContent = `📈 ${title || "Product Intelligence"}`;
   if (subEl) subEl.textContent = `${store || "Online Retail"} • Variant Key: ${vKey}`;
   if (currEl) currEl.textContent = fmtINR(currentPrice);
-  if (rationaleEl) rationaleEl.textContent = "Fetching empirical price history...";
-  if (chartEl) chartEl.innerHTML = `<div style="display:flex;height:100%;align-items:center;justify-content:center;color:var(--text-dim);font-size:12px;">Loading historical price trajectory...</div>`;
+
+  const MODAL_CACHE_TTL_MS = 10 * 60 * 1000;
+  const cached = _modalDataCache.get(vKey);
+  const isFresh = cached && (Date.now() - cached.savedAt < MODAL_CACHE_TTL_MS);
+
+  if (!isFresh) {
+    if (rationaleEl) rationaleEl.textContent = "Fetching empirical price history...";
+    if (chartEl) chartEl.innerHTML = `<div style="display:flex;height:100%;align-items:center;justify-content:center;color:var(--text-dim);font-size:12px;">Loading historical price trajectory...</div>`;
+  }
 
   try {
-    const res = await fetch(`/api/v1/products/${encodeURIComponent(vKey)}/history?days=90`).then(r => r.json());
+    let res;
+    if (isFresh) {
+      res = cached.res;
+    } else {
+      const resp = await fetchWithTimeout(`${API_BASE}/products/${encodeURIComponent(vKey)}/history?days=90`, {}, 8000);
+      res = await resp.json();
+      _modalDataCache.set(vKey, { res, savedAt: Date.now() });
+    }
     
     // Factual Rationale
     if (rationaleEl) {
@@ -6161,8 +6500,14 @@ async function openPriceHistoryModal(vKey, title, currentPrice, store) {
 
 function closePriceHistoryModal() {
   const modal = document.getElementById("modal-product-history");
-  if (modal) modal.classList.remove("active");
+  if (history.state && history.state.dealModal) {
+    history.back();
+  } else if (modal) {
+    modal.classList.remove("active");
+  }
 }
+window.closePriceHistoryModal = closePriceHistoryModal;
+window.openDealDetail = openPriceHistoryModal;
 
 function renderHistorySvgChart(container, points, medianVal, lowVal, currentPrice) {
   const w = container.clientWidth || 580;
@@ -6282,17 +6627,8 @@ function shouldUpdateDealsContainer(container, newDeals) {
 }
 
 async function autoRefreshHomeDeals() {
-  const trendContainer = document.getElementById("trending-deals-grid");
-  if (!trendContainer) return;
-  try {
-    const res = await fetchWithTimeout(`${API_BASE}/deals/trending`, {}, 5000);
-    if (!res.ok) return;
-    const data = await res.json();
-    if (data && Array.isArray(data.deals)) {
-      const topDeals = data.deals.slice(0, 8);
-      reconcileGridResults(trendContainer, topDeals);
-    }
-  } catch (_) {}
+  // Non-destructive: pollScannerStatus detects new sweeps and displays dismissible banner.
+  // Never replaces grids under user's cursor.
 }
 window.autoRefreshHomeDeals = autoRefreshHomeDeals;
 

@@ -82,6 +82,9 @@
   <!-- Main Container -->
   <main class="container" style="flex: 1;">
 
+    <!-- New Deals Available Notification Banner Container -->
+    <div id="new-deals-banner-container"></div>
+
     <!-- ====================================================================
          VIEW 1: SHOPPING DASHBOARD
          ==================================================================== -->
@@ -336,6 +339,8 @@
             <span id="category-metric-count" class="metric-badge">... products</span>
             <span id="category-metric-stores" class="metric-badge metric-badge-stores">Stores active</span>
             <span id="category-metric-audit" class="metric-badge metric-badge-audit">Catalog Verified</span>
+            <span id="search-cache-indicator" class="metric-badge-cache" style="display: none;"></span>
+            <button type="button" id="btn-refresh-live-prices" class="btn-refresh-live" style="display: none;" onclick="window.refreshLivePrices()">🔄 Refresh live prices</button>
           </div>
 
           <!-- Store-Level Live Status Chips (Streaming Feedback) -->
@@ -672,7 +677,7 @@
       <div id="plan-upgrade-intro"
         style="font-size: 13px; color: var(--text-muted); margin-bottom: 14px; line-height: 1.5;">
         Upgrade to Pro or Ultra to unlock side-by-side Product Face-Off, Price Drop Watchlists, Deal Radar, and
-        30-minute real-time deal sweeps.
+        hourly real-time deal sweeps.
       </div>
       <div class="plans-comparison-grid">
         <!-- FREE PLAN -->
@@ -685,7 +690,7 @@
             <li>✓ Deal Finder & Search</li>
             <li>✓ Product Browsing & Details</li>
             <li>✓ 24-Hour Scheduled Updates</li>
-            <li class="locked">✕ 30-min Deal Updates</li>
+            <li class="locked">✕ Hourly Deal Sweeps</li>
             <li class="locked">✕ Deal Radar Outliers</li>
             <li class="locked">✕ Compare Face-Off</li>
             <li class="locked">✕ Price Drop Watchlist</li>
@@ -702,7 +707,7 @@
           </div>
           <ul class="plan-feature-bullets">
             <li>✓ Everything in Free</li>
-            <li>✓ <strong>30-Minute Real-Time Sweeps</strong></li>
+            <li>✓ <strong>Hourly Real-Time Sweeps</strong></li>
             <li>✓ <strong>Deal Radar Outliers</strong></li>
             <li>✓ <strong>Side-by-Side Compare</strong></li>
             <li>✓ <strong>Price Drop Watchlist</strong></li>
@@ -754,8 +759,7 @@
             <div style="font-size: 12px; color: var(--text-dim); text-transform: uppercase; font-weight: 700;">Scanner
               Architecture</div>
             <div id="scanner-state-label"
-              style="font-weight: 800; font-size: 15px; color: var(--text-main); margin-top: 2px;">🟢 PRO (30m) • FREE
-              (24h)</div>
+              style="font-weight: 800; font-size: 15px; color: var(--text-main); margin-top: 2px;">🟢 PRO • Scans hourly</div>
           </div>
           <div style="text-align: right;">
             <div style="font-size: 11px; color: var(--text-dim);">Next Automatic Sweep</div>
