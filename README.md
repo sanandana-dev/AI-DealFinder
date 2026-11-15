@@ -73,7 +73,12 @@ frontend/
 ```bash
 cd backend
 pip install -r requirements.txt
+
+# Development (with auto-reload):
 python -m uvicorn app.main:app --reload --port 8000
+
+# Production (persistent process running API & integrated hourly scheduler):
+python -m uvicorn app.main:app --port 8000
 ```
 
 Then open `http://localhost:8000/` — the frontend is served by the same
@@ -161,7 +166,7 @@ backend/app/
 ### Core Architecture Highlights
 
 1. **Interval-Based Recurring Scans**:
-   Configured via `DEAL_SCAN_INTERVAL_MINUTES` (default: 20 minutes). Uses APScheduler's
+   Configured via `DEAL_SCAN_INTERVAL_MINUTES` (default: 60 minutes). Uses APScheduler's
    `IntervalTrigger` with `max_instances=1` and `coalesce=True` to guarantee that slow scans
    never overlap.
 
@@ -202,7 +207,7 @@ DealFinder is a production-grade autonomous e-commerce deal discovery engine tha
 `DISCOVER → FETCH → NORMALIZE → DEDUPLICATE → VALIDATE → PRICE_HISTORY → DISCOUNT_CALC → FAKE_DISCOUNT_DETECT → DEAL_SCORE_V2 → STORE → PUBLISH → TELEGRAM`
 
 ### Key Highlights:
-1. **10-Minute Proactive Category Sweep**:
+1. **Hourly Proactive Category Sweep**:
    - Sweeps 20+ distinct categories from `category_matrix.json` (smartphones, laptops, electronics, gaming, kitchen, fitness, etc.) using query rotation.
    - Semaphore-controlled concurrency (`MAX_CONCURRENT_ADAPTER_REQUESTS=4`) to prevent local rate limiting.
 
@@ -240,7 +245,9 @@ DealFinder is a production-grade autonomous e-commerce deal discovery engine tha
 |---|---|---|---|
 | `TELEGRAM_BOT_TOKEN` | str | `""` | Telegram Bot API token from @BotFather |
 | `TELEGRAM_CHAT_IDS` | str | `""` | Comma-separated chat/channel IDs for broadcasts |
-| `DEAL_SCAN_INTERVAL_MINUTES` | int | `10` | Frequency of automated category sweeps |
+| `ENABLE_WEB_SCHEDULER` | bool | `true` | Starts background deal scanner inside FastAPI web app |
+| `DEAL_SCAN_INTERVAL_MINUTES` | int | `60` | Frequency of automated category sweeps (default 60 minutes) |
+| `SEARCH_CACHE_TTL_MINUTES` | int | `60` | TTL for search results cache |
 | `CATEGORY_MATRIX_PATH` | str | `app/category_matrix.json` | Path to JSON category registry |
 | `QUERIES_PER_CATEGORY_PER_CYCLE` | int | `1` | Rotated queries per category cycle |
 | `MAX_CONCURRENT_ADAPTER_REQUESTS` | int | `4` | Concurrency semaphore limit |
@@ -275,17 +282,17 @@ cp .env.example .env
 
 ### Starting the Application:
 
-**Process 1: FastAPI Web Service & SPA Frontend**
+**Process 1: FastAPI Web Service & SPA Frontend (Includes Integrated Hourly Background Scheduler)**
 ```bash
-python -m uvicorn app.main:app --reload --port 8000
+python -m uvicorn app.main:app --port 8000
 ```
-Open `http://localhost:8000/` in your browser to access the modern dark-mode DealFinder SPA.
+Open `http://localhost:8000/` in your browser to access the modern dark-mode DealFinder SPA. The web service autonomously runs the background deal discovery sweep every 60 minutes via its integrated lifespan manager—independent of whether any browser is open or whether the Telegram bot is active.
 
-**Process 2: Telegram Bot & Proactive 10-Minute Scheduler**
+**Process 2 (Optional): Dedicated Telegram Bot**
 ```bash
 python -m app.bot.main
 ```
-The bot and scheduler run concurrently on the asyncio event loop. Every 10 minutes, the scheduler sweeps the category matrix, persists offers to SQLite, and alerts subscribers on Telegram.
+If `TELEGRAM_BOT_TOKEN` is configured, running the bot provides interactive Telegram commands (`/search`, `/deals`, `/deal`) and real-time deal alerts. A distributed database lease (`scheduler_lease`) guarantees that the web service and Telegram bot never run duplicate or conflicting sweeps.
 
 ---
 
