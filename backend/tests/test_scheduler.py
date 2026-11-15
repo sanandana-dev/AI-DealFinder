@@ -45,6 +45,7 @@ def test_build_scheduler_configuration():
     job = sched.get_job("deal_scan")
     assert job is not None
     assert isinstance(job.trigger, IntervalTrigger)
+    assert job.trigger.interval.total_seconds() == 3600
     assert job.max_instances == 1
     assert job.coalesce is True
 
@@ -380,4 +381,146 @@ def test_insufficient_data_behavior_remains_unchanged():
     # Must preserve INSUFFICIENT_DATA without fabricating certainty
     assert prod["recommendation"] == "INSUFFICIENT_DATA"
     assert prod["confidence_level"] == "LOW"
+
+
+def test_scheduler_lease():
+    # 1. First worker acquires
+    assert db.try_acquire_lease("deal_scan", "worker-1", ttl_seconds=10) is True
+    # 2. Same worker renews
+    assert db.try_acquire_lease("deal_scan", "worker-1", ttl_seconds=10) is True
+    # 3. Second worker cannot acquire while active
+    assert db.try_acquire_lease("deal_scan", "worker-2", ttl_seconds=10) is False
+    # 4. Release by wrong holder fails to release
+    db.release_lease("deal_scan", "worker-wrong")
+    assert db.try_acquire_lease("deal_scan", "worker-2", ttl_seconds=10) is False
+    # 5. Release by actual holder succeeds
+    assert db.release_lease("deal_scan", "worker-1") is True
+    # 6. Second worker can now acquire
+    assert db.try_acquire_lease("deal_scan", "worker-2", ttl_seconds=10) is True
+    # 7. Expired lease is overtaken
+    assert db.try_acquire_lease("deal_scan", "worker-2", ttl_seconds=-1) is True
+    assert db.try_acquire_lease("deal_scan", "worker-3", ttl_seconds=10) is True
+    db.release_lease("deal_scan", "worker-3")
+
+
+def test_lifespan_web_scheduler(monkeypatch):
+    monkeypatch.setattr(settings, "enable_web_scheduler", True)
+    monkeypatch.setattr(settings, "telegram_bot_token", "")
+
+    # Run test client with lifespan context
+    with TestClient(app) as client:
+        res = client.get("/api/v1/health")
+        assert res.status_code == 200
+        sched = getattr(app.state, "scheduler", None)
+        assert sched is not None
+        assert sched.running is True
+        job = sched.get_job("deal_scan")
+        assert job is not None
+
+    # After exit, scheduler should be shut down
+    assert getattr(app.state, "scheduler", None) is None
+
+
+def test_lifespan_web_scheduler_disabled(monkeypatch):
+    monkeypatch.setattr(settings, "enable_web_scheduler", False)
+    monkeypatch.setattr(settings, "scheduler_enabled", False)
+    monkeypatch.setattr(settings, "run_scheduler", False)
+
+    with TestClient(app) as client:
+        res = client.get("/api/v1/health")
+        assert res.status_code == 200
+        sched = getattr(app.state, "scheduler", None)
+        assert sched is None
+
+
+def test_search_refresh_param(monkeypatch):
+    called_use_cache = []
+
+    from app.models import SearchResponse, ParsedIntent
+
+    async def mock_route_and_search(**kwargs):
+        called_use_cache.append(kwargs.get("use_cache"))
+        return SearchResponse(
+            query="test",
+            status="ok",
+            parsed_intent=ParsedIntent(raw_query="test"),
+            sources_checked=1,
+            sources_successful=1,
+            results=[],
+            total_matches=0,
+            stores_compared=0,
+            warnings=[],
+            execution_time_ms=5,
+        )
+
+    from app.main import search_router
+    monkeypatch.setattr(search_router, "route_and_search", mock_route_and_search)
+
+    client = TestClient(app)
+    # Default without refresh -> use_cache=True
+    r1 = client.get("/api/v1/search?q=earbuds")
+    assert r1.status_code == 200
+    assert called_use_cache[-1] is True
+
+    # With refresh=true -> use_cache=False
+    r2 = client.get("/api/v1/search?q=earbuds&refresh=true")
+    assert r2.status_code == 200
+    assert called_use_cache[-1] is False
+
+    # With explicit use_cache=false -> use_cache=False
+    r3 = client.get("/api/v1/search?q=earbuds&use_cache=false")
+    assert r3.status_code == 200
+    assert called_use_cache[-1] is False
+
+
+@pytest.mark.asyncio
+async def test_scraper_isolation_and_timeout(monkeypatch):
+    from app.adapters.base import BaseStoreAdapter
+    from app.models import StoreStatus, ScrapeResult
+    from app.orchestrator import run_search
+
+    class FailingAdapter(BaseStoreAdapter):
+        store_id = "failing_store"
+        store_name = "Failing Store"
+
+        async def search(self, query):
+            raise RuntimeError("Database connection crashed")
+
+    class SlowAdapter(BaseStoreAdapter):
+        store_id = "slow_store"
+        store_name = "Slow Store"
+
+        async def search(self, query):
+            await asyncio.sleep(0.5)
+            return ScrapeResult(store_id=self.store_id, store_name=self.store_name, status=StoreStatus.SUCCESS, offers=[])
+
+    class FastAdapter(BaseStoreAdapter):
+        store_id = "fast_store"
+        store_name = "Fast Store"
+
+        async def search(self, query):
+            from app.models import RawOffer
+            return ScrapeResult(
+                store_id=self.store_id,
+                store_name=self.store_name,
+                status=StoreStatus.SUCCESS,
+                offers=[
+                    RawOffer(
+                        store_id=self.store_id,
+                        store_name=self.store_name,
+                        source_title="Fast Laptop 16GB",
+                        url="https://fast.com/p1",
+                        raw_price=50000.0,
+                    )
+                ],
+            )
+
+    monkeypatch.setattr(settings, "adapter_timeout_seconds", 0.1)
+    monkeypatch.setattr(settings, "interactive_scraper_timeout_seconds", 0.1)
+
+    # Search with fast, failing, and slow adapters
+    resp = await run_search("laptop", adapters=[FastAdapter(), FailingAdapter(), SlowAdapter()], use_cache=False)
+    assert resp is not None
+    assert resp.status in ("ok", "partial")
+    assert resp.total_matches > 0
 
