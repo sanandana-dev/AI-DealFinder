@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+from contextlib import asynccontextmanager
 from datetime import datetime, timedelta, timezone
 import logging
 import sqlite3
@@ -30,10 +31,98 @@ from .config import settings
 
 logger = logging.getLogger("dealfinder.api")
 
+_background_tasks: set[asyncio.Task] = set()
+
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    # Startup
+    try:
+        db.init_db()
+    except sqlite3.OperationalError as exc:
+        msg = str(exc).lower()
+        if "locked" in msg or "busy" in msg:
+            logger.error(
+                "Database is locked. Stop other DealFinder processes "
+                "(Telegram bot, old uvicorn) and retry."
+            )
+        raise
+
+    if not settings.admin_api_key:
+        logger.warning(
+            "[SECURITY] settings.admin_api_key is unset. Admin endpoints (/api/v1/admin/*) "
+            "are running in open/development mode. Configure ADMIN_API_KEY in production."
+        )
+
+    if settings.enable_web_scheduler or settings.is_scheduler_enabled:
+        if getattr(app.state, "scheduler", None) is None:
+            bot_or_none = None
+            if settings.telegram_bot_token:
+                try:
+                    from telegram import Bot
+                    bot_or_none = Bot(token=settings.telegram_bot_token)
+                except (ImportError, ModuleNotFoundError):
+                    bot_or_none = None
+
+            from .services.scheduler import build_scheduler, deal_scan_job
+            import app.services.scheduler as scheduler_module
+            scheduler = build_scheduler(bot_or_none)
+
+            latest = db.get_latest_scheduler_run()
+            now = datetime.now(timezone.utc)
+            interval_minutes = settings.deal_scan_interval_minutes
+            should_catchup = True
+            if latest and latest["run_at"]:
+                try:
+                    last_run_dt = datetime.fromisoformat(latest["run_at"])
+                    if (now - last_run_dt).total_seconds() < interval_minutes * 60:
+                        should_catchup = False
+                        next_dt = last_run_dt + timedelta(minutes=interval_minutes)
+                        job = scheduler.get_job("deal_scan")
+                        if job:
+                            job.modify(next_run_time=next_dt)
+                except Exception:
+                    should_catchup = True
+
+            if should_catchup:
+                catchup_time = now + timedelta(seconds=15)
+                scheduler.add_job(
+                    deal_scan_job,
+                    trigger="date",
+                    run_date=catchup_time,
+                    args=[bot_or_none, "pro"],
+                    id="deal_scan_catchup",
+                    misfire_grace_time=300,
+                )
+
+            scheduler.start()
+            app.state.scheduler = scheduler
+            scheduler_module._scheduler_instance = scheduler
+
+    yield
+
+    # Shutdown
+    logger.info("[SHUTDOWN] DealFinder shutting down gracefully...")
+    scheduler = getattr(app.state, "scheduler", None)
+    if scheduler is not None:
+        try:
+            scheduler.shutdown(wait=False)
+        except Exception as e:
+            logger.debug("Error shutting down scheduler: %s", e)
+        app.state.scheduler = None
+        import app.services.scheduler as scheduler_module
+        scheduler_module._scheduler_instance = None
+
+    for task in list(_background_tasks):
+        if not task.done():
+            task.cancel()
+
+
 app = FastAPI(
     title="DealFinder API",
     description="Search engine focused on finding genuinely-verified best deals across stores.",
     version="0.1.0",
+    lifespan=lifespan,
 )
 
 
@@ -50,55 +139,6 @@ async def add_security_headers(request: Request, call_next):
         "connect-src 'self' https: ws: wss:;"
     )
     return response
-
-
-@app.on_event("startup")
-async def _startup():
-    try:
-        db.init_db()
-    except sqlite3.OperationalError as exc:
-        msg = str(exc).lower()
-        if "locked" in msg or "busy" in msg:
-            logger.error(
-                "Database is locked. Stop other DealFinder processes "
-                "(Telegram bot, old uvicorn) and retry."
-            )
-        raise
-    if not settings.admin_api_key:
-        logger.warning(
-            "[SECURITY] settings.admin_api_key is unset. Admin endpoints (/api/v1/admin/*) "
-            "are running in open/development mode. Configure ADMIN_API_KEY in production."
-        )
-    if settings.is_scheduler_enabled:
-        if getattr(app.state, "scheduler", None) is None:
-            bot_or_none = None
-            if settings.telegram_bot_token:
-                try:
-                    from telegram import Bot
-                    bot_or_none = Bot(token=settings.telegram_bot_token)
-                except (ImportError, ModuleNotFoundError):
-                    bot_or_none = None
-
-            from .services.scheduler import build_scheduler
-            import app.services.scheduler as scheduler_module
-            scheduler = build_scheduler(bot_or_none)
-            scheduler.start()
-            app.state.scheduler = scheduler
-            scheduler_module._scheduler_instance = scheduler
-
-
-@app.on_event("shutdown")
-async def _shutdown():
-    logger.info("[SHUTDOWN] DealFinder shutting down gracefully...")
-    scheduler = getattr(app.state, "scheduler", None)
-    if scheduler is not None:
-        try:
-            scheduler.shutdown(wait=False)
-        except Exception as e:
-            logger.debug("Error shutting down scheduler: %s", e)
-        app.state.scheduler = None
-        import app.services.scheduler as scheduler_module
-        scheduler_module._scheduler_instance = None
 
 import threading
 import time
@@ -366,13 +406,15 @@ async def search(
     min_deal_score: Optional[float] = None,
     sort_by: str = Query("deal_score_desc", pattern="^(deal_score_desc|price_asc|freshness_desc)$"),
     use_cache: bool = Query(True, description="Whether to use cached search results"),
+    refresh: bool = Query(False, description="Whether to bypass cache and fetch live prices"),
 ):
     check_search_rate_limit(request)
     try:
+        effective_use_cache = False if refresh else use_cache
         is_custom_fallback = run_search_with_fallback is not _orchestrator_search_fallback
 
         if is_custom_fallback:
-            response = await run_search_with_fallback(q, use_cache=use_cache)
+            response = await run_search_with_fallback(q, use_cache=effective_use_cache)
             results = response.results
             if min_price is not None:
                 results = [r for r in results if r.best_offer.offer.final_price >= min_price]
@@ -406,7 +448,7 @@ async def search(
                 brand=brand,
                 min_deal_score=min_deal_score,
                 sort_by=sort_by,
-                use_cache=use_cache,
+                use_cache=effective_use_cache,
             )
 
         for r in response.results:
@@ -1422,7 +1464,9 @@ async def trigger_scan():
     from .services.scheduler import deal_scan_job, get_scan_state
     if get_scan_state() == "RUNNING":
         return {"status": "already_running", "message": "Deal scan is already running in background."}
-    asyncio.create_task(deal_scan_job())
+    task = asyncio.create_task(deal_scan_job())
+    _background_tasks.add(task)
+    task.add_done_callback(_background_tasks.discard)
     return {"status": "started", "message": "Deal scan initiated in background independently."}
 
 

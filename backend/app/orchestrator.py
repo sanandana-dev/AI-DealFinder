@@ -66,7 +66,7 @@ from .scoring import (
 )
 from .empirical_scorer import PriceObservation
 
-CACHE_TTL = timedelta(hours=2)
+CACHE_TTL = timedelta(minutes=settings.search_cache_ttl_minutes)
 
 
 def real_adapters() -> List[BaseStoreAdapter]:
