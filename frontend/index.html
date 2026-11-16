@@ -119,13 +119,13 @@
 
             <!-- Large Search Input Bar -->
             <div class="hero-search-wrap">
-              <form id="hero-search-form" class="hero-search-box" onsubmit="handleHeroSearchSubmit(event);">
+              <form id="hero-search-form" class="hero-search-box" action="javascript:void(0);" method="POST" onsubmit="event.preventDefault(); event.stopPropagation(); handleHeroSearchSubmit(event); return false;">
                 <span id="hero-search-icon" class="hero-search-icon">🔍</span>
                 <input type="text" id="hero-search-input" class="hero-search-input"
                   placeholder="Search for any product (iPhone 16, RTX 4060, or paste URL)..." autocomplete="off" />
                 <button type="button" id="hero-cancel-search-btn" class="cancel-search-btn" style="display: none;"
                   onclick="cancelActiveSearch()">✕ Cancel</button>
-                <button type="submit" id="hero-search-submit-btn" class="hero-search-btn">Search</button>
+                <button type="button" id="hero-search-submit-btn" class="hero-search-btn" onclick="handleHeroSearchSubmit(event)">Search</button>
               </form>
             </div>
 
@@ -354,14 +354,13 @@
 
           <!-- Secondary In-Page Search Bar -->
           <div style="margin-top: 16px; max-width: 580px;">
-            <form id="category-search-form" class="hero-search-box" style="box-shadow: var(--shadow-subtle);"
-              onsubmit="handleCategorySearchSubmit(event);">
+            <form id="category-search-form" class="hero-search-box" style="box-shadow: var(--shadow-subtle);" action="javascript:void(0);" method="POST" onsubmit="event.preventDefault(); event.stopPropagation(); handleCategorySearchSubmit(event); return false;">
               <span class="hero-search-icon">🔍</span>
               <input type="text" id="category-search-input" class="hero-search-input"
                 placeholder="Search products, brands, or paste store URLs..." autocomplete="off" />
               <button type="button" id="category-cancel-search-btn" class="cancel-search-btn" style="display: none;"
                 onclick="cancelActiveSearch()">✕ Cancel</button>
-              <button type="submit" id="category-search-submit-btn" class="hero-search-btn">Search</button>
+              <button type="button" id="category-search-submit-btn" class="hero-search-btn" onclick="handleCategorySearchSubmit(event)">Search</button>
             </form>
           </div>
         </div>

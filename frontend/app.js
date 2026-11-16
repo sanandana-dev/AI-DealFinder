@@ -1110,11 +1110,15 @@ function triggerAjaxSearch(query, options = {}) {
     AppState.ajaxSearchDebounceTimer = null;
   }
 
-  const delay = options.immediate ? 0 : 300;
-  AppState.ajaxSearchDebounceTimer = setTimeout(() => {
-    AppState.ajaxSearchDebounceTimer = null;
+  if (options.immediate) {
     executeAjaxDealsSearch(normQ, options);
-  }, delay);
+  } else {
+    const delay = options.delay || 300;
+    AppState.ajaxSearchDebounceTimer = setTimeout(() => {
+      AppState.ajaxSearchDebounceTimer = null;
+      executeAjaxDealsSearch(normQ, options);
+    }, delay);
+  }
 }
 window.triggerAjaxSearch = triggerAjaxSearch;
 
@@ -1404,32 +1408,42 @@ async function refreshSingleCardLivePrice(productId, event) {
 window.refreshSingleCardLivePrice = refreshSingleCardLivePrice;
 
 function handleHeroSearchSubmit(event) {
-  if (event) event.preventDefault();
+  if (event) {
+    try { event.preventDefault(); } catch (_) {}
+    try { event.stopPropagation(); } catch (_) {}
+  }
   const heroInput = document.getElementById("hero-search-input");
   const val = heroInput ? heroInput.value.trim() : "";
-  if (!val) return;
+  if (!val) return false;
 
   if (isProductUrl(val)) {
     window.location.hash = `#/investigate?url=${encodeURIComponent(val)}`;
-    return;
+    return false;
   }
 
   triggerAjaxSearch(val, { immediate: true });
+  return false;
 }
+window.handleHeroSearchSubmit = handleHeroSearchSubmit;
 
 function handleCategorySearchSubmit(event) {
-  if (event) event.preventDefault();
+  if (event) {
+    try { event.preventDefault(); } catch (_) {}
+    try { event.stopPropagation(); } catch (_) {}
+  }
   const catInput = document.getElementById("category-search-input");
   const val = catInput ? catInput.value.trim() : "";
-  if (!val) return;
+  if (!val) return false;
 
   if (isProductUrl(val)) {
     window.location.hash = `#/investigate?url=${encodeURIComponent(val)}`;
-    return;
+    return false;
   }
 
   triggerAjaxSearch(val, { immediate: true });
+  return false;
 }
+window.handleCategorySearchSubmit = handleCategorySearchSubmit;
 
 
 function handleAskPageSearchSubmit(event) {
@@ -4314,10 +4328,39 @@ function setSearchButtonsLoading(isLoading) {
 }
 
 function initSearch() {
+  const heroForm = document.getElementById("hero-search-form");
+  const catForm = document.getElementById("category-search-form");
   const heroInput = document.getElementById("hero-search-input");
   const catInput = document.getElementById("category-search-input");
 
+  if (heroForm) {
+    heroForm.addEventListener("submit", (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      handleHeroSearchSubmit(e);
+      return false;
+    });
+  }
+
+  if (catForm) {
+    catForm.addEventListener("submit", (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      handleCategorySearchSubmit(e);
+      return false;
+    });
+  }
+
   if (heroInput) {
+    heroInput.addEventListener("keydown", (e) => {
+      if (e.key === "Enter" || e.keyCode === 13) {
+        e.preventDefault();
+        e.stopPropagation();
+        handleHeroSearchSubmit(e);
+        return false;
+      }
+    });
+
     heroInput.addEventListener("input", () => {
       if (catInput && catInput.value !== heroInput.value) {
         catInput.value = heroInput.value;
@@ -4329,6 +4372,15 @@ function initSearch() {
   }
 
   if (catInput) {
+    catInput.addEventListener("keydown", (e) => {
+      if (e.key === "Enter" || e.keyCode === 13) {
+        e.preventDefault();
+        e.stopPropagation();
+        handleCategorySearchSubmit(e);
+        return false;
+      }
+    });
+
     catInput.addEventListener("input", () => {
       if (heroInput && heroInput.value !== catInput.value) {
         heroInput.value = catInput.value;
@@ -4382,13 +4434,14 @@ function navigateToSearch(rawQuery) {
     return;
   }
 
-  // Plain natural-language query -> Update hash route
-  const targetHash = `#/search?q=${encodeURIComponent(query)}`;
-  if (window.location.hash === targetHash) {
-    runSearch(query);
-  } else {
-    window.location.hash = targetHash;
-  }
+  // Sync inputs
+  const heroInput = document.getElementById("hero-search-input");
+  if (heroInput && heroInput.value !== query) heroInput.value = query;
+  const catInput = document.getElementById("category-search-input");
+  if (catInput && catInput.value !== query) catInput.value = query;
+
+  // Asynchronous zero-refresh search
+  triggerAjaxSearch(query, { immediate: true });
 }
 window.navigateToSearch = navigateToSearch;
 const triggerSearch = navigateToSearch;
