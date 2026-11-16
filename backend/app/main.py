@@ -255,6 +255,10 @@ app.include_router(price_intelligence_router, prefix="/api/v1")
 from .routes.comparison import router as comparison_router
 app.include_router(comparison_router)
 
+# Zero-Refresh AJAX Live Data Fetching & Stale-While-Revalidate Endpoints
+from .routes.deals_ajax import router as deals_ajax_router
+app.include_router(deals_ajax_router)
+
 
 
 
