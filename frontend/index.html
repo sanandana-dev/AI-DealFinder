@@ -313,6 +313,9 @@
          VIEW 2: DEDICATED CATEGORY PAGE
          ==================================================================== -->
     <div id="view-category" style="display: none;">
+      <!-- Subtle Non-Blocking Top AJAX Loading Progress Bar -->
+      <div id="ajax-search-progress-bar" class="ajax-progress-bar" style="display: none;"></div>
+
       <!-- Breadcrumb Bar -->
       <div class="category-breadcrumb-bar">
         <div class="category-breadcrumbs">
@@ -396,6 +399,55 @@
           </select>
         </div>
       </div>
+
+      <!-- Retailer & Credit Card AJAX Filter Toolbar -->
+      <div class="ajax-deal-filters-bar">
+        <!-- Credit Card Offer Selector -->
+        <div class="card-select-wrap">
+          <label for="deal-card-select" class="filter-label">💳 Card Offer:</label>
+          <select id="deal-card-select" class="card-select" onchange="handleCardSelectChange(this.value)">
+            <option value="none">No Card (Sticker Price)</option>
+            <option value="hdfc">HDFC Bank (10% Instant up to ₹1,500)</option>
+            <option value="icici">ICICI Bank (10% Instant up to ₹1,500)</option>
+            <option value="sbi">SBI Card (10% Instant up to ₹1,750)</option>
+            <option value="axis">Axis Bank (10% Instant up to ₹1,500)</option>
+            <option value="amazon_pay">Amazon Pay ICICI (5% Cashback)</option>
+            <option value="flipkart_axis">Flipkart Axis (5% Cashback)</option>
+            <option value="kotak">Kotak Bank (10% Instant up to ₹1,250)</option>
+            <option value="onecard">OneCard (Flat ₹500 Off)</option>
+            <option value="any">Any Credit Card (5% Net Savings)</option>
+          </select>
+        </div>
+
+        <!-- Retailer Checkboxes -->
+        <div class="store-filter-wrap">
+          <span class="filter-label">Retailers:</span>
+          <div class="store-checkboxes-group">
+            <label class="store-checkbox-label">
+              <input type="checkbox" class="store-checkbox" value="amazon" checked onchange="handleStoreFilterChange()"> Amazon India
+            </label>
+            <label class="store-checkbox-label">
+              <input type="checkbox" class="store-checkbox" value="flipkart" checked onchange="handleStoreFilterChange()"> Flipkart
+            </label>
+            <label class="store-checkbox-label">
+              <input type="checkbox" class="store-checkbox" value="croma" checked onchange="handleStoreFilterChange()"> Croma
+            </label>
+            <label class="store-checkbox-label">
+              <input type="checkbox" class="store-checkbox" value="ajio" checked onchange="handleStoreFilterChange()"> AJIO
+            </label>
+            <label class="store-checkbox-label">
+              <input type="checkbox" class="store-checkbox" value="tatacliq" checked onchange="handleStoreFilterChange()"> Tata CLiQ
+            </label>
+            <label class="store-checkbox-label">
+              <input type="checkbox" class="store-checkbox" value="vijaysales" checked onchange="handleStoreFilterChange()"> Vijay Sales
+            </label>
+            <label class="store-checkbox-label">
+              <input type="checkbox" class="store-checkbox" value="reliancedigital" checked onchange="handleStoreFilterChange()"> Reliance Digital
+            </label>
+          </div>
+        </div>
+      </div>
+
 
       <!-- Category Products Grid -->
       <div id="category-products-grid" class="deals-grid">

@@ -4962,3 +4962,198 @@ button, input, select {
   cursor: pointer;
   padding: 0 4px;
 }
+
+
+/* ==========================================================================
+   Zero-Refresh AJAX Live Data Fetching & Real-Time Deal Patching Styles
+   ========================================================================== */
+
+/* Top AJAX non-blocking progress bar */
+.ajax-progress-bar {
+  height: 3px;
+  width: 100%;
+  background: linear-gradient(90deg, #3b82f6 0%, #10b981 50%, #f59e0b 100%);
+  background-size: 200% 100%;
+  animation: ajaxProgressMove 1.2s infinite ease-in-out;
+  border-radius: 2px;
+  margin-bottom: 12px;
+}
+
+@keyframes ajaxProgressMove {
+  0% { background-position: 100% 0; }
+  100% { background-position: -100% 0; }
+}
+
+/* AJAX Filter Toolbar: Card Selector & Retailer Checkboxes */
+.ajax-deal-filters-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  background: var(--bg-card, #ffffff);
+  border: 1px solid var(--border-subtle, #e2e8f0);
+  border-radius: 10px;
+  padding: 12px 18px;
+  margin-top: 10px;
+  margin-bottom: 18px;
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.04);
+}
+
+.card-select-wrap {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.filter-label {
+  font-size: 12.5px;
+  font-weight: 700;
+  color: var(--text-secondary, #475569);
+  white-space: nowrap;
+}
+
+.card-select {
+  padding: 6px 12px;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text-primary, #0f172a);
+  background: var(--bg-input, #f8fafc);
+  border: 1px solid var(--border-hover, #cbd5e1);
+  border-radius: 6px;
+  cursor: pointer;
+  outline: none;
+  transition: border-color 0.2s;
+}
+
+.card-select:focus {
+  border-color: #3b82f6;
+  box-shadow: 0 0 0 2px rgba(59, 130, 246, 0.15);
+}
+
+.store-filter-wrap {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.store-checkboxes-group {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.store-checkbox-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--text-secondary, #475569);
+  cursor: pointer;
+  user-select: none;
+}
+
+.store-checkbox {
+  cursor: pointer;
+  accent-color: #2563eb;
+  width: 15px;
+  height: 15px;
+}
+
+/* Live Verifying Pulsing Badge on Product Cards */
+.live-verifying-pulse {
+  font-size: 11px;
+  font-weight: 700;
+  color: #d97706;
+  background: #fef3c7;
+  border: 1px solid #fde68a;
+  padding: 2px 7px;
+  border-radius: 4px;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  animation: pulseOpacity 1.5s infinite ease-in-out;
+}
+
+@keyframes pulseOpacity {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.45; }
+}
+
+/* Effective Net Price Line after Bank Card Offer */
+.card-effective-card-line {
+  font-size: 12px;
+  font-weight: 700;
+  color: #059669;
+  background: #ecfdf5;
+  border: 1px solid #a7f3d0;
+  padding: 4px 8px;
+  border-radius: 6px;
+  margin: 6px 0;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+
+/* Inline Single Card Live Refresh Button */
+.btn-refresh-single-deal {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 6px 10px;
+  font-size: 11.5px;
+  font-weight: 700;
+  color: #2563eb;
+  background: #eff6ff;
+  border: 1px solid #bfdbfe;
+  border-radius: 6px;
+  cursor: pointer;
+  transition: all 0.2s;
+  white-space: nowrap;
+}
+
+.btn-refresh-single-deal:hover {
+  background: #dbeafe;
+  border-color: #93c5fd;
+  color: #1d4ed8;
+}
+
+.btn-refresh-single-deal.spinning {
+  pointer-events: none;
+  opacity: 0.8;
+}
+
+.btn-refresh-single-deal.spinning::before {
+  content: "";
+  display: inline-block;
+  width: 10px;
+  height: 10px;
+  border: 2px solid #2563eb;
+  border-top-color: transparent;
+  border-radius: 50%;
+  animation: spinSingle 0.8s linear infinite;
+  margin-right: 2px;
+}
+
+@keyframes spinSingle {
+  to { transform: rotate(360deg); }
+}
+
+/* Card Price Live Update Flash Transition */
+.card-price-updated {
+  animation: flashPriceGreen 1.2s ease-out;
+}
+
+@keyframes flashPriceGreen {
+  0% {
+    background-color: #d1fae5;
+    box-shadow: 0 0 0 2px #10b981;
+  }
+  100% {
+    background-color: transparent;
+    box-shadow: none;
+  }
+}
