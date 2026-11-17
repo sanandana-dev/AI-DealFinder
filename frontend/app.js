@@ -89,12 +89,16 @@ if (typeof window !== 'undefined') {
 
 // Auto-discover and verify active backend port concurrently across candidate ports (cached once)
 let _autoDiscoverPromise = null;
+let _backendVerified = false; // true once we have a confirmed alive backend
 function autoDiscoverBackend() {
+  // If already verified, return immediately (zero-cost)
+  if (_backendVerified) return Promise.resolve(API_BASE);
   if (_autoDiscoverPromise) return _autoDiscoverPromise;
   _autoDiscoverPromise = (async () => {
     const p = window.location.port;
     if ((window.location.protocol === 'http:' || window.location.protocol === 'https:') && 
         (p === '8000' || p === '8001' || p === '8080')) {
+      _backendVerified = true;
       return API_BASE;
     }
 
@@ -111,7 +115,7 @@ function autoDiscoverBackend() {
 
     const probeCandidate = async (base) => {
       const ctrl = new AbortController();
-      const tm = setTimeout(() => ctrl.abort(), 1500);
+      const tm = setTimeout(() => ctrl.abort(), 600); // ← reduced from 1500ms to 600ms
       try {
         const r = await fetch(`${base}/health`, { signal: ctrl.signal });
         clearTimeout(tm);
@@ -123,16 +127,39 @@ function autoDiscoverBackend() {
     };
 
     try {
-      // First probe existing API_BASE directly to avoid multi-port candidate probe storms when already connected
+      // First try cached localStorage URL with very short timeout (200ms)
+      try {
+        const cached = localStorage.getItem('dealfinder_backend_url');
+        if (cached && cached.startsWith('http')) {
+          const ctrl = new AbortController();
+          const tm = setTimeout(() => ctrl.abort(), 200);
+          try {
+            const r = await fetch(`${cached}/health`, { signal: ctrl.signal });
+            clearTimeout(tm);
+            if (r.ok) {
+              API_BASE = cached;
+              _backendVerified = true;
+              return API_BASE;
+            }
+          } catch (_) { clearTimeout(tm); }
+        }
+      } catch (_) {}
+
+      // Then probe current API_BASE directly
       try {
         const directBase = await probeCandidate(API_BASE);
-        if (directBase) return API_BASE;
+        if (directBase) {
+          _backendVerified = true;
+          try { localStorage.setItem('dealfinder_backend_url', API_BASE); } catch (_) {}
+          return API_BASE;
+        }
       } catch (_) {}
 
       const activeBase = await Promise.any(uniqueCandidates.map(probeCandidate));
       if (activeBase) {
         const oldBase = API_BASE;
         API_BASE = activeBase;
+        _backendVerified = true;
         try {
           localStorage.setItem('dealfinder_backend_url', API_BASE);
         } catch (_) {}
@@ -166,6 +193,7 @@ function autoDiscoverBackend() {
   })();
   return _autoDiscoverPromise;
 }
+// Fire-and-forget: don't block initial render
 autoDiscoverBackend();
 
 // ==========================================================================
@@ -411,13 +439,8 @@ const CATEGORY_META = {
 // Safe Fetch Utility (With Timeout & Clean Fallbacks)
 // ==========================================================================
 async function fetchWithTimeout(resource, options = {}, timeoutMs = 8000) {
-  // Await memoized backend auto-discovery once
-  if (typeof autoDiscoverBackend === "function") {
-    try {
-      await autoDiscoverBackend();
-    } catch (_) {}
-  }
-
+  // No longer await autoDiscoverBackend() synchronously — it runs once at startup
+  // and API_BASE is updated in place. This removes up to 9s of blocking per fetch.
   const controller = new AbortController();
   const id = setTimeout(() => controller.abort(), timeoutMs);
   if (options.signal) {
@@ -452,14 +475,18 @@ document.addEventListener("DOMContentLoaded", () => {
   initRouting();
   initSearch();
   initAuthUI();
-  loadDashboardData();
   renderBottomCompareBar();
 
-  // Trigger scanner status check promptly (400ms), then continue on an hourly/60-second background poll
+  // Defer dashboard data load to after first paint — don't block initial render
+  requestAnimationFrame(() => {
+    loadDashboardData();
+  });
+
+  // Defer scanner status polling — initial delay 3s instead of 400ms to avoid competing with page load
   setTimeout(() => {
     pollScannerStatus();
     setInterval(pollScannerStatus, 60000);
-  }, 400);
+  }, 3000);
 });
 
 // ==========================================================================
@@ -621,6 +648,7 @@ function handleRouteChange() {
 }
 
 function hideAllViews() {
+  // Batch all display:none in a single write by using cssText or class — avoid 9 reflows
   const ids = [
     "view-dashboard",
     "view-category",
@@ -632,10 +660,16 @@ function hideAllViews() {
     "view-datasets",
     "view-product-detail"
   ];
-  ids.forEach(id => {
-    const el = document.getElementById(id);
-    if (el) el.style.display = "none";
-  });
+  // Read phase: collect elements
+  const els = [];
+  for (let i = 0; i < ids.length; i++) {
+    const el = document.getElementById(ids[i]);
+    if (el && el.style.display !== "none") els.push(el);
+  }
+  // Write phase: batch all display changes together (single reflow)
+  for (let i = 0; i < els.length; i++) {
+    els[i].style.display = "none";
+  }
 }
 
 function showPriceTrapDetectorView(productId = null) {
@@ -749,8 +783,11 @@ function showDashboardView(targetSectionId = null) {
   const vDash = document.getElementById("view-dashboard");
   const wasInDash = vDash && vDash.style.display === "block";
 
-  hideAllViews();
-  if (vDash) vDash.style.display = "block";
+  // Only hide/show if not already on dashboard — avoids unnecessary reflow
+  if (!wasInDash) {
+    hideAllViews();
+    if (vDash) vDash.style.display = "block";
+  }
 
   // Sync nav active link
   document.querySelectorAll(".nav-link").forEach(l => l.classList.remove("active"));
@@ -786,8 +823,13 @@ function showDashboardView(targetSectionId = null) {
 
 function showSearchView(query, options = {}) {
   const vCat = document.getElementById("view-category");
-  hideAllViews();
-  if (vCat) vCat.style.display = "block";
+  const isAlreadyShowing = vCat && vCat.style.display === "block";
+  
+  // Only hide/show views if not already showing the category view
+  if (!isAlreadyShowing) {
+    hideAllViews();
+    if (vCat) vCat.style.display = "block";
+  }
 
   const normalizedQuery = (query || "").trim().toLowerCase();
   const isNewQuery = normalizedQuery !== (AppState.currentSearchQuery || "");
@@ -802,7 +844,10 @@ function showSearchView(query, options = {}) {
   const catInput = document.getElementById("category-search-input");
   if (catInput && catInput.value !== query) catInput.value = query;
 
-  renderSearchShell(query, isNewQuery);
+  // Only re-render shell if query actually changed — avoid unnecessary DOM thrashing
+  if (isNewQuery || !isAlreadyShowing) {
+    renderSearchShell(query, isNewQuery);
+  }
 
   if (!query || !query.trim()) {
     const countEl = document.getElementById("category-metric-count");
@@ -1166,7 +1211,9 @@ async function executeAjaxDealsSearch(query, options = {}) {
   window.history.replaceState(null, "", newHash);
 
   try {
-    const apiBase = await autoDiscoverBackend();
+    // Use API_BASE directly — autoDiscoverBackend() runs at startup and updates API_BASE in-place
+    // No need to await it on every search (saves up to 1.5s per search)
+    const apiBase = API_BASE;
     const endpoint = `${apiBase}/deals/search?q=${encodeURIComponent(normalizedQuery)}${storesParam}${cardParam}${sortParam}${forceParam}`;
     const res = await fetch(endpoint, {
       signal: currentSignal,
@@ -1242,7 +1289,7 @@ function startLiveStatusPolling(productIds, card) {
     }
 
     try {
-      const apiBase = await autoDiscoverBackend();
+      const apiBase = API_BASE; // Use directly — no await overhead
       const cardParam = card && card !== "none" ? `&card=${encodeURIComponent(card)}` : "";
       const idsParam = encodeURIComponent(AppState.livePollingProductIds.join(","));
       const res = await fetch(`${apiBase}/deals/live-status?product_ids=${idsParam}${cardParam}`);
@@ -1355,7 +1402,7 @@ async function refreshSingleCardLivePrice(productId, event) {
   }
 
   try {
-    const apiBase = await autoDiscoverBackend();
+    const apiBase = API_BASE; // Use directly — no await overhead
     const res = await fetch(`${apiBase}/deals/${encodeURIComponent(productId)}/refresh`, {
       method: "POST",
     });
@@ -3757,9 +3804,9 @@ function renderDealCard(deal) {
   return `
     <div class="deal-card" data-vkey="${escapeHTML(vKey)}" data-deal-key="${escapeHTML(vKey)}" data-product-id="${escapeHTML(cardProductId)}" data-price="${price !== undefined ? price : 0}">
       <div class="card-header-tags">
-        <span class="store-badge">🏪 ${escapeHTML(store)}</span>
+        ${verdictBadgeHtml}
         ${dispPct > 0 ? `<span class="discount-badge-red">-${dispPct}%</span>` : ""}
-        ${stockBadgeHtml}
+        <span class="store-badge">🏪 ${escapeHTML(store)}</span>
         ${pulseBadgeHtml}
       </div>
 
@@ -3772,30 +3819,19 @@ function renderDealCard(deal) {
       <div class="card-price-row">
         <span class="card-price" id="card-price-${escapeHTML(cardProductId)}">${fmtINR(price)}</span>
         <span class="card-mrp" id="card-mrp-${escapeHTML(cardProductId)}" style="${mrp ? '' : 'display:none;'}">${mrp ? fmtINR(mrp) : ''}</span>
-        ${verdictBadgeHtml}
-        ${(deal.rating || deal.product_rating) ? `<span class="card-rating">★ ${Number(deal.rating || deal.product_rating).toFixed(1)}${deal.review_count ? ` (${Number(deal.review_count).toLocaleString()})` : ""}</span>` : ""}
+        ${(deal.rating || deal.product_rating) ? `<span class="card-rating">★ ${Number(deal.rating || deal.product_rating).toFixed(1)}</span>` : ""}
       </div>
 
       ${effCardHtml}
-
-      <div class="card-store-line">
-        <span>Available at <strong style="color: var(--text-primary); font-weight: 700;">${escapeHTML(store)}</strong> for <strong style="color: #059669; font-weight: 800;" id="card-avail-price-${escapeHTML(cardProductId)}">${fmtINR(price)}</strong></span>
-      </div>
-
-      <button type="button" class="btn-card-inspect-stability" onclick="navigateToProductDetail('${escapeHTML(cardProductId)}')">
-        📊 Audited Price Stability & Details →
-      </button>
 
       <div class="card-footer">
         <a href="${safeUrl(url)}" target="_blank" rel="noopener noreferrer" class="btn-buy-deal">
           Buy at ${escapeHTML(store)} ↗
         </a>
-        <button type="button" class="btn-refresh-single-deal" id="btn-refresh-${escapeHTML(cardProductId)}" onclick="refreshSingleCardLivePrice('${escapeHTML(cardProductId)}', event)" title="Check Live Price on Store">
-          ↻ Live Price
+        <button type="button" class="btn-card-inspect-compact" onclick="navigateToProductDetail('${escapeHTML(cardProductId)}')" title="View full price audit, stability, and history">
+          📊 Details
         </button>
-        <button type="button" class="btn-icon-action" title="View Price History" data-action="open-history" data-vkey="${escapeHTML(vKey)}" data-title="${escapeHTML(title)}" data-price="${price || 0}" data-store="${escapeHTML(store)}">📈 History</button>
         ${compareButtonHtml}
-        ${alertButtonHtml}
       </div>
     </div>
   `;
@@ -4530,8 +4566,13 @@ function renderSearchResultsWithPagination(container, deals) {
   const limit = AppState.currentSearchVisibleCount || 16;
   const visibleDeals = deals.slice(0, limit);
 
+  // Progressive rendering: render first 6 cards immediately, then batch the rest
+  const INSTANT_BATCH = 6;
+  const firstBatch = visibleDeals.slice(0, INSTANT_BATCH);
+  const restBatch = visibleDeals.slice(INSTANT_BATCH);
+
   const fragment = document.createDocumentFragment();
-  visibleDeals.forEach(deal => {
+  firstBatch.forEach(deal => {
     const temp = document.createElement("div");
     temp.innerHTML = renderDealCard(deal);
     const card = temp.firstElementChild;
@@ -4544,18 +4585,57 @@ function renderSearchResultsWithPagination(container, deals) {
   container.innerHTML = "";
   container.appendChild(fragment);
 
-  // If more deals remain beyond the visible limit, render a clean Load More button
-  if (deals.length > limit) {
-    const remaining = deals.length - limit;
-    const loadMoreWrap = document.createElement("div");
-    loadMoreWrap.className = "load-more-deals-wrap";
-    loadMoreWrap.id = "search-load-more-wrap";
-    loadMoreWrap.innerHTML = `
-      <button type="button" class="btn-load-more" onclick="loadMoreSearchResults()">
-        <span>Show More Deals (${remaining} more)</span> ↓
-      </button>
-    `;
-    container.appendChild(loadMoreWrap);
+  // Render remaining cards in requestAnimationFrame batches of 4 to avoid blocking main thread
+  if (restBatch.length > 0) {
+    let idx = 0;
+    const BATCH_SIZE = 4;
+    function renderNextBatch() {
+      const batch = restBatch.slice(idx, idx + BATCH_SIZE);
+      if (batch.length === 0) {
+        // All cards rendered, now add Load More button if needed
+        if (deals.length > limit) {
+          const remaining = deals.length - limit;
+          const loadMoreWrap = document.createElement("div");
+          loadMoreWrap.className = "load-more-deals-wrap";
+          loadMoreWrap.id = "search-load-more-wrap";
+          loadMoreWrap.innerHTML = `
+            <button type="button" class="btn-load-more" onclick="loadMoreSearchResults()">
+              <span>Show More Deals (${remaining} more)</span> ↓
+            </button>
+          `;
+          container.appendChild(loadMoreWrap);
+        }
+        return;
+      }
+      const frag = document.createDocumentFragment();
+      batch.forEach(deal => {
+        const temp = document.createElement("div");
+        temp.innerHTML = renderDealCard(deal);
+        const card = temp.firstElementChild;
+        if (card) {
+          card.classList.add("card-fade-in");
+          frag.appendChild(card);
+        }
+      });
+      container.appendChild(frag);
+      idx += BATCH_SIZE;
+      requestAnimationFrame(renderNextBatch);
+    }
+    requestAnimationFrame(renderNextBatch);
+  } else {
+    // If all visible deals fit in first batch, check for Load More
+    if (deals.length > limit) {
+      const remaining = deals.length - limit;
+      const loadMoreWrap = document.createElement("div");
+      loadMoreWrap.className = "load-more-deals-wrap";
+      loadMoreWrap.id = "search-load-more-wrap";
+      loadMoreWrap.innerHTML = `
+        <button type="button" class="btn-load-more" onclick="loadMoreSearchResults()">
+          <span>Show More Deals (${remaining} more)</span> ↓
+        </button>
+      `;
+      container.appendChild(loadMoreWrap);
+    }
   }
 }
 

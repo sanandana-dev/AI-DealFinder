@@ -4595,6 +4595,29 @@ button, input, select {
   transform: translateY(-1px);
 }
 
+/* Compact details button for search result cards */
+.btn-card-inspect-compact {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  background: rgba(249, 115, 22, 0.08);
+  border: 1px solid rgba(249, 115, 22, 0.22);
+  color: #ea580c;
+  font-weight: 700;
+  font-size: 11px;
+  padding: 5px 10px;
+  border-radius: var(--radius-md);
+  cursor: pointer;
+  transition: all 0.18s ease;
+  white-space: nowrap;
+}
+
+.btn-card-inspect-compact:hover {
+  background: rgba(249, 115, 22, 0.16);
+  border-color: #ea580c;
+  transform: translateY(-1px);
+}
+
 /* ==========================================================================
    Dedicated Product Intelligence & Audited Price Stability View
    ========================================================================== */
