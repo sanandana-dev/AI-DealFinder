@@ -928,7 +928,7 @@ async function runSearch(query, options = {}) {
   // 1. If not forcing refresh, check existing DOM or cache
   if (!force) {
     const container = document.getElementById("category-products-grid");
-    if (AppState.currentSearchQuery === normQ && container && container.children.length > 0 && !container.querySelector(".search-loading-single")) {
+    if (AppState.currentSearchQuery === normQ && container && container.children.length > 0 && !container.querySelector(".search-loading-single") && !container.querySelector(".skeleton-card") && !container.querySelector(".search-error-state")) {
       const savedY = _routeScrollPositions.get(targetRouteKey);
       if (savedY !== undefined) {
         requestAnimationFrame(() => window.scrollTo(0, savedY));
@@ -1167,6 +1167,72 @@ function triggerAjaxSearch(query, options = {}) {
 }
 window.triggerAjaxSearch = triggerAjaxSearch;
 
+// ---------------------------------------------------------------------------
+// Store status chip constants for per-store progressive rendering
+// ---------------------------------------------------------------------------
+const STORE_REGISTRY = [
+  { id: "amazon", label: "Amazon", icon: "🛒" },
+  { id: "flipkart", label: "Flipkart", icon: "🏬" },
+  { id: "croma", label: "Croma", icon: "📺" },
+  { id: "ajio", label: "AJIO", icon: "👕" },
+  { id: "tatacliq", label: "Tata CLiQ", icon: "🛍️" },
+  { id: "vijaysales", label: "Vijay Sales", icon: "🔌" },
+  { id: "reliancedigital", label: "Reliance Digital", icon: "⚡" },
+];
+
+function renderStoreStatusChips(storeStatuses) {
+  return STORE_REGISTRY.map(store => {
+    const st = storeStatuses[store.id] || "pending";
+    let cls = "store-chip-pending";
+    let statusIcon = "⏳";
+    let label = "Checking...";
+    if (st === "done") { cls = "store-chip-done"; statusIcon = "✅"; label = "Done"; }
+    else if (st === "failed") { cls = "store-chip-failed"; statusIcon = "⚠️"; label = "Failed"; }
+    else if (st === "timeout") { cls = "store-chip-timeout"; statusIcon = "⏱️"; label = "Timed out"; }
+    else if (st === "retrying") { cls = "store-chip-retrying"; statusIcon = "🔄"; label = "Retrying..."; }
+    else if (st === "skipped") { cls = "store-chip-skipped"; statusIcon = "⏭️"; label = "Skipped"; }
+    return `<span class="store-status-chip ${cls}" id="store-chip-${store.id}" title="${store.label}: ${label}">${store.icon} ${store.label} <span class="chip-status-icon">${statusIcon}</span></span>`;
+  }).join("");
+}
+
+function updateStoreChip(storeId, status) {
+  const el = document.getElementById(`store-chip-${storeId}`);
+  if (!el) return;
+  const store = STORE_REGISTRY.find(s => s.id === storeId);
+  if (!store) return;
+  let cls = "store-chip-pending";
+  let statusIcon = "⏳";
+  let label = "Checking...";
+  if (status === "done") { cls = "store-chip-done"; statusIcon = "✅"; label = "Done"; }
+  else if (status === "failed") { cls = "store-chip-failed"; statusIcon = "⚠️"; label = "Failed"; }
+  else if (status === "timeout") { cls = "store-chip-timeout"; statusIcon = "⏱️"; label = "Timed out"; }
+  else if (status === "retrying") { cls = "store-chip-retrying"; statusIcon = "🔄"; label = "Retrying..."; }
+  else if (status === "skipped") { cls = "store-chip-skipped"; statusIcon = "⏭️"; label = "Skipped"; }
+  el.className = `store-status-chip ${cls}`;
+  el.title = `${store.label}: ${label}`;
+  el.innerHTML = `${store.icon} ${store.label} <span class="chip-status-icon">${statusIcon}</span>`;
+}
+
+function renderSkeletonCards(count = 4) {
+  return Array.from({ length: count }, (_, i) => `
+    <div class="deal-card skeleton-card" style="animation: skeleton-pulse 1.2s ease-in-out infinite; animation-delay: ${i * 0.15}s;">
+      <div class="card-header-tags"><span class="skeleton-line" style="width:60px;height:18px;"></span> <span class="skeleton-line" style="width:40px;height:18px;"></span></div>
+      <div class="card-img-wrap"><div class="skeleton-line" style="width:100%;height:160px;border-radius:8px;"></div></div>
+      <div style="padding:0 12px 12px;">
+        <div class="skeleton-line" style="width:85%;height:14px;margin-bottom:8px;"></div>
+        <div class="skeleton-line" style="width:55%;height:14px;margin-bottom:12px;"></div>
+        <div style="display:flex;gap:8px;">
+          <div class="skeleton-line" style="width:70px;height:22px;"></div>
+          <div class="skeleton-line" style="width:50px;height:22px;"></div>
+        </div>
+      </div>
+    </div>
+  `).join("");
+}
+
+// ---------------------------------------------------------------------------
+// Per-store parallel fetch with progressive rendering, timeout, retry
+// ---------------------------------------------------------------------------
 async function executeAjaxDealsSearch(query, options = {}) {
   const container = document.getElementById("category-products-grid");
   const countEl = document.getElementById("category-metric-count");
@@ -1186,20 +1252,10 @@ async function executeAjaxDealsSearch(query, options = {}) {
   const thisSearchId = ++AppState.activeSearchId;
   AppState.currentSearchQuery = normalizedQuery.toLowerCase();
   AppState.isSearching = true;
+  AppState.currentSearchVisibleCount = 16;
 
   if (progressBar) progressBar.style.display = "block";
   if (countEl) countEl.textContent = "Searching...";
-
-  // Non-blocking loading state: only replace container if empty
-  if (container && (!container.children.length || container.querySelector(".search-loading-single") || container.querySelector(".search-empty-state"))) {
-    container.innerHTML = `
-      <div class="search-loading-single">
-        <div class="search-spinner-simple"></div>
-        <div class="search-loading-text">Searching verified deals across stores...</div>
-        <div class="search-loading-subtext">Scanning Amazon, Flipkart, Croma, AJIO, Tata CLiQ, and verified retailers</div>
-      </div>
-    `;
-  }
 
   const storesParam = (AppState.activeStores && AppState.activeStores.length) ? `&stores=${encodeURIComponent(AppState.activeStores.join(','))}` : "";
   const cardParam = (AppState.activeCard && AppState.activeCard !== "none") ? `&card=${encodeURIComponent(AppState.activeCard)}` : "";
@@ -1210,62 +1266,317 @@ async function executeAjaxDealsSearch(query, options = {}) {
   const newHash = `#/search?q=${encodeURIComponent(normalizedQuery)}${storesParam}${cardParam}${sortParam}`;
   window.history.replaceState(null, "", newHash);
 
-  try {
-    // Use API_BASE directly — autoDiscoverBackend() runs at startup and updates API_BASE in-place
-    // No need to await it on every search (saves up to 1.5s per search)
-    const apiBase = API_BASE;
-    const endpoint = `${apiBase}/deals/search?q=${encodeURIComponent(normalizedQuery)}${storesParam}${cardParam}${sortParam}${forceParam}`;
-    const res = await fetch(endpoint, {
-      signal: currentSignal,
-      headers: { "Accept": "application/json" },
-    });
+  // Initialize store status chips + skeleton cards for instant visual feedback
+  const storeStatuses = {};
+  STORE_REGISTRY.forEach(s => { storeStatuses[s.id] = "pending"; });
+  if (container) {
+    container.innerHTML = `
+      <div class="search-store-status-bar" id="search-store-status-bar">
+        ${renderStoreStatusChips(storeStatuses)}
+      </div>
+      <div class="search-progress-text" id="search-progress-text">Querying catalog and live retailers...</div>
+      <div class="search-results-progressive" id="search-results-progressive">
+        ${renderSkeletonCards(4)}
+      </div>
+    `;
+  }
 
+  const allProducts = []; // accumulated across all stages
+  let catalogResolved = false;
+  let liveResolved = false;
+
+  // Helper: merge new products into allProducts, dedupe by variant_key, re-sort, re-render
+  function mergeAndRender(newProducts, source) {
     if (currentSignal.aborted || thisSearchId !== AppState.activeSearchId) return;
-
-    if (!res.ok) {
-      await executeNaturalSearch(normalizedQuery, options);
-      return;
-    }
-
-    const data = await res.json();
-    if (currentSignal.aborted || thisSearchId !== AppState.activeSearchId) return;
-
-    // Cache in client storage (60m TTL)
-    setCacheItem("search", normalizedQuery.toLowerCase(), data);
-
-    const rawProducts = data.products || [];
-    const normalized = rawProducts.map(normalizeProductToCard);
-    AppState.categoryDealsCache["search"] = normalized;
-
-    if (countEl) countEl.textContent = `${data.total_matches || normalized.length} products`;
-
-    if (container) {
-      if (normalized.length === 0) {
-        container.innerHTML = renderEmptyState(
-          `No verified deals found matching "${escapeHTML(normalizedQuery)}". Try another search or adjust retailer / card filters.`
-        );
+    for (const p of newProducts) {
+      const key = p.variant_key || p.product_id || `${p.title}|${p.store}`;
+      const existingIdx = allProducts.findIndex(e =>
+        (e.variant_key && e.variant_key === p.variant_key) ||
+        (e.product_id && e.product_id === p.product_id)
+      );
+      if (existingIdx >= 0) {
+        // Prefer live/fresher data over catalog
+        if (source === "live") allProducts[existingIdx] = p;
       } else {
-        renderSearchResultsWithPagination(container, normalized);
+        allProducts.push(p);
       }
     }
+
+    // Sort by deal score descending
+    allProducts.sort((a, b) => {
+      const scoreA = typeof a.deal_score === "number" ? a.deal_score : (a.deal_score === "BUY" ? 90 : a.deal_score === "WAIT" ? 50 : 20);
+      const scoreB = typeof b.deal_score === "number" ? b.deal_score : (b.deal_score === "BUY" ? 90 : b.deal_score === "WAIT" ? 50 : 20);
+      return scoreB - scoreA;
+    });
+
+    AppState.categoryDealsCache["search"] = allProducts;
+    if (countEl) countEl.textContent = `${allProducts.length} products`;
+
+    // Progressively render into the results container
+    const resultsContainer = document.getElementById("search-results-progressive") || container;
+    if (resultsContainer && allProducts.length > 0) {
+      resultsContainer.innerHTML = "";
+      resultsContainer.className = "products-grid";
+      const limit = AppState.currentSearchVisibleCount || 16;
+      const visible = allProducts.slice(0, limit);
+      const fragment = document.createDocumentFragment();
+      visible.forEach(deal => {
+        const temp = document.createElement("div");
+        temp.innerHTML = renderDealCard(deal);
+        const card = temp.firstElementChild;
+        if (card) {
+          card.classList.add("card-fade-in");
+          fragment.appendChild(card);
+        }
+      });
+      resultsContainer.appendChild(fragment);
+      if (allProducts.length > limit) {
+        const remaining = allProducts.length - limit;
+        const loadMoreWrap = document.createElement("div");
+        loadMoreWrap.className = "load-more-deals-wrap";
+        loadMoreWrap.id = "search-load-more-wrap";
+        loadMoreWrap.innerHTML = `<button type="button" class="btn-load-more" onclick="loadMoreSearchResults()"><span>Show More Deals (${remaining} more)</span> ↓</button>`;
+        resultsContainer.appendChild(loadMoreWrap);
+      }
+    }
+  }
+
+  // Helper: fetch with timeout + 1 retry on 5xx/network error
+  async function fetchWithRetry(url, signal, timeoutMs = 10000) {
+    async function attempt() {
+      const ctrl = new AbortController();
+      const tmId = setTimeout(() => ctrl.abort(), timeoutMs);
+      // Link parent signal
+      if (signal.aborted) { clearTimeout(tmId); throw new DOMException("Aborted", "AbortError"); }
+      signal.addEventListener("abort", () => ctrl.abort(), { once: true });
+      try {
+        const r = await fetch(url, { signal: ctrl.signal, headers: { "Accept": "application/json" } });
+        clearTimeout(tmId);
+        return r;
+      } catch (e) {
+        clearTimeout(tmId);
+        throw e;
+      }
+    }
+    try {
+      const r = await attempt();
+      if (r.ok || r.status < 500) return r;
+      // 5xx: retry once after 500ms
+      await new Promise(res => setTimeout(res, 500));
+      return await attempt();
+    } catch (e) {
+      if (e.name === "AbortError") throw e;
+      // Network failure: retry once after 300ms
+      await new Promise(res => setTimeout(res, 300));
+      return await attempt();
+    }
+  }
+
+  try {
+    const apiBase = API_BASE;
+
+    // =========================================================================
+    // STAGE 1: Fast catalog search (/api/v1/deals/search) — should respond <100ms
+    // =========================================================================
+    const catalogEndpoint = `${apiBase}/deals/search?q=${encodeURIComponent(normalizedQuery)}${storesParam}${cardParam}${sortParam}${forceParam}`;
+
+    const catalogPromise = (async () => {
+      try {
+        const res = await fetchWithRetry(catalogEndpoint, currentSignal, 8000);
+        if (currentSignal.aborted || thisSearchId !== AppState.activeSearchId) return null;
+        if (!res.ok) return null;
+        const data = await res.json();
+        catalogResolved = true;
+        // Update cache
+        setCacheItem("search", normalizedQuery.toLowerCase(), data);
+        const rawProducts = data.products || [];
+        const normalized = rawProducts.map(normalizeProductToCard);
+
+        // Update progress text
+        const progText = document.getElementById("search-progress-text");
+        if (progText) {
+          if (normalized.length > 0) {
+            progText.textContent = `Found ${normalized.length} catalog deals. Checking live retailers for more...`;
+          } else {
+            progText.textContent = "Catalog empty for this query. Scanning live retailers...";
+          }
+        }
+
+        if (normalized.length > 0) {
+          mergeAndRender(normalized, "catalog");
+        }
+
+        // Start live status polling for stale items
+        if (data.product_ids && data.product_ids.length > 0) {
+          startLiveStatusPolling(data.product_ids, AppState.activeCard);
+        }
+
+        return data;
+      } catch (err) {
+        if (err.name === "AbortError") throw err;
+        console.warn("[STAGE1] Catalog search failed:", err);
+        return null;
+      }
+    })();
+
+    // =========================================================================
+    // STAGE 2: Live retailer search (/api/v1/search) — fires in parallel,
+    //          results merge progressively as each store responds.
+    //          Has a 10s timeout; never blocks Stage 1 results.
+    // =========================================================================
+    const liveEndpoint = `${apiBase}/search?q=${encodeURIComponent(normalizedQuery)}${forceParam}`;
+
+    const livePromise = (async () => {
+      try {
+        // Mark all stores as pending
+        STORE_REGISTRY.forEach(s => updateStoreChip(s.id, "pending"));
+
+        const res = await fetchWithRetry(liveEndpoint, currentSignal, 18000);
+        if (currentSignal.aborted || thisSearchId !== AppState.activeSearchId) return null;
+        if (!res.ok) {
+          // Mark all stores as failed
+          STORE_REGISTRY.forEach(s => updateStoreChip(s.id, "failed"));
+          return null;
+        }
+        const data = await res.json();
+        liveResolved = true;
+
+        // Update per-store status chips from source_results / source_errors
+        const sourceResults = data.source_results || [];
+        const sourceErrors = data.source_errors || [];
+        const storesDone = new Set();
+
+        for (const sr of sourceResults) {
+          const sid = (sr.store_id || "").toLowerCase().replace(/[_ ]/g, "");
+          const matchedStore = STORE_REGISTRY.find(s => sid.includes(s.id) || s.id.includes(sid));
+          if (matchedStore) {
+            const st = sr.status === "timeout" ? "timeout" : (sr.status === "success" || sr.status === "no_results" ? "done" : "failed");
+            updateStoreChip(matchedStore.id, st);
+            storesDone.add(matchedStore.id);
+          }
+        }
+        // Mark remaining as done (they might not have explicit source_results)
+        STORE_REGISTRY.forEach(s => {
+          if (!storesDone.has(s.id)) updateStoreChip(s.id, "done");
+        });
+
+        // Normalize and merge live results
+        const rawProducts = data.products || data.results || [];
+        const normalized = rawProducts.map(normalizeProductToCard);
+        if (normalized.length > 0) {
+          mergeAndRender(normalized, "live");
+        }
+
+        // Update cache with the richer live data
+        if (normalized.length > 0) {
+          setCacheItem("search", normalizedQuery.toLowerCase(), data);
+        }
+
+        return data;
+      } catch (err) {
+        if (err.name === "AbortError") throw err;
+        console.warn("[STAGE2] Live search failed:", err);
+        // Mark all stores as failed
+        STORE_REGISTRY.forEach(s => updateStoreChip(s.id, "failed"));
+        return null;
+      }
+    })();
+
+    // Wait for both stages to settle (neither blocks the other)
+    const [catalogResult, liveResult] = await Promise.allSettled([catalogPromise, livePromise]);
+
+    if (currentSignal.aborted || thisSearchId !== AppState.activeSearchId) return;
+
+    // =========================================================================
+    // FINAL: Assess results and show appropriate UI
+    // =========================================================================
+    const catalogData = catalogResult.status === "fulfilled" ? catalogResult.value : null;
+    const liveData = liveResult.status === "fulfilled" ? liveResult.value : null;
 
     // Sync metrics
     const storesBadge = document.getElementById("category-metric-stores");
     if (storesBadge) {
-      storesBadge.textContent = `${(AppState.activeStores && AppState.activeStores.length) || 7} stores active`;
+      const storesCompared = liveData?.stores_compared || (AppState.activeStores?.length) || 7;
+      storesBadge.textContent = `${storesCompared} stores checked`;
     }
 
-    // Stage 2: Background AJAX Polling Loop for Stale / Verifying items
-    if (data.product_ids && data.product_ids.length > 0) {
-      startLiveStatusPolling(data.product_ids, AppState.activeCard);
+    // Update progress text to final state
+    const progText = document.getElementById("search-progress-text");
+    if (progText) {
+      if (allProducts.length > 0) {
+        progText.textContent = `Found ${allProducts.length} deals across retailers`;
+        progText.className = "search-progress-text search-progress-done";
+      } else {
+        progText.textContent = "";
+      }
     }
+
+    // Update cache indicator
+    const cacheIndicator = document.getElementById("search-cache-indicator");
+    if (cacheIndicator) {
+      cacheIndicator.textContent = "Checked just now · live";
+      cacheIndicator.style.display = "inline-block";
+    }
+    const refreshLiveBtn = document.getElementById("btn-refresh-live-prices");
+    if (refreshLiveBtn) refreshLiveBtn.style.display = "inline-flex";
+
+    // Handle complete failure (both stages returned nothing)
+    if (allProducts.length === 0 && container) {
+      const liveWarnings = liveData?.warnings || [];
+      const liveSourceErrors = liveData?.source_errors || [];
+      const hasStoreErrors = liveSourceErrors.length > 0;
+      const allFailed = liveData?.status === "all_failed" || liveData?.status === "timeout";
+
+      if (allFailed || (!catalogData && !liveData)) {
+        // Backend fully unreachable or all stores failed
+        container.innerHTML = `
+          <div class="search-store-status-bar" id="search-store-status-bar">
+            ${document.getElementById("search-store-status-bar")?.innerHTML || ""}
+          </div>
+          <div class="search-error-state">
+            <div class="search-error-icon">⚠️</div>
+            <p class="search-error-title">${!catalogData && !liveData ? "Could not connect to the DealFinder backend." : "All retailer stores are temporarily unavailable."}</p>
+            <p class="search-error-desc">${!catalogData && !liveData
+              ? "Make sure the backend server is running on port 8000 and try again."
+              : (liveWarnings[0] || "Live stores are rate-limited or temporarily blocked. Try again in a moment.")}</p>
+            <button type="button" class="btn-try-again" onclick="executeAjaxDealsSearch('${escapeHTML(normalizedQuery).replace(/'/g, "\\'")}', { force: true })">Retry Search</button>
+          </div>
+        `;
+      } else {
+        // Stores responded but found nothing for this query
+        container.innerHTML = `
+          <div class="search-store-status-bar" id="search-store-status-bar">
+            ${document.getElementById("search-store-status-bar")?.innerHTML || ""}
+          </div>
+          ${renderEmptyState(
+            `No verified deals found matching "${escapeHTML(normalizedQuery)}". Try searching for iPhone 16, gaming laptop, or running shoes.`,
+            `executeAjaxDealsSearch('${escapeHTML(normalizedQuery).replace(/'/g, "\\'")}', { force: true })`
+          )}
+          ${hasStoreErrors ? `<div class="search-store-errors" style="margin-top:12px;text-align:center;font-size:12px;color:var(--text-muted);">${liveSourceErrors.map(e => `<span class="store-chip-tag" style="background:rgba(239,68,68,0.08);color:#dc2626;border:1px solid rgba(239,68,68,0.2);font-size:11px;padding:2px 8px;border-radius:12px;margin:2px;">⚠️ ${escapeHTML(typeof e === 'string' ? e : (e.store_name || e.store_id || 'Store') + ': ' + (e.error || e.status || 'error'))}</span>`).join("")}</div>` : ""}
+        `;
+      }
+    }
+
   } catch (err) {
     if (err.name === "AbortError" || currentSignal.aborted || thisSearchId !== AppState.activeSearchId) return;
-    console.warn("[AJAX_SEARCH] Falling back to natural search:", err);
-    await executeNaturalSearch(normalizedQuery, options);
+    console.error("[SEARCH] Unhandled error in executeAjaxDealsSearch:", err);
+    if (container && thisSearchId === AppState.activeSearchId) {
+      if (countEl) countEl.textContent = "0 products";
+      container.innerHTML = `
+        <div class="search-error-state">
+          <div class="search-error-icon">⚠️</div>
+          <p class="search-error-title">Search failed unexpectedly.</p>
+          <p class="search-error-desc">${escapeHTML(err.message || "A network error occurred. Check if the backend is running.")}</p>
+          <button type="button" class="btn-try-again" onclick="executeAjaxDealsSearch('${escapeHTML(normalizedQuery).replace(/'/g, "\\'")}', { force: true })">Retry Search</button>
+        </div>
+      `;
+    }
   } finally {
     if (progressBar) progressBar.style.display = "none";
     AppState.isSearching = false;
+    setSearchButtonsLoading(false);
+    updateCancelButtonVisibility(false);
+    setGlobalSyncState(false);
   }
 }
 window.executeAjaxDealsSearch = executeAjaxDealsSearch;
