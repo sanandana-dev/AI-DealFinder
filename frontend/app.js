@@ -579,13 +579,25 @@ function initRouting() {
   handleRouteChange();
 }
 
+// Guard flag: suppress hashchange events triggered by our own replaceState/pushState
+let _suppressHashChange = false;
+
 function handleRouteChange() {
+  // If this hashchange was triggered by our own code (replaceState guard), skip it
+  if (_suppressHashChange) {
+    console.debug("[DEALFINDER:ROUTE] Suppressed self-triggered hashchange");
+    return;
+  }
+
   const hash = window.location.hash || "#dashboard";
   const targetRouteKey = getRouteKeyFromHash(hash);
+
+  console.debug(`[DEALFINDER:ROUTE] hashchange → hash="${hash}" routeKey="${targetRouteKey}" current="${AppState.currentRouteKey}"`);
 
   // A1: If target route is already rendered with the exact same view and params, do nothing: no fetch, no re-render!
   if (AppState.currentRouteKey === targetRouteKey) {
     updateActiveNav(hash);
+    console.debug("[DEALFINDER:ROUTE] Same route key — skipping re-render");
     return;
   }
 
@@ -919,6 +931,8 @@ async function runSearch(query, options = {}) {
   const force = Boolean(options.force);
   const targetRouteKey = `search:${normQ}`;
 
+  console.debug(`[DEALFINDER:SEARCH] runSearch("${rawQ}") force=${force}`);
+
   showSearchView(rawQ, options);
 
   if (!rawQ) {
@@ -929,6 +943,7 @@ async function runSearch(query, options = {}) {
   if (!force) {
     const container = document.getElementById("category-products-grid");
     if (AppState.currentSearchQuery === normQ && container && container.children.length > 0 && !container.querySelector(".search-loading-single") && !container.querySelector(".skeleton-card") && !container.querySelector(".search-error-state")) {
+      console.debug(`[DEALFINDER:SEARCH] DOM cache hit for "${normQ}" — skipping re-fetch`);
       const savedY = _routeScrollPositions.get(targetRouteKey);
       if (savedY !== undefined) {
         requestAnimationFrame(() => window.scrollTo(0, savedY));
@@ -938,6 +953,7 @@ async function runSearch(query, options = {}) {
 
     const cached = getCacheItem("search", normQ);
     if (cached && cached.data) {
+      console.debug(`[DEALFINDER:SEARCH] Memory cache hit for "${normQ}" — rendering from cache`);
       renderSearchResultsFromCache(rawQ, cached);
       return;
     }
@@ -1240,6 +1256,9 @@ async function executeAjaxDealsSearch(query, options = {}) {
   const normalizedQuery = (query || "").trim();
   if (!normalizedQuery) return;
 
+  console.debug(`[DEALFINDER:SEARCH] Starting search for "${normalizedQuery}" (force=${!!options.force})`);
+  const searchStartTime = performance.now();
+
   showSearchView(normalizedQuery, options);
 
   // Abort previous in-flight AJAX search request
@@ -1262,9 +1281,12 @@ async function executeAjaxDealsSearch(query, options = {}) {
   const sortParam = AppState.activeSort ? `&sort=${encodeURIComponent(AppState.activeSort)}` : "";
   const forceParam = options.force ? "&refresh=true" : "";
 
-  // Shallow URL update without full-page reload
+  // Shallow URL update without full-page reload (suppress hashchange to avoid re-entry)
   const newHash = `#/search?q=${encodeURIComponent(normalizedQuery)}${storesParam}${cardParam}${sortParam}`;
+  _suppressHashChange = true;
   window.history.replaceState(null, "", newHash);
+  // replaceState shouldn't trigger hashchange, but guard with rAF just in case
+  requestAnimationFrame(() => { _suppressHashChange = false; });
 
   // Initialize store status chips + skeleton cards for instant visual feedback
   const storeStatuses = {};
@@ -1343,6 +1365,7 @@ async function executeAjaxDealsSearch(query, options = {}) {
 
   // Helper: fetch with timeout + 1 retry on 5xx/network error
   async function fetchWithRetry(url, signal, timeoutMs = 10000) {
+    const fetchStart = performance.now();
     async function attempt() {
       const ctrl = new AbortController();
       const tmId = setTimeout(() => ctrl.abort(), timeoutMs);
@@ -1352,9 +1375,13 @@ async function executeAjaxDealsSearch(query, options = {}) {
       try {
         const r = await fetch(url, { signal: ctrl.signal, headers: { "Accept": "application/json" } });
         clearTimeout(tmId);
+        const elapsed = Math.round(performance.now() - fetchStart);
+        console.debug(`[DEALFINDER:FETCH] ${r.ok ? '✓' : '✗'} GET ${url} → ${r.status} ${r.statusText} (${elapsed}ms)`);
         return r;
       } catch (e) {
         clearTimeout(tmId);
+        const elapsed = Math.round(performance.now() - fetchStart);
+        console.debug(`[DEALFINDER:FETCH] ✗ GET ${url} → ${e.name}: ${e.message} (${elapsed}ms)`);
         throw e;
       }
     }
@@ -1362,11 +1389,13 @@ async function executeAjaxDealsSearch(query, options = {}) {
       const r = await attempt();
       if (r.ok || r.status < 500) return r;
       // 5xx: retry once after 500ms
+      console.debug(`[DEALFINDER:FETCH] Retrying ${url} after 5xx...`);
       await new Promise(res => setTimeout(res, 500));
       return await attempt();
     } catch (e) {
       if (e.name === "AbortError") throw e;
       // Network failure: retry once after 300ms
+      console.debug(`[DEALFINDER:FETCH] Retrying ${url} after network error...`);
       await new Promise(res => setTimeout(res, 300));
       return await attempt();
     }
@@ -1379,6 +1408,7 @@ async function executeAjaxDealsSearch(query, options = {}) {
     // STAGE 1: Fast catalog search (/api/v1/deals/search) — should respond <100ms
     // =========================================================================
     const catalogEndpoint = `${apiBase}/deals/search?q=${encodeURIComponent(normalizedQuery)}${storesParam}${cardParam}${sortParam}${forceParam}`;
+    console.debug(`[DEALFINDER:SEARCH] Stage 1 (catalog): ${catalogEndpoint}`);
 
     const catalogPromise = (async () => {
       try {
@@ -1425,6 +1455,7 @@ async function executeAjaxDealsSearch(query, options = {}) {
     //          Has a 10s timeout; never blocks Stage 1 results.
     // =========================================================================
     const liveEndpoint = `${apiBase}/search?q=${encodeURIComponent(normalizedQuery)}${forceParam}`;
+    console.debug(`[DEALFINDER:SEARCH] Stage 2 (live): ${liveEndpoint}`);
 
     const livePromise = (async () => {
       try {
@@ -1490,6 +1521,8 @@ async function executeAjaxDealsSearch(query, options = {}) {
     // =========================================================================
     // FINAL: Assess results and show appropriate UI
     // =========================================================================
+    const searchElapsedMs = Math.round(performance.now() - searchStartTime);
+    console.debug(`[DEALFINDER:SEARCH] Both stages settled in ${searchElapsedMs}ms — ${allProducts.length} total products`);
     const catalogData = catalogResult.status === "fulfilled" ? catalogResult.value : null;
     const liveData = liveResult.status === "fulfilled" ? liveResult.value : null;
 
@@ -4037,112 +4070,35 @@ function renderDealCard(deal) {
   if (deal.variant_key) AppState.productDetailsCache[deal.variant_key] = deal;
   if (deal.id) AppState.productDetailsCache[String(deal.id)] = deal;
 
-  // Feature permission flags
-  const hasCompare = canUseFeature("compare");
-  const hasPriceAlerts = canUseFeature("price_alerts");
-
-  let compareButtonHtml = "";
-  if (hasCompare) {
-    const isSelected = isProductSelectedForCompare(vKey);
-    compareButtonHtml = `
-      <button class="btn-compare-action ${isSelected ? 'active' : ''}" 
-              data-compare-vkey="${escapeHTML(vKey)}"
-              data-action="toggle-compare"
-              data-vkey="${escapeHTML(vKey)}"
-              data-title="${escapeHTML(title)}"
-              data-price="${price || 0}"
-              data-store="${escapeHTML(store)}"
-              data-image="${escapeHTML(imgUrl)}"
-              title="${isSelected ? 'Remove from comparison' : 'Add to comparison'}">
-        ${isSelected ? '✓ Added' : '+ Compare'}
-      </button>
-    `;
-  } else {
-    compareButtonHtml = `
-      <button class="btn-compare-action btn-compare-locked" 
-              title="Product Comparison 🔒 (Pro & Ultra)" 
-              data-action="upgrade-plan"
-              data-feature="compare">
-        + Compare 🔒
-      </button>
-    `;
-  }
-
-  let alertButtonHtml = "";
-  if (hasPriceAlerts) {
-    alertButtonHtml = `
-      <button class="btn-icon-action" title="Track Price Alerts" data-action="open-track" data-vkey="${escapeHTML(vKey)}" data-title="${escapeHTML(title)}" data-price="${price || 0}">
-        🔔
-      </button>
-    `;
-  } else {
-    alertButtonHtml = `
-      <button class="btn-icon-action btn-icon-locked" title="Price Alerts & Tracking 🔒 (Pro & Ultra)" data-action="upgrade-plan" data-feature="price_alerts">
-        🔔<span class="btn-lock-mini">🔒</span>
-      </button>
-    `;
-  }
-
-  const stockBadgeHtml = (deal.availability === "in_stock" || deal.in_stock) ?
-    `<span style="font-size: 11px; font-weight: 700; color: #059669; background: #ecfdf5; padding: 2px 7px; border-radius: 4px; border: 1px solid #a7f3d0;">● In Stock</span>` : "";
-
-  const isUpdating = Boolean(deal.is_updating || deal.verification_status === "stale_verifying");
-  const pulseBadgeHtml = `
-    <span class="live-verifying-pulse" id="pulse-badge-${escapeHTML(cardProductId)}" style="${isUpdating ? 'display:inline-flex;' : 'display:none;'}">
-      ● Verifying live price on ${escapeHTML(store)}...
-    </span>
-  `;
-
-  let verdict = "BUY";
-  if (typeof deal.deal_score === "string" && ["BUY", "WAIT", "AVOID"].includes(deal.deal_score.toUpperCase())) {
-    verdict = deal.deal_score.toUpperCase();
-  } else if (deal.deal_verdict && ["BUY", "WAIT", "AVOID"].includes(deal.deal_verdict.toUpperCase())) {
-    verdict = deal.deal_verdict.toUpperCase();
-  } else if (deal.recommendation && ["BUY", "WAIT", "AVOID"].includes(deal.recommendation.toUpperCase())) {
-    verdict = deal.recommendation.toUpperCase();
-  }
-  const verdictClass = verdict === "BUY" ? "verdict-buy" : (verdict === "WAIT" ? "verdict-wait" : "verdict-avoid");
-  const verdictBadgeHtml = `<span class="verdict-pill ${verdictClass}" id="card-verdict-${escapeHTML(cardProductId)}">${verdict}</span>`;
-
-  const effPrice = deal.effective_card_price;
-  const hasCardSavings = effPrice && effPrice < price;
-  const effCardHtml = `
-    <div class="card-effective-card-line" id="card-effective-${escapeHTML(cardProductId)}" style="${hasCardSavings ? 'display:flex;' : 'display:none;'}">
-      <span>💳 Net with ${escapeHTML(deal.card_label || 'Bank Offer')}: <strong style="color: #059669; font-weight: 800;">${effPrice ? fmtINR(effPrice) : ''}</strong></span>
-    </div>
-  `;
+  // Store icon map for clean display
+  const storeIcons = {
+    "amazon": "🛒", "amazon.in": "🛒", "flipkart": "🏬", "croma": "📺",
+    "ajio": "👕", "tatacliq": "🛍️", "tata cliq": "🛍️", "vijaysales": "🔌",
+    "vijay sales": "🔌", "reliancedigital": "⚡", "reliance digital": "⚡",
+    "snapdeal": "📦", "meesho": "🎁", "myntra": "👗"
+  };
+  const storeLower = store.toLowerCase().replace(/[.\s]/g, "");
+  const storeIcon = storeIcons[storeLower] || storeIcons[store.toLowerCase()] || "🏪";
 
   return `
-    <div class="deal-card" data-vkey="${escapeHTML(vKey)}" data-deal-key="${escapeHTML(vKey)}" data-product-id="${escapeHTML(cardProductId)}" data-price="${price !== undefined ? price : 0}">
-      <div class="card-header-tags">
-        ${verdictBadgeHtml}
-        ${dispPct > 0 ? `<span class="discount-badge-red">-${dispPct}%</span>` : ""}
-        <span class="store-badge">🏪 ${escapeHTML(store)}</span>
-        ${pulseBadgeHtml}
-      </div>
-
-      <div class="card-img-wrap" style="cursor: pointer;" onclick="navigateToProductDetail('${escapeHTML(cardProductId)}')">
+    <div class="deal-card deal-card-clean" data-vkey="${escapeHTML(vKey)}" data-deal-key="${escapeHTML(vKey)}" data-product-id="${escapeHTML(cardProductId)}" data-price="${price !== undefined ? price : 0}" onclick="navigateToProductDetail('${escapeHTML(cardProductId)}')" style="cursor:pointer;">
+      
+      <div class="card-img-wrap-clean">
+        ${dispPct > 0 ? `<span class="card-discount-badge">-${dispPct}%</span>` : ""}
         <img src="${safeUrl(imgUrl)}" alt="${escapeHTML(title)}" loading="lazy" class="deal-card-img" />
       </div>
 
-      <h3 class="card-title" title="${escapeHTML(title)}" style="cursor: pointer;" onclick="navigateToProductDetail('${escapeHTML(cardProductId)}')">${escapeHTML(title)}</h3>
+      <div class="card-body-clean">
+        <h3 class="card-title-clean" title="${escapeHTML(title)}">${escapeHTML(title)}</h3>
 
-      <div class="card-price-row">
-        <span class="card-price" id="card-price-${escapeHTML(cardProductId)}">${fmtINR(price)}</span>
-        <span class="card-mrp" id="card-mrp-${escapeHTML(cardProductId)}" style="${mrp ? '' : 'display:none;'}">${mrp ? fmtINR(mrp) : ''}</span>
-        ${(deal.rating || deal.product_rating) ? `<span class="card-rating">★ ${Number(deal.rating || deal.product_rating).toFixed(1)}</span>` : ""}
-      </div>
+        <div class="card-price-row-clean">
+          <span class="card-price-clean">${fmtINR(price)}</span>
+          ${mrp ? `<span class="card-mrp-clean">${fmtINR(mrp)}</span>` : ""}
+        </div>
 
-      ${effCardHtml}
-
-      <div class="card-footer">
-        <a href="${safeUrl(url)}" target="_blank" rel="noopener noreferrer" class="btn-buy-deal">
-          Buy at ${escapeHTML(store)} ↗
-        </a>
-        <button type="button" class="btn-card-inspect-compact" onclick="navigateToProductDetail('${escapeHTML(cardProductId)}')" title="View full price audit, stability, and history">
-          📊 Details
-        </button>
-        ${compareButtonHtml}
+        <div class="card-store-row-clean">
+          <span class="card-store-chip">${storeIcon} ${escapeHTML(store)}</span>
+        </div>
       </div>
     </div>
   `;
@@ -5391,6 +5347,7 @@ window.refreshCurrentView = refreshCurrentView;
 async function pollScannerStatus() {
   if (_isPollingScanner) return;
   _isPollingScanner = true;
+  console.debug("[DEALFINDER:SCANNER] Polling scanner status...");
 
   const dot = document.getElementById("scheduler-dot");
   const txt = document.getElementById("scheduler-status-text");
