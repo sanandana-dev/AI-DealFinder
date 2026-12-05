@@ -152,6 +152,14 @@ def parse_amazon_search_html(html: str, max_results: int = 5) -> List[RawOffer]:
                 else Availability.IN_STOCK
             )
 
+            # --- Seller ---
+            seller_name: Optional[str] = None
+            seller_el = card.select_one("span.a-size-small.a-color-secondary")
+            if seller_el:
+                stxt = seller_el.get_text(" ", strip=True)
+                if "sold by" in stxt.lower():
+                    seller_name = stxt.split(":", 1)[-1].strip() or None
+
             offers.append(
                 RawOffer(
                     store_id="amazon_in",
@@ -162,6 +170,7 @@ def parse_amazon_search_html(html: str, max_results: int = 5) -> List[RawOffer]:
                     mrp=mrp,
                     currency="INR",
                     availability=availability,
+                    seller_name=seller_name,
                     seller_rating=None,
                     rating=rating,
                     product_rating=rating,

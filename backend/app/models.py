@@ -522,6 +522,11 @@ class SearchResponse(BaseModel):
     top_result: Optional[VariantResult] = None
     warnings: List[str] = Field(default_factory=list)
     source_results: List[SourceResult] = Field(default_factory=list)
+    cache_status: Optional[str] = None
+    last_updated: Optional[str] = None
+    canonical_query: Optional[str] = None
+    discovery: Optional[Dict[str, Any]] = None
+    data_freshness: Optional[str] = None
 
 
 class VerifiedDiscount(BaseModel):

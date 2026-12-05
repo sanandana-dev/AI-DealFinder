@@ -32,6 +32,45 @@ class Settings(BaseSettings):
         extra="ignore",
     )
 
+    # --- Database & Queue (PostgreSQL + Redis) ---
+    database_url: str = "postgresql+asyncpg://dealfinder:dealfinder_dev_pw@localhost:5432/dealfinder"
+    redis_url: str = "redis://localhost:6379/0"
+    use_legacy_live_search: bool = False  # Feature flag during Phase 3 transition
+
+    # --- Per-Domain Rate Limiting & Circuit Breakers ---
+    domain_max_concurrency: int = 1
+    domain_min_interval_seconds: float = 3.0
+    domain_daily_budget: int = 500
+    domain_pause_failure_threshold: int = 3
+    domain_pause_window_seconds: int = 120
+
+    # --- Browser Use / LLM Configuration (Default: free local Ollama) ---
+    llm_provider: str = "ollama"  # ollama | openai | google | anthropic
+    ollama_base_url: str = "http://localhost:11434"
+    ollama_model: str = "qwen2.5:14b"
+    browser_use_max_steps: int = 8
+    browser_use_timeout_seconds: int = 45
+
+    @property
+    def sync_database_url(self) -> str:
+        """Return a synchronous SQLAlchemy URL for Alembic and CLI scripts."""
+        url = self.database_url
+        if url.startswith("postgresql+asyncpg://"):
+            return url.replace("postgresql+asyncpg://", "postgresql+psycopg://", 1)
+        if url.startswith("sqlite+aiosqlite://"):
+            return url.replace("sqlite+aiosqlite://", "sqlite://", 1)
+        return url
+
+    @property
+    def async_database_url(self) -> str:
+        """Return an async SQLAlchemy URL for FastAPI and arq workers."""
+        url = self.database_url
+        if url.startswith("postgresql://"):
+            return url.replace("postgresql://", "postgresql+asyncpg://", 1)
+        if url.startswith("postgresql+psycopg://"):
+            return url.replace("postgresql+psycopg://", "postgresql+asyncpg://", 1)
+        return url
+
     # --- Telegram ---
     telegram_bot_token: str = ""
     telegram_chat_ids: str = ""  # comma-separated chat/channel ids to broadcast to

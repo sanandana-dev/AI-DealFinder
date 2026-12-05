@@ -1,0 +1,13 @@
+{
+  "name": "dealfinder-edge-shield",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Zero-cost Cloudflare Worker Edge Shield with query normalization and caches.default SWR caching",
+  "scripts": {
+    "dev": "wrangler dev",
+    "deploy": "wrangler deploy"
+  },
+  "devDependencies": {
+    "wrangler": "^3.80.0"
+  }
+}

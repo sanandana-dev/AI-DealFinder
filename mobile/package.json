@@ -1,0 +1,15 @@
+{
+  "name": "dealfinder-mobile-monorepo",
+  "private": true,
+  "workspaces": [
+    "packages/engine",
+    "app"
+  ],
+  "scripts": {
+    "test:engine": "npm --workspace=packages/engine run test",
+    "build:engine": "npm --workspace=packages/engine run build",
+    "test:app": "npm --workspace=app run test",
+    "build:app": "npm --workspace=app run build",
+    "lint": "npm --workspace=packages/engine run typecheck && npm --workspace=app run typecheck"
+  }
+}

@@ -28,6 +28,7 @@ import httpx
 from ... import db
 from ...config import settings
 from ...models import StoreStatus
+from ...services.retailer_guard import retailer_guard
 from .ssrf import validate_url_for_ssrf
 
 logger = logging.getLogger("dealfinder.scraper")
@@ -56,11 +57,8 @@ def get_current_cache_policy() -> str:
     return scrape_cache_mode.get()
 
 
-try:
-    from curl_cffi.requests import AsyncSession as CurlSession
-    _CURL_CFFI_AVAILABLE = True
-except ImportError:
-    _CURL_CFFI_AVAILABLE = False
+# Decision D2: Honest plain httpx transport only (no curl_cffi TLS impersonation)
+_CURL_CFFI_AVAILABLE = False
 
 
 # Retained for backward compatibility
@@ -239,32 +237,6 @@ async def _fetch_single_attempt(
     async with _GLOBAL_SEMAPHORE:
         host_sem = await _acquire_host_rate_limit(hostname)
         try:
-            if _CURL_CFFI_AVAILABLE:
-                try:
-                    curl_headers = dict(headers)
-                    curl_headers.pop("Accept-Encoding", None)
-                    ua = curl_headers.get("User-Agent", "")
-                    if "dealfinder" in ua.lower() or "bot" in ua.lower():
-                        curl_headers.pop("User-Agent", None)
-                    async with CurlSession(impersonate="chrome120") as session:
-                        resp = await session.get(
-                            url,
-                            params=params,
-                            headers=curl_headers,
-                            timeout=timeout,
-                            allow_redirects=True,
-                            max_redirects=3,
-                        )
-                        return resp.text, resp.status_code
-                except asyncio.CancelledError:
-                    raise
-                except Exception as exc:
-                    err_str = str(exc).lower()
-                    if "timeout" in err_str:
-                        logger.warning("Timeout reached fetching %s via curl_cffi: %s", url, exc)
-                        return None, 408
-                    logger.debug("curl_cffi fetch error for %s, trying httpx fallback: %s", url, exc)
-
             current_url = url
             current_params = params
             redirect_hops = 0
@@ -369,6 +341,19 @@ async def fetch_html_ex(
             error_message="Disallowed by robots.txt",
         )
 
+    # 3. RetailerGuard Circuit Breaker check
+    parsed_host = urlparse(url).netloc.lower() or "unknown"
+    if not retailer_guard.allow_request(parsed_host):
+        logger.warning("[RetailerGuard] Circuit OPEN for %s — skipping live fetch for %s", parsed_host, url)
+        return FetchResult(
+            html=None,
+            status=503,
+            fetched_at=now,
+            from_cache=False,
+            store_status=StoreStatus.BLOCKED,
+            error_message=f"Circuit breaker OPEN for {parsed_host} (20m cooldown active)",
+        )
+
     mode = scrape_cache_mode.get()
     if not skip_delay and mode != "interactive":
         await polite_delay()
@@ -381,23 +366,25 @@ async def fetch_html_ex(
     else:
         effective_timeout = getattr(settings, "adapter_timeout_seconds", 12.0)
 
-    html, status = await _fetch_single_attempt(url, params, headers, effective_timeout)
+    async with retailer_guard.throttle(parsed_host):
+        html, status = await _fetch_single_attempt(url, params, headers, effective_timeout)
 
-    # Exponential backoff with jitter on upstream 429 rate limit
-    if status == 429:
-        max_rate_limit_retries = 1 if mode == "interactive" else 2
-        for attempt in range(max_rate_limit_retries):
-            backoff = (0.3 * (2 ** attempt)) + random.uniform(0.05, 0.2)
-            logger.info(
-                f"[Scraper] Upstream 429 rate limit for {url}; retrying after {backoff:.2f}s backoff (attempt {attempt+1}/{max_rate_limit_retries})"
-            )
-            await asyncio.sleep(backoff)
-            html, status = await _fetch_single_attempt(url, params, headers, effective_timeout)
-            if status != 429:
-                break
+        # Exponential backoff with jitter on upstream 429 rate limit
+        if status == 429:
+            max_rate_limit_retries = 1 if mode == "interactive" else 2
+            for attempt in range(max_rate_limit_retries):
+                backoff = (0.3 * (2 ** attempt)) + random.uniform(0.05, 0.2)
+                logger.info(
+                    f"[Scraper] Upstream 429 rate limit for {url}; retrying after {backoff:.2f}s backoff (attempt {attempt+1}/{max_rate_limit_retries})"
+                )
+                await asyncio.sleep(backoff)
+                html, status = await _fetch_single_attempt(url, params, headers, effective_timeout)
+                if status != 429:
+                    break
 
     fetch_time = datetime.now(timezone.utc)
     if status == 408:
+        retailer_guard.record_failure(parsed_host, reason="timeout", status_code=408)
         return FetchResult(
             html=None,
             status=408,
@@ -409,6 +396,7 @@ async def fetch_html_ex(
 
     if html and status == 200:
         if looks_blocked(html):
+            retailer_guard.record_failure(parsed_host, reason="captcha", status_code=200)
             return FetchResult(
                 html=html,
                 status=status,
@@ -417,6 +405,7 @@ async def fetch_html_ex(
                 store_status=StoreStatus.CAPTCHA,
                 error_message="Captcha or block challenge detected",
             )
+        retailer_guard.record_success(parsed_host)
         if use_cache:
             db.cache_set(key, html)
         return FetchResult(
@@ -428,6 +417,7 @@ async def fetch_html_ex(
         )
 
     if status == 429:
+        retailer_guard.record_failure(parsed_host, reason="rate_limited", status_code=429)
         return FetchResult(
             html=html,
             status=status,
@@ -438,6 +428,7 @@ async def fetch_html_ex(
         )
 
     if status in (401, 403, 503):
+        retailer_guard.record_failure(parsed_host, reason="blocked", status_code=status)
         return FetchResult(
             html=html,
             status=status,

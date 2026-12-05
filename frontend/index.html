@@ -119,13 +119,15 @@
 
             <!-- Large Search Input Bar -->
             <div class="hero-search-wrap">
-              <form id="hero-search-form" class="hero-search-box" action="javascript:void(0);" method="POST" onsubmit="event.preventDefault(); event.stopPropagation(); handleHeroSearchSubmit(event); return false;">
+              <form id="hero-search-form" class="hero-search-box" action="javascript:void(0);" method="POST"
+                onsubmit="event.preventDefault(); event.stopPropagation(); handleHeroSearchSubmit(event); return false;">
                 <span id="hero-search-icon" class="hero-search-icon">🔍</span>
                 <input type="text" id="hero-search-input" class="hero-search-input"
                   placeholder="Search for any product (iPhone 16, RTX 4060, or paste URL)..." autocomplete="off" />
                 <button type="button" id="hero-cancel-search-btn" class="cancel-search-btn" style="display: none;"
                   onclick="cancelActiveSearch()">✕ Cancel</button>
-                <button type="button" id="hero-search-submit-btn" class="hero-search-btn" onclick="handleHeroSearchSubmit(event)">Search</button>
+                <button type="button" id="hero-search-submit-btn" class="hero-search-btn"
+                  onclick="handleHeroSearchSubmit(event)">Search</button>
               </form>
             </div>
 
@@ -343,7 +345,8 @@
             <span id="category-metric-stores" class="metric-badge metric-badge-stores">Stores active</span>
             <span id="category-metric-audit" class="metric-badge metric-badge-audit">Catalog Verified</span>
             <span id="search-cache-indicator" class="metric-badge-cache" style="display: none;"></span>
-            <button type="button" id="btn-refresh-live-prices" class="btn-refresh-live" style="display: none;" onclick="window.refreshLivePrices()">🔄 Refresh live prices</button>
+            <button type="button" id="btn-refresh-live-prices" class="btn-refresh-live" style="display: none;"
+              onclick="window.refreshLivePrices()">🔄 Refresh live prices</button>
           </div>
 
           <!-- Store-Level Live Status Chips (Streaming Feedback) -->
@@ -354,13 +357,16 @@
 
           <!-- Secondary In-Page Search Bar -->
           <div style="margin-top: 16px; max-width: 580px;">
-            <form id="category-search-form" class="hero-search-box" style="box-shadow: var(--shadow-subtle);" action="javascript:void(0);" method="POST" onsubmit="event.preventDefault(); event.stopPropagation(); handleCategorySearchSubmit(event); return false;">
+            <form id="category-search-form" class="hero-search-box" style="box-shadow: var(--shadow-subtle);"
+              action="javascript:void(0);" method="POST"
+              onsubmit="event.preventDefault(); event.stopPropagation(); handleCategorySearchSubmit(event); return false;">
               <span class="hero-search-icon">🔍</span>
               <input type="text" id="category-search-input" class="hero-search-input"
                 placeholder="Search products, brands, or paste store URLs..." autocomplete="off" />
               <button type="button" id="category-cancel-search-btn" class="cancel-search-btn" style="display: none;"
                 onclick="cancelActiveSearch()">✕ Cancel</button>
-              <button type="button" id="category-search-submit-btn" class="hero-search-btn" onclick="handleCategorySearchSubmit(event)">Search</button>
+              <button type="button" id="category-search-submit-btn" class="hero-search-btn"
+                onclick="handleCategorySearchSubmit(event)">Search</button>
             </form>
           </div>
         </div>
@@ -423,25 +429,32 @@
           <span class="filter-label">Retailers:</span>
           <div class="store-checkboxes-group">
             <label class="store-checkbox-label">
-              <input type="checkbox" class="store-checkbox" value="amazon" checked onchange="handleStoreFilterChange()"> Amazon India
+              <input type="checkbox" class="store-checkbox" value="amazon" checked onchange="handleStoreFilterChange()">
+              Amazon India
             </label>
             <label class="store-checkbox-label">
-              <input type="checkbox" class="store-checkbox" value="flipkart" checked onchange="handleStoreFilterChange()"> Flipkart
+              <input type="checkbox" class="store-checkbox" value="flipkart" checked
+                onchange="handleStoreFilterChange()"> Flipkart
             </label>
             <label class="store-checkbox-label">
-              <input type="checkbox" class="store-checkbox" value="croma" checked onchange="handleStoreFilterChange()"> Croma
+              <input type="checkbox" class="store-checkbox" value="croma" checked onchange="handleStoreFilterChange()">
+              Croma
             </label>
             <label class="store-checkbox-label">
-              <input type="checkbox" class="store-checkbox" value="ajio" checked onchange="handleStoreFilterChange()"> AJIO
+              <input type="checkbox" class="store-checkbox" value="ajio" checked onchange="handleStoreFilterChange()">
+              AJIO
             </label>
             <label class="store-checkbox-label">
-              <input type="checkbox" class="store-checkbox" value="tatacliq" checked onchange="handleStoreFilterChange()"> Tata CLiQ
+              <input type="checkbox" class="store-checkbox" value="tatacliq" checked
+                onchange="handleStoreFilterChange()"> Tata CLiQ
             </label>
             <label class="store-checkbox-label">
-              <input type="checkbox" class="store-checkbox" value="vijaysales" checked onchange="handleStoreFilterChange()"> Vijay Sales
+              <input type="checkbox" class="store-checkbox" value="vijaysales" checked
+                onchange="handleStoreFilterChange()"> Vijay Sales
             </label>
             <label class="store-checkbox-label">
-              <input type="checkbox" class="store-checkbox" value="reliancedigital" checked onchange="handleStoreFilterChange()"> Reliance Digital
+              <input type="checkbox" class="store-checkbox" value="reliancedigital" checked
+                onchange="handleStoreFilterChange()"> Reliance Digital
             </label>
           </div>
         </div>
@@ -810,7 +823,8 @@
             <div style="font-size: 12px; color: var(--text-dim); text-transform: uppercase; font-weight: 700;">Scanner
               Architecture</div>
             <div id="scanner-state-label"
-              style="font-weight: 800; font-size: 15px; color: var(--text-main); margin-top: 2px;">🟢 PRO • Scans hourly</div>
+              style="font-weight: 800; font-size: 15px; color: var(--text-main); margin-top: 2px;">🟢 PRO • Scans hourly
+            </div>
           </div>
           <div style="text-align: right;">
             <div style="font-size: 11px; color: var(--text-dim);">Next Automatic Sweep</div>

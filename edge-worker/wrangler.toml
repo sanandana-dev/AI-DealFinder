@@ -1,0 +1,14 @@
+name = "dealfinder-edge-shield"
+main = "src/index.ts"
+compatibility_date = "2024-11-01"
+
+# Free-tier Workers configuration (no paid bindings required)
+[vars]
+# Update this to your public FastAPI origin URL when deploying (e.g., https://api.yourdomain.com)
+ORIGIN_URL = "http://127.0.0.1:8000"
+EDGE_CACHE_TTL_SECONDS = "900"
+EDGE_SWR_TTL_SECONDS = "3600"
+
+[dev]
+port = 8787
+local_protocol = "http"

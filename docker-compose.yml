@@ -1,7 +1,35 @@
-version: "3.8"
-
 services:
-  # Web API & Frontend server (Scheduler DISABLED)
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-dealfinder}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-dealfinder_dev_pw}
+      POSTGRES_DB: ${POSTGRES_DB:-dealfinder}
+    ports:
+      - "5432:5432"
+    volumes:
+      - pg_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-dealfinder} -d ${POSTGRES_DB:-dealfinder}"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+    restart: unless-stopped
+
+  redis:
+    image: redis:7-alpine
+    command: ["redis-server", "--appendonly", "yes"]
+    ports:
+      - "6379:6379"
+    volumes:
+      - redis_data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+    restart: unless-stopped
+
   api:
     build:
       context: .
@@ -10,58 +38,119 @@ services:
     ports:
       - "8000:8000"
     environment:
+      - APP_ENV=${APP_ENV:-production}
+      - DATABASE_URL=${DATABASE_URL:-postgresql+asyncpg://dealfinder:dealfinder_dev_pw@postgres:5432/dealfinder}
+      - REDIS_URL=${REDIS_URL:-redis://redis:6379/0}
       - SCHEDULER_ENABLED=false
       - RUN_SCHEDULER=false
-      - APP_ENV=production
-      - DEALS_DB_PATH=/app/backend/data/deals.db
-    volumes:
-      - dealfinder_data:/app/backend/data
-    restart: unless-stopped
+      - ENABLE_WEB_SCHEDULER=false
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
     healthcheck:
       test: ["CMD-SHELL", "curl -f http://localhost:8000/api/v1/health || exit 1"]
       interval: 30s
       timeout: 5s
       retries: 3
       start_period: 10s
+    restart: unless-stopped
 
-  # Dedicated Background Worker (Owns the 10-Minute APScheduler)
-  worker:
+  worker-http:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    command: ["arq", "app.workers.http_worker.WorkerSettings"]
+    environment:
+      - APP_ENV=${APP_ENV:-production}
+      - DATABASE_URL=${DATABASE_URL:-postgresql+asyncpg://dealfinder:dealfinder_dev_pw@postgres:5432/dealfinder}
+      - REDIS_URL=${REDIS_URL:-redis://redis:6379/0}
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    restart: unless-stopped
+
+  worker-playwright:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    command: ["arq", "app.workers.playwright_worker.WorkerSettings"]
+    environment:
+      - APP_ENV=${APP_ENV:-production}
+      - DATABASE_URL=${DATABASE_URL:-postgresql+asyncpg://dealfinder:dealfinder_dev_pw@postgres:5432/dealfinder}
+      - REDIS_URL=${REDIS_URL:-redis://redis:6379/0}
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    restart: unless-stopped
+
+  worker-browser-use:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    command: ["arq", "app.workers.browser_use_worker.WorkerSettings"]
+    environment:
+      - APP_ENV=${APP_ENV:-production}
+      - DATABASE_URL=${DATABASE_URL:-postgresql+asyncpg://dealfinder:dealfinder_dev_pw@postgres:5432/dealfinder}
+      - REDIS_URL=${REDIS_URL:-redis://redis:6379/0}
+      - LLM_PROVIDER=${LLM_PROVIDER:-ollama}
+      - OLLAMA_BASE_URL=${OLLAMA_BASE_URL:-http://host.docker.internal:11434}
+      - OLLAMA_MODEL=${OLLAMA_MODEL:-qwen2.5:14b}
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    restart: unless-stopped
+
+  scheduler:
     build:
       context: .
       dockerfile: Dockerfile
     command: ["python", "-m", "app.worker"]
     environment:
+      - APP_ENV=${APP_ENV:-production}
+      - DATABASE_URL=${DATABASE_URL:-postgresql+asyncpg://dealfinder:dealfinder_dev_pw@postgres:5432/dealfinder}
+      - REDIS_URL=${REDIS_URL:-redis://redis:6379/0}
       - SCHEDULER_ENABLED=true
       - RUN_SCHEDULER=true
-      - APP_ENV=production
-      - DEALS_DB_PATH=/app/backend/data/deals.db
-      - DEAL_SCAN_INTERVAL_MINUTES=10
-    volumes:
-      - dealfinder_data:/app/backend/data
-    restart: unless-stopped
+      - DEAL_SCAN_INTERVAL_MINUTES=${DEAL_SCAN_INTERVAL_MINUTES:-60}
     depends_on:
-      api:
+      postgres:
         condition: service_healthy
+      redis:
+        condition: service_healthy
+    restart: unless-stopped
 
-  # Optional Telegram Bot (Scheduler DISABLED)
   bot:
     build:
       context: .
       dockerfile: Dockerfile
     command: ["python", "-m", "app.bot.main"]
     environment:
+      - APP_ENV=${APP_ENV:-production}
+      - DATABASE_URL=${DATABASE_URL:-postgresql+asyncpg://dealfinder:dealfinder_dev_pw@postgres:5432/dealfinder}
+      - REDIS_URL=${REDIS_URL:-redis://redis:6379/0}
       - SCHEDULER_ENABLED=false
       - RUN_SCHEDULER=false
-      - APP_ENV=production
-      - DEALS_DB_PATH=/app/backend/data/deals.db
       - TELEGRAM_BOT_TOKEN=${TELEGRAM_BOT_TOKEN:-}
       - TELEGRAM_CHAT_IDS=${TELEGRAM_CHAT_IDS:-}
-    volumes:
-      - dealfinder_data:/app/backend/data
-    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
     profiles:
       - bot
+    restart: unless-stopped
 
 volumes:
-  dealfinder_data:
+  pg_data:
+    driver: local
+  redis_data:
     driver: local

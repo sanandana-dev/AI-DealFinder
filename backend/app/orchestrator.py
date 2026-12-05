@@ -105,30 +105,8 @@ def real_adapters() -> List[BaseStoreAdapter]:
 
 
 async def run_search_with_fallback(query: str, use_cache: bool = True) -> SearchResponse:
-    """Runs the real adapters; if literally nothing came back (all stores
-    blocked/empty), retries once with the free DuckDuckGo web-search
-    fallback added in, per the product's zero-cost fallback requirement.
-    Bot handlers should call this instead of run_search directly."""
-    from .adapters.scrapers.ddg_fallback import DuckDuckGoFallbackAdapter
-
-    response = await run_search(query, real_adapters(), use_cache=use_cache)
-    if response.total_matches == 0:
-        try:
-            fallback_resp = await asyncio.wait_for(
-                run_search(query, [DuckDuckGoFallbackAdapter()], use_cache=False),
-                timeout=8.0,
-            )
-            if fallback_resp.total_matches > 0:
-                response = fallback_resp
-                response.warnings.append("No direct catalog matches — showing free web-search results instead.")
-            elif fallback_resp.warnings:
-                response.warnings.extend(fallback_resp.warnings)
-        except asyncio.TimeoutError:
-            response.warnings.append("Web search fallback timed out.")
-        except Exception as exc:
-            logger.warning("DuckDuckGo fallback failed: %s", exc)
-            response.warnings.append("Web search fallback unavailable.")
-    return response
+    """Runs the real catalog/store adapters without DuckDuckGo snippet-regex pricing."""
+    return await run_search(query, real_adapters(), use_cache=use_cache)
 
 
 async def run_search(

@@ -17,8 +17,11 @@ from datetime import datetime, timezone
 from html import escape
 from typing import List, Optional, Tuple
 
+from ..config import settings
+from ..db_pg import get_async_session_factory
 from ..models import SearchResponse, UnifiedProductItem, VariantResult
 from ..orchestrator import run_search_with_fallback
+from ..search.db_search import DbSearchService
 
 logger = logging.getLogger("dealfinder.unified_search")
 
@@ -44,6 +47,14 @@ class UnifiedProductSearchService:
 
     def __init__(self) -> None:
         self.logger = logger
+        self.db_search = DbSearchService()
+
+    async def search_db_first(self, query: str) -> SearchResponse:
+        """Read from PostgreSQL and enqueue a discovery task on miss (never scrapes inline)."""
+        factory = get_async_session_factory()
+        async with factory() as session:
+            resp, _, _ = await self.db_search.search(session, query=query)
+            return resp
 
     async def search_product(self, query: str, use_cache: bool = True) -> SearchResponse:
         """Executes the search pipeline across supported retailers with automatic fallback.

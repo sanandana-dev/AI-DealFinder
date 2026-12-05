@@ -1,21 +1,29 @@
 # DealFinder — a search engine for genuinely-verified deals
 
 Search in plain language ("gaming laptop RTX 4050 under 60000") and get back
-products matched *exactly* across stores, priced honestly, and scored on
-whether the deal is actually good — not just cheap.
+products matched *exactly* across Indian ecommerce stores, priced honestly,
+and scored on whether the deal is actually good — not just cheap.
 
-## Read this first: what's real here and what's simulated
+## Architecture & Documentation (Updated)
 
-This build runs entirely locally with **zero paid dependencies**, which was
-a hard requirement. It was also built in a sandboxed environment with no
-network access to real shopping sites (Amazon, Flipkart, Croma, etc.) — only
-to package registries. So:
+DealFinder uses a **DB-first, worker-backed** architecture (`PostgreSQL` + `Redis` + `arq` workers + `Vite/React/TypeScript` web frontend):
+- **Architecture:** [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)
+- **Operations & Runbook:** [docs/OPERATIONS.md](docs/OPERATIONS.md)
+- **Data Sources & Compliance:** [docs/SOURCES.md](docs/SOURCES.md)
+- **Rebuild Plan:** [docs/IMPLEMENTATION_PLAN.md](docs/IMPLEMENTATION_PLAN.md)
 
-- **Everything in `app/` is real, working code**: the query parser, the
-  attribute normalizer, the variant-matching engine, the fake-discount
-  detector, the confidence/deal-scoring engine, the FastAPI service, the
-  SQLite persistence layer, and the frontend. All of it is unit- and
-  integration-tested (27 tests, see `backend/tests/`).
+Quick start:
+```powershell
+docker compose up -d postgres redis
+cd backend
+.venv\Scripts\alembic.exe upgrade head
+.venv\Scripts\uvicorn.exe app.main:app --host 127.0.0.1 --port 8000
+```
+
+## Legacy Notes (Original Prototype Context)
+
+The original prototype ran locally with zero paid dependencies:
+- **Core engine (`app/`):** query parser, attribute normalizer, variant-matching engine, fake-discount detector, confidence/deal-scoring engine, and FastAPI service (`60` offline unit/integration tests verified across Phases 1–11 + core modules; see `backend/tests/`).
 - **The store adapters (`app/adapters/mock_store.py`) return fixture data**
   from a small synthetic catalog (`app/adapters/mock_catalog.py`), not a
   live crawl. Store names ("TechBazaar", "ClickMart", "ShopNova") are

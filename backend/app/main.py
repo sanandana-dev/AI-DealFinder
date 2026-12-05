@@ -22,7 +22,16 @@ from .orchestrator import real_adapters, run_search, run_search_with_fallback, r
 from .services.unified_search import unified_search_service
 from .models import SchedulerStatus, SearchResponse, SourceHealthDetail, VariantResult
 from .pricing import compute_history_stats
+from .db_pg import get_async_session_factory
+from .pg_models import DiscoveryTask
+from .search.db_search import DbSearchService
 from .search.job_manager import search_job_manager
+from .search.swr_cache import build_swr_cache_key, normalize_canonical_query, swr_search_coordinator
+from .services.retailer_guard import retailer_guard
+from .workers.domain_pause import domain_pause_manager
+from .workers.metrics import worker_metrics
+
+db_search_service = DbSearchService()
 
 import urllib.parse
 from fastapi import Header
@@ -403,6 +412,7 @@ async def get_search_job(job_id: str):
 async def search(
     request: Request,
     background_tasks: BackgroundTasks,
+    http_response: Response,
     q: str = Query(..., min_length=2, description="Natural language search query"),
     category: Optional[str] = Query(None, description="Optional primary category slug filter"),
     subcategory: Optional[str] = Query(None, description="Optional subcategory slug filter"),
@@ -413,49 +423,96 @@ async def search(
     sort_by: str = Query("deal_score_desc", pattern="^(deal_score_desc|price_asc|freshness_desc)$"),
     use_cache: bool = Query(True, description="Whether to use cached search results"),
     refresh: bool = Query(False, description="Whether to bypass cache and fetch live prices"),
+    x_canonical_query: Optional[str] = Header(None, alias="X-Canonical-Query"),
 ):
     check_search_rate_limit(request)
     try:
         effective_use_cache = False if refresh else use_cache
-        is_custom_fallback = run_search_with_fallback is not _orchestrator_search_fallback
+        canonical_q = (x_canonical_query or "").strip() or normalize_canonical_query(q)
+        swr_key = build_swr_cache_key(
+            canonical_query=canonical_q,
+            category=category,
+            subcategory=subcategory,
+            min_price=min_price,
+            max_price=max_price,
+            brand=brand,
+            min_deal_score=min_deal_score,
+            sort_by=sort_by,
+        )
 
-        if is_custom_fallback:
-            response = await run_search_with_fallback(q, use_cache=effective_use_cache)
-            results = response.results
-            if min_price is not None:
-                results = [r for r in results if r.best_offer.offer.final_price >= min_price]
-            if max_price is not None:
-                results = [r for r in results if r.best_offer.offer.final_price <= max_price]
-            if brand:
-                results = [r for r in results if (r.specs.brand or "").lower() == brand.lower()]
-            if min_deal_score is not None:
-                results = [r for r in results if r.best_offer.deal_score is not None and r.best_offer.deal_score >= min_deal_score]
+        async def _execute_origin_search() -> SearchResponse:
+            is_custom_fallback = run_search_with_fallback is not _orchestrator_search_fallback
 
-            if sort_by == "price_asc":
-                results = sorted(results, key=lambda r: r.best_offer.offer.final_price)
-            elif sort_by == "freshness_desc":
-                results = sorted(results, key=lambda r: r.best_offer.offer.checked_at, reverse=True)
-            else:
-                from .value_ranking import is_category_shaped_query, rank_by_value
-                if is_category_shaped_query(response.parsed_intent) and response.parsed_intent.category:
-                    results = rank_by_value(results, response.parsed_intent.category)
+            if is_custom_fallback:
+                resp = await run_search_with_fallback(q, use_cache=effective_use_cache)
+                results = resp.results
+                if min_price is not None:
+                    results = [r for r in results if r.best_offer.offer.final_price >= min_price]
+                if max_price is not None:
+                    results = [r for r in results if r.best_offer.offer.final_price <= max_price]
+                if brand:
+                    results = [r for r in results if (r.specs.brand or "").lower() == brand.lower()]
+                if min_deal_score is not None:
+                    results = [r for r in results if r.best_offer.deal_score is not None and r.best_offer.deal_score >= min_deal_score]
+
+                if sort_by == "price_asc":
+                    results = sorted(results, key=lambda r: r.best_offer.offer.final_price)
+                elif sort_by == "freshness_desc":
+                    results = sorted(results, key=lambda r: r.best_offer.offer.checked_at, reverse=True)
                 else:
-                    results = sorted(results, key=lambda r: getattr(r.best_offer, 'hbpr_score', None) if getattr(r.best_offer, 'hbpr_score', None) is not None else (r.best_offer.deal_score if r.best_offer.deal_score is not None else -1.0), reverse=True)
+                    from .value_ranking import is_category_shaped_query, rank_by_value
+                    if is_category_shaped_query(resp.parsed_intent) and resp.parsed_intent.category:
+                        results = rank_by_value(results, resp.parsed_intent.category)
+                    else:
+                        results = sorted(results, key=lambda r: getattr(r.best_offer, 'hbpr_score', None) if getattr(r.best_offer, 'hbpr_score', None) is not None else (r.best_offer.deal_score if r.best_offer.deal_score is not None else -1.0), reverse=True)
 
-            response.results = results
-            response.total_matches = len(results)
+                resp.results = results
+                resp.total_matches = len(results)
+                return resp
+
+            if settings.use_legacy_live_search:
+                return await search_router.route_and_search(
+                    query=q,
+                    category=category,
+                    subcategory=subcategory,
+                    min_price=min_price,
+                    max_price=max_price,
+                    brand=brand,
+                    min_deal_score=min_deal_score,
+                    sort_by=sort_by,
+                    use_cache=effective_use_cache,
+                )
+
+            factory = get_async_session_factory()
+            async with factory() as pg_session:
+                resp, _, _ = await db_search_service.search(
+                    pg_session,
+                    query=q,
+                    category=category,
+                    min_price=min_price,
+                    max_price=max_price,
+                    brand=brand,
+                    sort_by=sort_by,
+                )
+                return resp
+
+        response, cache_status, last_updated = await swr_search_coordinator.execute_swr(
+            cache_key=swr_key,
+            canonical_query=canonical_q,
+            fetcher_fn=_execute_origin_search,
+            background_tasks=background_tasks,
+            bypass_cache=not effective_use_cache,
+        )
+        response.cache_status = cache_status
+        response.last_updated = last_updated
+        response.canonical_query = canonical_q
+
+        if effective_use_cache:
+            http_response.headers["Cache-Control"] = "public, max-age=900, stale-while-revalidate=3600"
         else:
-            response = await search_router.route_and_search(
-                query=q,
-                category=category,
-                subcategory=subcategory,
-                min_price=min_price,
-                max_price=max_price,
-                brand=brand,
-                min_deal_score=min_deal_score,
-                sort_by=sort_by,
-                use_cache=effective_use_cache,
-            )
+            http_response.headers["Cache-Control"] = "no-store"
+        http_response.headers["X-Cache-Status"] = cache_status
+        http_response.headers["X-Canonical-Query"] = canonical_q
 
         for r in response.results:
             _last_results_index[r.variant_key] = r
@@ -1406,21 +1463,59 @@ def admin_deals_today():
     return db.get_deal_stats_today()
 
 
+@app.get("/api/v1/discovery/{task_id}")
+async def get_discovery_status(task_id: str):
+    """Poll status and per-store progress for an asynchronous discovery task."""
+    factory = get_async_session_factory()
+    async with factory() as pg_session:
+        task = await pg_session.get(DiscoveryTask, task_id)
+        if task is None:
+            raise HTTPException(status_code=404, detail="Discovery task not found")
+        return {
+            "task_id": task.id,
+            "query": task.raw_query,
+            "normalized_query": task.normalized_query,
+            "status": task.status,
+            "requested_at": task.requested_at.isoformat() if task.requested_at else None,
+            "completed_at": task.completed_at.isoformat() if task.completed_at else None,
+            "per_store_progress": task.per_store_progress or {},
+            "result_counts": task.result_counts or {},
+            "error_summary": task.error_summary,
+        }
+
+
 @app.get("/api/v1/admin/store-health", dependencies=[Depends(require_admin_key)])
 async def store_health():
-    adapters = real_adapters()
-    health = []
-    for a in adapters:
-        result = await a.search("iphone")
-        health.append(
-            {
-                "store_id": a.store_id,
-                "store_name": a.store_name,
-                "status": result.status,
-                "response_time_ms": result.response_time_ms,
-            }
-        )
-    return {"stores": health, "checked_at": datetime.now(timezone.utc).isoformat()}
+    """Read stored store health and circuit-breaker state (no live scraping on GET)."""
+    rows = db.list_source_health() if hasattr(db, "list_source_health") else []
+    return {
+        "stores": [dict(r) for r in rows],
+        "retailer_guard": retailer_guard.get_status(),
+        "domain_pause": domain_pause_manager.snapshot(),
+        "checked_at": datetime.now(timezone.utc).isoformat(),
+    }
+
+
+@app.post("/api/v1/admin/domains/{domain}/pause", dependencies=[Depends(require_admin_key)])
+async def admin_pause_domain(domain: str, duration_seconds: int = 3600, reason: str = "manual_admin_pause"):
+    rec = domain_pause_manager.manual_pause(domain, reason=reason, duration_seconds=duration_seconds)
+    worker_metrics.inc_pause(domain)
+    return {"domain": rec.domain, "status": rec.status, "paused_until": rec.paused_until, "reason": rec.last_reason}
+
+
+@app.post("/api/v1/admin/domains/{domain}/resume", dependencies=[Depends(require_admin_key)])
+async def admin_resume_domain(domain: str):
+    rec = domain_pause_manager.manual_resume(domain)
+    return {"domain": rec.domain, "status": rec.status}
+
+
+@app.get("/metrics", include_in_schema=False)
+def prometheus_metrics():
+    body = worker_metrics.to_prometheus_text(
+        domain_states=domain_pause_manager.snapshot(),
+        cache_stats=swr_search_coordinator.get_observability_stats(),
+    )
+    return Response(content=body, media_type="text/plain; version=0.0.4")
 
 
 @app.post("/api/v1/admin/purge-mock-data", dependencies=[Depends(require_admin_key)])
@@ -1479,6 +1574,16 @@ async def trigger_scan():
 @app.get("/api/v1/health")
 def health():
     return {"status": "ok", "live_scrapers": True}
+
+
+@app.get("/health/search-engine")
+def search_engine_health():
+    """Observability endpoint for L1 SWR cache, Singleflight coalescing, and RetailerGuard."""
+    return {
+        "status": "ok",
+        "swr_cache": swr_search_coordinator.get_observability_stats(),
+        "retailer_guard": retailer_guard.get_status(),
+    }
 
 
 
